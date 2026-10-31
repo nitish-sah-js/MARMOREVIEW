@@ -1,0 +1,274 @@
+"""Semantic labelling of a room photo (floor / wall / ceiling / countertop / object).
+
+An ADE20K semantic model gives class probabilities per pixel; the 150 classes are
+folded into the few codes the room scan needs (probabilities summed per code, then the
+argmax over codes). Three models are supported (`MARBLE_LABEL_MODEL`,
+by checkpoint id): OneFormer Swin-L (default), Mask2Former Swin-L and SegFormer-B5.
+Optional: without a model the caller falls back to the classical path (`get_labeler()`
+returns None); if the chosen model fails to load or run, SegFormer is tried instead.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+
+import cv2
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+OTHER, FLOOR, WALL, CEILING, COUNTERTOP, OBJECT = 0, 1, 2, 3, 4, 5
+
+SEGFORMER_ID = "nvidia/segformer-b5-finetuned-ade-640-640"
+MASK2FORMER_ID = "facebook/mask2former-swin-large-ade-semantic"
+ONEFORMER_ID = "shi-labs/oneformer_ade20k_swin_large"
+LABEL_MODEL_ID = os.environ.get("MARBLE_LABEL_MODEL", ONEFORMER_ID)
+INPUT_SHORT_SIDE = 640
+ROWS_PER_BAND = 64  # class scores are upsampled this many output rows at a time
+
+_NAME_TO_CODE = {
+    "floor": FLOOR,
+    "wall": WALL,
+    "ceiling": CEILING,
+    "countertop": COUNTERTOP,
+    "counter": COUNTERTOP,
+    "kitchen island": COUNTERTOP,
+    "sky": OTHER,
+    "building": OTHER,
+}
+_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+_STD = np.array([0.229, 0.224, 0.225], np.float32)
+
+
+def class_lut(id2label: dict[int, str]) -> np.ndarray:
+    """uint8 lookup table: model class id -> label code."""
+    lut = np.full(max(id2label) + 1, OBJECT, np.uint8)
+    for i, name in id2label.items():
+        first = name.replace(",", ";").split(";")[0].strip().lower()
+        lut[int(i)] = _NAME_TO_CODE.get(first, OBJECT)
+    return lut
+
+
+def semantic_scores(class_logits, mask_logits):
+    """Per-class scores (B, C, h, w) of a mask-classification model (Mask2Former,
+    OneFormer): the sum over queries of P(class | query) x P(pixel in the query's mask),
+    without the "no object" class, in float32 (the sum over queries loses precision in
+    half). `class_logits` (B, Q, C + 1), `mask_logits` (B, Q, h, w)."""
+    import torch
+
+    p_cls = class_logits.float().softmax(-1)[..., :-1]
+    return torch.einsum("bqc,bqhw->bchw", p_cls, mask_logits.float().sigmoid())
+
+
+def code_scores(probs, lut: np.ndarray):
+    """(B, 6, h, w) score per label code: the class probabilities `probs` (B, C, h, w)
+    summed over the classes `lut` folds into each code. An object split between
+    "box" and "cabinet" thus still beats a slightly stronger single "wall"."""
+    import torch
+
+    idx = torch.from_numpy(lut[: probs.shape[1]].astype(np.int64)).to(probs.device)
+    out = torch.zeros((probs.shape[0], OBJECT + 1, *probs.shape[2:]), dtype=probs.dtype, device=probs.device)
+    return out.index_add_(1, idx, probs)
+
+
+def upsampled_argmax(logits, h: int, w: int, rows: int = ROWS_PER_BAND) -> np.ndarray:
+    """Class per pixel of `logits` (1, C, hi, wi) bilinearly upsampled to (h, w) (as
+    `interpolate(..., align_corners=False)`; upsampling scores, not the argmax, gives
+    smooth boundaries). Done `rows` output rows at a time in float32, so at most
+    C x rows x w values exist at full width; int64 numpy array (h, w)."""
+    import torch
+
+    _, _, hi, wi = logits.shape
+    dev = logits.device
+    out = torch.empty((h, w), dtype=torch.long, device=dev)
+    scale = hi / h
+    for y0 in range(0, h, rows):
+        y1 = min(y0 + rows, h)
+        sy = ((torch.arange(y0, y1, device=dev, dtype=torch.float32) + 0.5) * scale - 0.5).clamp(min=0)
+        lo = sy.floor().long().clamp(max=hi - 1)
+        up = (lo + 1).clamp(max=hi - 1)
+        wy = (sy - lo).view(1, 1, -1, 1)
+        band = logits[:, :, lo].float() * (1 - wy) + logits[:, :, up].float() * wy  # rows at input width
+        band = torch.nn.functional.interpolate(band, size=(y1 - y0, w), mode="bilinear", align_corners=False)
+        out[y0:y1] = band.argmax(1)[0]
+    return out.cpu().numpy()
+
+
+class _Labeler:
+    """Loading, CUDA OOM fallback and pre/post-processing shared by the models;
+    subclasses load the model (`_load`) and turn the input into class scores (`_scores`)."""
+
+    name = "?"
+
+    def __init__(self, model_id: str):
+        import torch
+
+        self.torch = torch
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.dtype = torch.float16 if self.device == "cuda" else torch.float32
+        model = self._load(model_id, self.dtype).eval()
+        try:
+            self.model = model.to(self.device)
+        except torch.cuda.OutOfMemoryError:
+            log.warning("CUDA out of memory loading the label model; using CPU")
+            torch.cuda.empty_cache()
+            self.device, self.dtype, self.model = "cpu", torch.float32, model.float()
+        self._on = self.device  # where the model is now (the CPU during a fallback)
+        self.lut = class_lut({int(k): v for k, v in model.config.id2label.items()})
+        self._lock = threading.Lock()
+        log.info("Label model loaded (%s) on %s", model_id, self.device)
+
+    def _load(self, model_id: str, dtype):
+        raise NotImplementedError
+
+    def _scores(self, x):
+        """(1, C, hi, wi) class probabilities of the normalised image `x` (1, 3, H, W)."""
+        raise NotImplementedError
+
+    def _move(self, device, dtype) -> None:
+        if self._on != device:
+            self.model.to(device, dtype)
+            self._on = device
+
+    def _classes(self, x, h: int, w: int, device, dtype) -> np.ndarray:
+        self._move(device, dtype)
+        with self.torch.inference_mode():
+            probs = self._scores(x.to(device, dtype)).float()
+            return upsampled_argmax(code_scores(probs, self.lut), h, w)
+
+    def _classes_with_fallback(self, x, h: int, w: int) -> np.ndarray:
+        """On the GPU, retried once after a CUDA OOM; after a second one this photo is
+        labelled on the CPU and the model goes back to the GPU for the next."""
+        torch = self.torch
+        if self.device == "cpu":
+            return self._classes(x, h, w, "cpu", torch.float32)
+        for attempt in (1, 2):
+            try:
+                return self._classes(x, h, w, self.device, self.dtype)
+            except torch.cuda.OutOfMemoryError:
+                log.warning("CUDA out of memory while labelling (attempt %d)", attempt)
+                torch.cuda.empty_cache()
+        log.warning("labelling this photo on the CPU")
+        try:
+            return self._classes(x, h, w, "cpu", torch.float32)
+        finally:
+            try:
+                self._move(self.device, self.dtype)
+            except torch.cuda.OutOfMemoryError:  # still full: the next photo tries again
+                log.warning("CUDA out of memory moving the label model back; it stays on the CPU for now")
+                torch.cuda.empty_cache()
+
+    def label(self, image_bgr: np.ndarray) -> np.ndarray:
+        """uint8 label map (OTHER..OBJECT) at the image's size."""
+        h, w = image_bgr.shape[:2]
+        s = INPUT_SHORT_SIDE / min(h, w)
+        nh, nw = max(32, round(h * s / 32) * 32), max(32, round(w * s / 32) * 32)
+        rgb = cv2.cvtColor(cv2.resize(image_bgr, (nw, nh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+        arr = (rgb.astype(np.float32) / 255 - _MEAN) / _STD
+        x = self.torch.from_numpy(arr).permute(2, 0, 1)[None]
+        with self._lock:
+            return self._classes_with_fallback(x, h, w).astype(np.uint8)
+
+
+class SegformerLabeler(_Labeler):
+    """SegFormer-B5: per-pixel class logits at 1/4 of the input size."""
+
+    name = "segformer"
+
+    def _load(self, model_id: str, dtype):
+        from transformers import SegformerForSemanticSegmentation
+
+        return SegformerForSemanticSegmentation.from_pretrained(model_id, dtype=dtype)
+
+    def _scores(self, x):
+        return self.model(pixel_values=x).logits.float().softmax(1)
+
+
+class Mask2FormerLabeler(_Labeler):
+    """Mask2Former: class x mask probabilities of its queries, at 1/4 of the input size."""
+
+    name = "mask2former"
+
+    def _load(self, model_id: str, dtype):
+        from transformers import Mask2FormerForUniversalSegmentation
+
+        return Mask2FormerForUniversalSegmentation.from_pretrained(model_id, dtype=dtype)
+
+    def _scores(self, x):
+        out = self.model(pixel_values=x)
+        return semantic_scores(out.class_queries_logits, out.masks_queries_logits)
+
+
+class OneFormerLabeler(_Labeler):
+    """OneFormer, run with the "semantic" task token; scores as Mask2Former's."""
+
+    name = "oneformer"
+
+    def _load(self, model_id: str, dtype):
+        from transformers import AutoTokenizer, OneFormerForUniversalSegmentation
+
+        model = OneFormerForUniversalSegmentation.from_pretrained(model_id, dtype=dtype)
+        # As OneFormerProcessor does: the task text tokenised, padding zeroed by the mask.
+        tok = AutoTokenizer.from_pretrained(model_id)(
+            ["the task is semantic"], padding="max_length", max_length=model.config.task_seq_len, truncation=True)
+        self.task_inputs = self.torch.tensor(tok["input_ids"]) * self.torch.tensor(tok["attention_mask"])
+        return model
+
+    def _scores(self, x):
+        out = self.model(pixel_values=x, task_inputs=self.task_inputs.to(x.device))
+        return semantic_scores(out.class_queries_logits, out.masks_queries_logits)
+
+
+def labeler_class(model_id: str) -> type[_Labeler]:
+    """Labeller class for a checkpoint id (anything not Mask2Former or OneFormer is
+    taken as a SegFormer ADE20K checkpoint)."""
+    key = model_id.lower()
+    if "mask2former" in key:
+        return Mask2FormerLabeler
+    if "oneformer" in key:
+        return OneFormerLabeler
+    return SegformerLabeler
+
+
+_labeler = None
+_failed = False
+_lock = threading.Lock()
+
+
+def _working(lab: _Labeler) -> _Labeler:
+    """`lab` after labelling a small blank photo, so a model that loads but cannot run
+    (e.g. a transformers version it does not fit) fails here, not on the first room."""
+    lab.label(np.zeros((64, 64, 3), np.uint8))
+    return lab
+
+
+def _load_labeler(model_id: str) -> _Labeler | None:
+    """The model of `model_id`; if it fails to load or run, SegFormer-B5; None if
+    neither works."""
+    cls = labeler_class(model_id)
+    try:
+        return _working(cls(model_id))
+    except Exception as e:  # missing package, no network for weights, ...
+        if cls is SegformerLabeler:
+            log.warning("Semantic labeller unavailable (%s)", e)
+            return None
+        log.warning("Label model %s unavailable (%s); falling back to SegFormer", model_id, e)
+    try:
+        return _working(SegformerLabeler(SEGFORMER_ID))
+    except Exception as e:
+        log.warning("Semantic labeller unavailable (%s)", e)
+        return None
+
+
+def get_labeler() -> _Labeler | None:
+    """The label model if available (MARBLE_LABELER=off disables it), else None."""
+    global _labeler, _failed
+    with _lock:
+        if _labeler is None and not _failed:
+            if os.environ.get("MARBLE_LABELER", "auto") == "off":
+                _failed = True
+            else:
+                _labeler = _load_labeler(LABEL_MODEL_ID)
+                _failed = _labeler is None
+        return _labeler

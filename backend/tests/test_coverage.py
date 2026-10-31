@@ -1,0 +1,394 @@
+"""Surface alphas: straight plane seams and conservative object edges, on ray-cast scenes."""
+import time
+
+import cv2
+import numpy as np
+import pytest
+
+from app.pipeline import coverage, scan
+from app.pipeline.labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
+from app.pipeline.layout import ScanPlane
+
+from .synthetic import Scene
+
+SHELL = ("floor", "wall", "ceiling")
+
+
+def _truth_planes(s: Scene, side_wall_x=None, ceiling_y=None, counter=None) -> list[ScanPlane]:
+    """The scene's true planes (room frame -> camera frame); a plane's support is the
+    pixels of its label whose true 3D point lies on it."""
+    def plane(id_, kind, n_room, d, code):
+        n = s.R @ np.asarray(n_room, float)
+        with np.errstate(invalid="ignore"):
+            on = np.abs(s.points @ n - d) < 1e-3 * np.linalg.norm(s.points, axis=-1)
+        return ScanPlane(id_, kind, n, float(d), (s.labels == code) & on)
+
+    planes = [plane("floor", "floor", [0, 1, 0], s.cam_h, FLOOR)]
+    if ceiling_y is not None:
+        planes.append(plane("ceiling", "ceiling", [0, -1, 0], -ceiling_y, CEILING))
+    if side_wall_x is not None:
+        planes.append(plane("wall-1", "wall", [-1, 0, 0], -side_wall_x, WALL))
+    planes.append(plane(f"wall-{len([p for p in planes if p.kind == 'wall']) + 1}", "wall", [0, 0, 1], 5000.0, WALL))
+    if counter is not None:
+        x0, x1, z0, z1, top = counter
+        planes.append(plane("counter-1", "countertop", [0, 1, 0], top, COUNTERTOP))
+        planes.append(plane("counter-1-edge", "counter_edge", [0, 0, 1], z0, COUNTERTOP))
+    return planes
+
+
+def _line_rms(xs, ys) -> float:
+    """RMS perpendicular residual of points to their total-least-squares line."""
+    pts = np.column_stack([xs, ys]).astype(np.float64)
+    c = pts - pts.mean(0)
+    n = np.linalg.svd(c, full_matrices=False)[2][-1]
+    return float(np.sqrt(np.mean((c @ n) ** 2)))
+
+
+# Seams with and without the depth gate (true points, and points bent by ±3 % of depth).
+GATES = [None, dict(), dict(smooth=0.03)]
+GATE_IDS = ["no-gate", "gate", "gate-noisy"]
+
+
+def _geo(s: Scene, gate):
+    return None if gate is None else s.geometry(stride=4, **gate)
+
+
+@pytest.mark.parametrize("gate", GATES, ids=GATE_IDS)
+def test_wall_seam_is_straight(gate):
+    s = Scene(yaw_deg=30, side_wall_x=-2000.0)
+    alphas = coverage.surface_alphas(s.image, s.labels, _truth_planes(s, side_wall_x=-2000.0), s.f, _geo(s, gate))
+    a1, a2 = alphas["wall-1"], alphas["wall-2"]
+    seam = (a1 > 0.05) & (a1 < 0.95) & (a2 > 0.05) & (a1 + a2 > 0.9)
+    ys, xs = np.nonzero(seam)
+    assert len(ys) > 50
+    assert _line_rms(xs, ys) < 0.5
+
+    # Every row the seam crosses (the two walls within 4 px of each other) has a seam pixel.
+    touch = cv2.dilate((a1 >= 0.95).astype(np.uint8), np.ones((1, 9), np.uint8)).astype(bool) & (a2 >= 0.95)
+    rows = np.nonzero(touch.any(1))[0]
+    rows = rows[(rows > rows.min() + 2) & (rows < rows.max() - 2)]
+    assert len(rows) > 50
+    assert np.isin(rows, ys).all()
+
+
+def test_no_alpha_on_objects():
+    counter = (-1500.0, 1500.0, 2600.0, 3200.0, 500.0)
+    s = Scene(yaw_deg=30, side_wall_x=-2000.0, counter=counter, rug=(-600.0, 600.0, 1800.0, 2400.0),
+              obj=(-1900.0, -1400.0, 3600.0, 4200.0, 300.0))
+    alphas = coverage.surface_alphas(s.image, s.labels, _truth_planes(s, side_wall_x=-2000.0, counter=counter), s.f)
+    obj = s.labels == OBJECT
+    assert obj.sum() > 1000
+    for id_, a in alphas.items():
+        assert a.dtype == np.float32 and a.shape == s.labels.shape
+        assert a.min() >= 0 and a.max() <= 1
+        assert a[obj].max() == 0, id_
+    # Shell surfaces stay off the counter too, and the counter is covered.
+    ctr = s.labels == COUNTERTOP
+    for id_ in ("floor", "wall-1", "wall-2"):
+        assert alphas[id_][ctr].max() == 0
+    inner = cv2.erode(ctr.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    inner &= ~cv2.dilate(obj.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+    total = alphas["counter-1"] + alphas["counter-1-edge"]
+    assert np.allclose(total[inner], 1.0, atol=1e-6)
+    assert alphas["counter-1"][inner].max() == 1 and alphas["counter-1-edge"][inner].max() == 1
+    # When unsure the pixel goes to the object: no counter alpha outside its label.
+    assert total[~ctr].max() == 0
+
+
+def test_rug_stays_on_top():
+    s = Scene(rug=(-600.0, 600.0, 2600.0, 3600.0))
+    alphas = coverage.surface_alphas(s.image, s.labels, _truth_planes(s), s.f)
+    rug = s.labels == OBJECT
+    assert rug.sum() > 1000
+    assert alphas["floor"][rug].max() == 0
+    # Only a thin safety margin around it is lost.
+    ring = cv2.dilate(rug.astype(np.uint8), np.ones((31, 31), np.uint8)).astype(bool)
+    near = cv2.dilate(rug.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+    assert (alphas["floor"][ring & ~near] == 1).all()
+
+
+def test_alphas_partition():
+    counter = (-1500.0, 1500.0, 2600.0, 3200.0, 500.0)
+    s = Scene(pitch_deg=5, yaw_deg=30, side_wall_x=-2000.0, ceiling_y=-1300.0, counter=counter)
+    planes = _truth_planes(s, side_wall_x=-2000.0, ceiling_y=-1300.0, counter=counter)
+    alphas = coverage.surface_alphas(s.image, s.labels, planes, s.f)
+    assert (s.labels == CEILING).any()
+    shell = sum(alphas[p.id] for p in planes if p.kind in SHELL)
+    assert shell.max() <= 1 + 1e-6
+    # Inside a labelled region away from seams the true surface is fully covered.
+    floor_inner = cv2.erode((s.labels == FLOOR).astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+    assert (alphas["floor"][floor_inner] == 1).all()
+    assert alphas["ceiling"].max() == 1
+
+
+@pytest.mark.parametrize("gate", GATES, ids=GATE_IDS)
+def test_noisy_labels_dont_bend_seam(gate):
+    s = Scene()
+    geo = _geo(s, gate)
+    planes = _truth_planes(s)
+    noisy = s.labels.copy()
+    grow = cv2.dilate((s.labels == WALL).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31)))
+    noisy[grow.astype(bool) & (s.labels == FLOOR)] = WALL
+    assert (noisy != s.labels).sum() > 5000
+
+    def seam(labels):
+        alphas = coverage.surface_alphas(s.image, labels, planes, s.f, geo)
+        fl, wl = alphas["floor"], alphas["wall-1"]
+        ys, xs = np.nonzero((fl > 0.05) & (fl < 0.95) & (wl > 0.05))
+        return xs, ys
+
+    xs, ys = seam(noisy)
+    assert len(xs) > 200
+    assert _line_rms(xs, ys) < 0.5
+    cx, cy = seam(s.labels)
+    # Same line as with clean labels: fit y = a x + b on both.
+    a, b = np.polyfit(xs, ys, 1)
+    ca, cb = np.polyfit(cx, cy, 1)
+    x = np.array([0, s.w - 1])
+    assert np.abs((a * x + b) - (ca * x + cb)).max() < 0.5
+
+
+def test_absent_label_gets_no_pixels():
+    s = Scene()  # no ceiling in view or in the labels
+    planes = _truth_planes(s) + [ScanPlane("ceiling", "ceiling", s.R @ [0.0, -1, 0], 1300.0,
+                                           np.zeros(s.labels.shape, bool))]
+    alphas = coverage.surface_alphas(s.image, s.labels, planes, s.f)
+    assert alphas["ceiling"].max() == 0
+    # Pixels no plane can own (labelled OTHER, far from any surface label) stay empty.
+    labels = s.labels.copy()
+    labels[:, : s.w // 3] = 0
+    alphas = coverage.surface_alphas(s.image, labels, planes, s.f)
+    far = np.zeros(labels.shape, bool)
+    far[:, : s.w // 3 - coverage.SEAM_BAND_PX - 2] = True
+    for a in alphas.values():
+        assert a[far].max() == 0
+
+
+def test_wall_without_plane_is_left_out():
+    s = Scene(yaw_deg=30, side_wall_x=-2000.0)
+    planes = [p for p in _truth_planes(s, side_wall_x=-2000.0) if p.id != "wall-1"]  # side wall not fitted
+    back = next(p for p in planes if p.id == "wall-2")
+    assert back.support.any() and (back.support != (s.labels == WALL)).any()
+    alphas = coverage.surface_alphas(s.image, s.labels, planes, s.f)
+    dist = cv2.distanceTransform((~back.support).astype(np.uint8), cv2.DIST_L2, 3)
+    other_wall = (s.labels == WALL) & ~back.support & (dist > coverage.SEAM_BAND_PX)
+    assert other_wall.sum() > 1000
+    assert alphas["wall-2"][other_wall].max() == 0
+    # The floor does not creep up the unfitted wall either (no fitted wall near its base).
+    unfitted = (s.labels == WALL) & (dist > coverage.SEAM_BAND_PX)
+    assert alphas["floor"][unfitted].max() == 0
+    assert alphas["wall-2"][back.support].max() == 1
+
+
+def test_object_alpha_is_conservative():
+    s = Scene(obj=(-1200.0, -400.0, 3000.0, 3600.0, 600.0))
+    a = coverage.object_alpha(s.image, s.labels, {OBJECT})
+    obj = s.labels == OBJECT
+    assert a.dtype == np.float32 and a.shape == obj.shape
+    assert (a[obj] == 1).all()
+    # The safety margin: every pixel within SAFETY_PX of the object is fully covered.
+    near = cv2.dilate(obj.astype(np.uint8), np.ones((2 * coverage.SAFETY_PX + 1,) * 2, np.uint8)).astype(bool)
+    assert (a[near] > 0.99).all()
+    far = ~cv2.dilate(obj.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+    assert a[far].max() == 0
+
+
+def test_speed_full_resolution():
+    counter = (-1500.0, 1500.0, 2600.0, 3200.0, 500.0)
+    s = Scene(f=1200.0, size=(1600, 1200), pitch_deg=10, yaw_deg=30, side_wall_x=-2000.0, ceiling_y=-1300.0,
+              counter=counter, obj=(-1900.0, -1400.0, 3600.0, 4200.0, 300.0), rug=(-600.0, 600.0, 1800.0, 2400.0))
+    planes = _truth_planes(s, side_wall_x=-2000.0, ceiling_y=-1300.0, counter=counter)
+    coverage.surface_alphas(s.image, s.labels, planes, s.f)  # warm-up
+    t0 = time.perf_counter()
+    alphas = coverage.surface_alphas(s.image, s.labels, planes, s.f)
+    dt = time.perf_counter() - t0
+    print(f"\nsurface_alphas 1600x1200, {len(planes)} planes: {dt:.3f} s")
+    assert set(alphas) == {p.id for p in planes}
+    assert dt < 2.0
+
+
+# ---------------------------------------------------------------- depth gate
+# Labels miss parts of objects; a pixel may only carry a surface's tile if its 3D point
+# lies on that surface's plane. Things standing in front of a surface are hundreds of mm
+# off it; the gate's tolerance (3-4 % of the plane's distance) survives monocular noise.
+
+GATE_OFF = 0.04  # no tile on points this far off the plane (fraction of its distance)
+BOX = (-1200.0, -400.0, 3000.0, 3600.0, 600.0)  # a cabinet standing on the floor
+
+
+def _height(s: Scene) -> np.ndarray:
+    """Height of every pixel's 3D point above the floor (mm)."""
+    return s.cam_h - (s.points @ s.R)[..., 1]
+
+
+def test_gate_box_half_labelled_floor():
+    """The labeller missed the lower half of a cabinet (labelled floor): no floor tile on
+    any part of it that stands more than GATE_OFF of the camera height above the floor."""
+    s = Scene(obj=BOX)
+    box = s.labels == OBJECT
+    labels = s.labels.copy()
+    lower = box & ((s.points @ s.R)[..., 1] > (BOX[4] + s.cam_h) / 2)
+    labels[lower] = FLOOR
+    planes = _truth_planes(s)
+    up = box & (_height(s) > GATE_OFF * s.cam_h)
+    ungated = coverage.surface_alphas(s.image, labels, planes, s.f)
+    assert (ungated["floor"][up] > 0).sum() > 500  # the labels alone put tile on it
+    alphas = coverage.surface_alphas(s.image, labels, planes, s.f, s.geometry(stride=4))
+    for id_, a in alphas.items():
+        assert a[up].max() == 0, (id_, int((a[up] > 0).sum()))
+    # The floor around it is still tiled (at most a point-grid stride of it lost).
+    floor_inner = cv2.erode((s.labels == FLOOR).astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
+    near = cv2.dilate(box.astype(np.uint8), np.ones((2 * 11 + 1,) * 2, np.uint8)).astype(bool)
+    assert (alphas["floor"][floor_inner & ~near] == 1).all()
+
+
+def test_gate_edge_follows_the_object():
+    """A cabinet the labeller missed entirely: where the gate removes it, the new edge
+    follows the photo (no point-grid staircase): tile on no part of it, full tile from
+    3 px off it."""
+    s = Scene(obj=BOX)
+    box = s.labels == OBJECT
+    labels = s.labels.copy()
+    labels[box] = FLOOR
+    alphas = coverage.surface_alphas(s.image, labels, _truth_planes(s), s.f, s.geometry(stride=4))
+    a = alphas["floor"]
+    up = box & (_height(s) > GATE_OFF * s.cam_h)
+    assert a[up].max() == 0, int((a[up] > 0).sum())
+    d = cv2.distanceTransform((~box).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    wall = cv2.dilate((s.labels == WALL).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    zone = (s.labels == FLOOR) & ~wall & (d >= 3) & (d <= 20)
+    assert zone.sum() > 300
+    assert (a[zone] > 0.99).mean() > 0.99, int((a[zone] <= 0.99).sum())
+
+
+def test_gate_counter_labelled_wall():
+    """A counter in front of the wall, labelled wall: no wall tile on it, no floor tile
+    on it above the gate's tolerance."""
+    counter = (-1500.0, 1500.0, 2600.0, 3200.0, 500.0)
+    s = Scene(yaw_deg=30, side_wall_x=-2000.0, counter=counter)
+    ctr = s.labels == COUNTERTOP
+    labels = s.labels.copy()
+    labels[ctr] = WALL
+    planes = _truth_planes(s, side_wall_x=-2000.0)
+    ungated = coverage.surface_alphas(s.image, labels, planes, s.f)
+    assert (ungated["wall-2"][ctr] > 0).sum() > 500
+    alphas = coverage.surface_alphas(s.image, labels, planes, s.f, s.geometry(stride=4))
+    for id_ in ("wall-1", "wall-2"):
+        assert alphas[id_][ctr].max() == 0, (id_, int((alphas[id_][ctr] > 0).sum()))
+    up = ctr & (_height(s) > GATE_OFF * s.cam_h)
+    assert alphas["floor"][up].max() == 0
+
+
+def _open_surface(s: Scene) -> np.ndarray:
+    """True floor / wall pixels more than 8 px from anything that is not floor or wall."""
+    shell = np.isin(s.labels, (FLOOR, WALL))
+    return cv2.distanceTransform(shell.astype(np.uint8), cv2.DIST_L2, 3) > 8
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_gate_keeps_noisy_open_surfaces(seed):
+    """Smooth ±3 % depth errors and 2 % of the points invalid (isolated): the gate must
+    not punch holes in open floor / walls."""
+    s = Scene(yaw_deg=30, side_wall_x=-2000.0, obj=BOX, rug=(-600.0, 600.0, 1800.0, 2400.0))
+    geo = s.geometry(stride=4, smooth=0.03, seed=seed)
+    rng = np.random.default_rng(seed)
+    geo.valid &= rng.random(geo.valid.shape) > 0.02
+    open_ = _open_surface(s)
+    # With the true planes (the full ±3 % off them)...
+    alphas = coverage.surface_alphas(s.image, s.labels, _truth_planes(s, side_wall_x=-2000.0), s.f, geo)
+    total = sum(alphas.values())
+    assert (total[open_] >= 0.99).mean() >= 0.99, float((total[open_] >= 0.99).mean())
+    # ...and through the scan, with the planes fitted to the noisy points.
+    result = scan.scan_room(s.image, s.labels, geo, s.f)
+    total = sum(x.alpha for x in result.surfaces if x.kind in ("floor", "wall"))
+    assert (total[open_] >= 0.99).mean() >= 0.99, float((total[open_] >= 0.99).mean())
+
+
+def test_gate_without_points_is_conservative():
+    """A large patch without valid points (MoGe gave up there) carries no evidence: no
+    tile on it (isolated invalid points, above, leave no hole)."""
+    s = Scene()
+    geo = s.geometry(stride=4)
+    gy, gx = slice(110, 140), slice(100, 140)  # 30 x 40 grid points of open floor
+    assert (s.labels[gy.start * 4: gy.stop * 4, gx.start * 4: gx.stop * 4] == FLOOR).all()
+    geo.valid[gy, gx] = False
+    alphas = coverage.surface_alphas(s.image, s.labels, _truth_planes(s), s.f, geo)
+    inner = np.zeros(s.labels.shape, bool)
+    inner[(gy.start + 2) * 4: (gy.stop - 2) * 4, (gx.start + 2) * 4: (gx.stop - 2) * 4] = True
+    assert alphas["floor"][inner].max() == 0
+
+
+def test_gate_snap_never_gives_back_off_plane_pixels():
+    """A cabinet the labeller missed that looks exactly like the floor behind it: the
+    photo cannot tell it apart, so snapping must not hand its outer ring back to the
+    floor. No tile on it beyond 1 px of its true outline (above the gate's ramp)."""
+    s = Scene(obj=BOX)
+    box = s.labels == OBJECT
+    image = s.image.copy()
+    image[box] = Scene().image[box]  # the floor continues across the cabinet
+    labels = s.labels.copy()
+    labels[box] = FLOOR
+    alphas = coverage.surface_alphas(image, labels, _truth_planes(s), s.f, s.geometry(stride=4))
+    a = alphas["floor"]
+    inside = cv2.distanceTransform(box.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE) > 1
+    deep = inside & (_height(s) > 2 * GATE_OFF * s.cam_h)  # beyond the ramp, not just the gate's tolerance
+    assert deep.sum() > 500
+    assert a[deep].max() == 0, int((a[deep] > 0).sum())
+
+
+def test_gate_snap_is_capped(monkeypatch):
+    """GrabCut runs on at most MAX_SNAPPED clear regions (the largest), never on one
+    above SNAP_MAX_FRAC of the image; those keep the soft gate."""
+    h, w = 600, 600
+    gate = np.ones((h, w), np.float32)
+    res = np.zeros((h, w), np.float32)
+    small = []
+    for i in range(40):  # 40 small objects, growing in size
+        y, x = 20 + (i // 8) * 60, 20 + (i % 8) * 60
+        n = 10 + i // 4
+        small.append((y, x, n))
+    for y, x, n in small:
+        gate[y:y + n, x:x + n], res[y:y + n, x:x + n] = 0, 1
+    gate[350:470, 100:250], res[350:470, 100:250] = 0, 1  # 5 % of the image
+    rois, areas = [], []
+
+    def fake_grabcut(image, roi, sure, maybe, prior, upscale):
+        rois.append(roi)
+        areas.append(int(prior.sum()))
+        return prior.copy()
+
+    monkeypatch.setattr(coverage, "_grabcut", fake_grabcut)
+    image = np.full((h, w, 3), 128, np.uint8)
+    out = coverage._snap_gate(image, gate, res, np.ones((h, w), bool), 0.03, 4)
+    assert len(rois) == coverage.MAX_SNAPPED
+    assert all((x1 - x0) * (y1 - y0) < 0.05 * h * w for x0, y0, x1, y1 in rois)
+    # The largest small objects were snapped; the big one kept its gate.
+    assert min(areas) == 12 * 12  # the 8 smallest (10 and 11 px wide) are left out
+    assert (out[350:470, 100:250] == gate[350:470, 100:250]).all()
+    assert (out[340:350, 100:250] == 1).all()
+
+
+def test_pixel_off_a_front_plane_goes_to_the_plane_it_is_on():
+    # The kitchen corner: a spurious wall plane (a cabinet face) 500 mm in front of the
+    # side wall, whose support reaches a strip of the back wall. The strip's points are
+    # on the back wall: the front plane must not take the strip (and lose it to its gate).
+    s = Scene(yaw_deg=30, side_wall_x=-2000.0)
+    planes = _truth_planes(s, side_wall_x=-2000.0)
+    back = next(p for p in planes if p.id == "wall-2")
+    xs = np.nonzero(back.support)[1]
+    strip = back.support & (np.arange(s.w)[None, :] < np.percentile(xs, 25))
+    n = s.R @ np.array([-1.0, 0, 0])
+    planes.append(ScanPlane("wall-3", "wall", n, 1500.0, strip))
+    geo = s.geometry(stride=4)
+    ungated = coverage.surface_alphas(s.image, s.labels, planes, s.f)
+    assert (ungated["wall-3"][strip] > 0.5).mean() > 0.5  # the front plane is first hit there
+
+    alphas = coverage.surface_alphas(s.image, s.labels, planes, s.f, geo)
+    inner = cv2.erode(strip.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    # Where the two planes cross, points are within the gate of both: a seam, first hit.
+    cutoff = (1 + coverage.GATE_RAMP) * coverage.GATE_TOL_FRAC
+    off_front = inner & (np.abs(s.points @ n - 1500.0) / 1500.0 > cutoff * 1.2)
+    assert off_front.sum() > 0.5 * inner.sum()
+    assert (alphas["wall-2"][off_front] > 0.99).mean() > 0.98
+    assert ((alphas["wall-2"] + alphas["wall-3"])[inner] > 0.9).mean() > 0.95  # no hole
+

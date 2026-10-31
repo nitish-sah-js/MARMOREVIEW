@@ -1,0 +1,338 @@
+"""Put a tiled marble texture onto a masked surface of a room photo."""
+from __future__ import annotations
+
+import hashlib
+import threading
+from collections import OrderedDict
+
+import cv2
+import numpy as np
+
+from .geometry import Plane
+from .texture import TiledTexture
+
+REFLECTION_STRENGTH = {"polished": 0.16, "honed": 0.05, "matte": 0.0}
+MAX_MIP_LEVELS = 7
+SRGB_GAMMA = 2.2
+SHADING_BLUR_GROUTS = 2.0  # low-pass of decomposed shading, in grout widths on the plane
+SHADING_MIN_GROUT_MM = 2.0  # grout width assumed for that when the layout has none
+SHADING_MIN_BLUR_PX = 1.0
+# Dark / bright lines thinner than this on the plane are the old surface's (grout, seams,
+# bevels), which the decomposition can mistake for shading; they are filtered out.
+SHADING_LINE_MM = 30.0
+SHADING_CACHE_SIZE = 16  # surfaces whose decomposed lighting is kept between renders
+
+
+def _mip_pyramid(tex: np.ndarray) -> list[np.ndarray]:
+    levels = [tex.astype(np.float32)]
+    while len(levels) < MAX_MIP_LEVELS and min(levels[-1].shape[:2]) >= 8:
+        prev = levels[-1]
+        levels.append(
+            cv2.resize(prev, (prev.shape[1] // 2, prev.shape[0] // 2), interpolation=cv2.INTER_AREA)
+        )
+    return levels
+
+
+def sample_plane(
+    plane: Plane,
+    texture: TiledTexture,
+    shape: tuple[int, int],
+    bbox: tuple[int, int, int, int],
+    rotation_deg: float = 0.0,
+    offset_mm: tuple[float, float] = (0.0, 0.0),
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Render the infinite tiled plane into the image region `bbox` (x0, y0, x1, y1).
+
+    `offset_mm`: plane coordinates (u, v) of the tile grid's origin, i.e. where a joint
+    corner lies (the grid rotates around it).
+
+    Returns (bgr float32 image of bbox size, valid bool mask, mm covered by
+    each pixel). Uses inverse
+    mapping with trilinear mip-mapping so far-away tiles don't shimmer/moiré.
+    """
+    x0, y0, x1, y1 = bbox
+    H = plane.homography()
+    Hinv = np.linalg.inv(H)
+    xs, ys = np.meshgrid(np.arange(x0, x1, dtype=np.float64), np.arange(y0, y1, dtype=np.float64))
+    w = Hinv[2, 0] * xs + Hinv[2, 1] * ys + Hinv[2, 2]
+    # Pixels on the far side of the plane's horizon have the opposite w sign.
+    c = H @ [plane.width_mm / 2, plane.height_mm / 2, 1.0]
+    side = np.sign(Hinv[2] @ c)
+    valid = w * side > 1e-12
+    w = np.where(valid, w, side)
+    u = (Hinv[0, 0] * xs + Hinv[0, 1] * ys + Hinv[0, 2]) / w
+    v = (Hinv[1, 0] * xs + Hinv[1, 1] * ys + Hinv[1, 2]) / w
+
+    du, dv = offset_mm
+    if du or dv:
+        u, v = u - du, v - dv
+    if rotation_deg:
+        a = np.radians(rotation_deg)
+        u, v = u * np.cos(a) - v * np.sin(a), u * np.sin(a) + v * np.cos(a)
+
+    tx = u * texture.px_per_mm
+    ty = v * texture.px_per_mm
+    # Texture pixels covered by one image pixel decides the mip level.
+    dtx_dy, dtx_dx = np.gradient(tx)
+    dty_dy, dty_dx = np.gradient(ty)
+    footprint = np.sqrt(np.maximum(dtx_dx**2 + dty_dx**2, dtx_dy**2 + dty_dy**2))
+    pyramid = _mip_pyramid(texture.image)
+    level = np.clip(np.log2(np.maximum(footprint, 1e-6)), 0, len(pyramid) - 1)
+    valid &= np.isfinite(level)
+    level = np.where(valid, level, 0)
+
+    th, tw = texture.image.shape[:2]
+    out = np.zeros((*xs.shape, 3), np.float32)
+    lo = np.floor(level).astype(np.int32)
+    frac = (level - lo).astype(np.float32)
+    for li, lev in enumerate(pyramid):
+        weight = np.where(lo == li, 1 - frac, 0) + np.where(lo + 1 == li, frac, 0)
+        weight = weight.astype(np.float32)
+        if not weight.any():
+            continue
+        lh, lw = lev.shape[:2]
+        mx = np.mod(tx * (lw / tw), lw).astype(np.float32)
+        my = np.mod(ty * (lh / th), lh).astype(np.float32)
+        sampled = cv2.remap(lev, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+        out += sampled * weight[..., None]
+    return out, valid, footprint / texture.px_per_mm
+
+
+def _masked_blur(L: np.ndarray, m: np.ndarray, sigma: float) -> np.ndarray:
+    """Blur that ignores pixels outside the mask; downsamples for big sigmas."""
+    k = max(1.0, sigma / 4)
+    h, w = L.shape
+    size = (max(1, round(w / k)), max(1, round(h / k)))
+    Ls = cv2.resize(L * m, size, interpolation=cv2.INTER_AREA)
+    ms = cv2.resize(m, size, interpolation=cv2.INTER_AREA)
+    num = cv2.GaussianBlur(Ls, (0, 0), sigma / k)
+    den = cv2.GaussianBlur(ms, (0, 0), sigma / k)
+    out = num / np.maximum(den, 1e-4)
+    return cv2.resize(out, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def _level_weights(pos: np.ndarray):
+    """(level, weight map) for each level of a stack that the fractional level index
+    `pos` (per pixel) uses, interpolating linearly between neighbouring levels."""
+    lo = np.floor(pos).astype(np.int32)
+    frac = (pos - lo).astype(np.float32)
+    for i in range(int(lo.min()), int(lo.max()) + 2):
+        wgt = np.where(lo == i, 1 - frac, 0) + np.where(lo + 1 == i, frac, 0)
+        if wgt.any():
+            yield i, wgt
+
+
+def _plane_blur(
+    L: np.ndarray,
+    mask: np.ndarray,
+    mm_per_px: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    blur_mm: float,
+    min_px: float,
+) -> np.ndarray:
+    """`L` blurred inside `mask` with a radius of `blur_mm` on the plane (at least
+    `min_px` pixels), for the bbox: large near the camera, small far away.
+    Implemented by blending a stack of blurs per pixel."""
+    x0, y0, x1, y1 = bbox
+    m = mask.astype(np.float32)
+    diag = float(np.hypot(*mask.shape))
+    want = np.clip(blur_mm / np.maximum(mm_per_px, 1e-6), min_px, max(min_px, 0.15 * diag))
+
+    sigmas = [min_px]
+    while sigmas[-1] < 0.15 * diag:
+        sigmas.append(sigmas[-1] * 1.6)
+    log_s = np.log(sigmas)
+    pos = np.interp(np.log(want), log_s, np.arange(len(sigmas)))
+    blurred = np.zeros(want.shape, np.float32)
+    for i, wgt in _level_weights(pos):
+        blurred += _masked_blur(L, m, sigmas[i])[y0:y1, x0:x1] * wgt
+    return blurred
+
+
+def shading_map(
+    room_bgr: np.ndarray,
+    mask: np.ndarray,
+    mm_per_px: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    blur_mm: float = 900.0,
+    strength: float = 0.8,
+) -> np.ndarray:
+    """Low-frequency lighting of the original surface for the bbox, around 1
+    (used when the room has no decomposed shading).
+
+    The old surface pattern (tiles, grout, wood planks) must not leak into the
+    lighting. Its size is constant on the plane, not in the image, so the blur
+    radius is ~one tile in real-world mm.
+    """
+    L = np.log1p(cv2.cvtColor(room_bgr, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32))
+    blurred = _plane_blur(L, mask, mm_per_px, bbox, blur_mm, 2.0)
+    ref = np.median(L[mask]) if mask.any() else np.log1p(128.0)
+    s = np.exp((blurred - ref) * strength)
+    return np.clip(s, 0.3, 1.6).astype(np.float32)
+
+
+def _remove_lines(
+    L: np.ndarray,
+    mask: np.ndarray,
+    mm_per_px: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    line_mm: float,
+    fill: float,
+) -> np.ndarray:
+    """`L` (full image) without dark and bright lines thinner than `line_mm` on the plane
+    inside the bbox: a grey closing then opening with a square of that size, per pixel
+    blended from a stack of sizes. Larger shadows keep their edges. Pixels outside
+    `mask` count as `fill`, so other surfaces don't spread into this one."""
+    x0, y0, x1, y1 = bbox
+    want = np.clip(line_mm / np.maximum(mm_per_px, 1e-6), 1.0, 0.1 * float(np.hypot(*mask.shape)))
+    on = mask[y0:y1, x0:x1]
+    sizes = [1.0]
+    while sizes[-1] < (want[on].max() if on.any() else 1.0):
+        sizes.append(sizes[-1] * 1.6)
+    pad = int(np.ceil(sizes[-1]))
+    py0, px0 = max(0, y0 - pad), max(0, x0 - pad)
+    crop = np.where(mask, L, fill)[py0:min(L.shape[0], y1 + pad), px0:min(L.shape[1], x1 + pad)]
+    inner = (slice(y0 - py0, y1 - py0), slice(x0 - px0, x1 - px0))
+
+    pos = np.interp(np.log(want), np.log(sizes), np.arange(len(sizes)))
+    out = np.zeros(want.shape, np.float32)
+    for i, wgt in _level_weights(pos):
+        k = int(round(sizes[i])) | 1
+        if k <= 1:
+            level = crop
+        else:
+            kernel = np.ones((k, k), np.uint8)
+            level = cv2.morphologyEx(cv2.morphologyEx(crop, cv2.MORPH_CLOSE, kernel), cv2.MORPH_OPEN, kernel)
+        out += level[inner] * wgt
+    res = L.copy()
+    res[y0:y1, x0:x1] = out
+    return res
+
+
+def decomposed_shading_map(
+    shading: np.ndarray,
+    mask: np.ndarray,
+    mm_per_px: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    blur_mm: float,
+) -> np.ndarray:
+    """Lighting of the surface from the room's intrinsic shading (linear, full image),
+    for the bbox, as a factor on the tile's sRGB colour: 1 at the surface's median.
+
+    The decomposition keeps most of the old pattern out; what it takes for shading are
+    mainly thin lines (old grout, seams), removed below `SHADING_LINE_MM`, and noise,
+    removed by a mild low-pass (`blur_mm` on the plane, ~ a couple of grout widths).
+    Shadows keep their edges."""
+    x0, y0, x1, y1 = bbox
+    on = mask[y0:y1, x0:x1]
+    if on.any():  # the bbox's other pixels need no wider filters than the surface's
+        mm_per_px = np.clip(mm_per_px, mm_per_px[on].min(), mm_per_px[on].max())
+    L = np.log(np.maximum(shading.astype(np.float32), 1e-4))
+    ref = float(np.median(L[mask])) if mask.any() else 0.0
+    L = _remove_lines(L, mask, mm_per_px, bbox, SHADING_LINE_MM, ref)
+    blurred = _plane_blur(L, mask, mm_per_px, bbox, blur_mm, SHADING_MIN_BLUR_PX)
+    s = np.exp((blurred - ref) / SRGB_GAMMA)  # linear light ratio -> sRGB factor
+    return np.clip(s, 0.3, 1.6).astype(np.float32)
+
+
+_shading_cache: OrderedDict = OrderedDict()
+_shading_cache_lock = threading.Lock()
+
+
+def _cached_shading_map(shading, shading_key, mask, plane: Plane, mm_per_px, bbox, blur_mm) -> np.ndarray:
+    """`decomposed_shading_map`, cached by (shading_key, surface, blur). The surface is
+    identified by its mask's bytes and its plane (which alone sets `mm_per_px`: tile
+    rotation and offset don't change it)."""
+    if shading_key is None:
+        return decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm)
+    surface = hashlib.blake2b(np.packbits(mask).tobytes(), digest_size=16).hexdigest()
+    key = (shading_key, surface, plane.quad.tobytes(), plane.width_mm, plane.height_mm, bbox, blur_mm)
+    with _shading_cache_lock:
+        if key in _shading_cache:
+            _shading_cache.move_to_end(key)
+            return _shading_cache[key]
+    out = decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm)
+    with _shading_cache_lock:
+        _shading_cache[key] = out
+        while len(_shading_cache) > SHADING_CACHE_SIZE:
+            _shading_cache.popitem(last=False)
+    return out
+
+
+def reflection_layer(room_bgr: np.ndarray, mask: np.ndarray, strength: float) -> tuple[np.ndarray, np.ndarray]:
+    """Mirror whatever stands on the surface's far edge, fading with distance."""
+    h, w = mask.shape
+    cols = mask.any(0)
+    top = np.where(cols, mask.argmax(0), h).astype(np.float32)
+    if cols.sum() > 5:
+        top = cv2.medianBlur(top.reshape(1, -1).astype(np.float32), 5).ravel()
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    src_y = 2 * top[None, :] - ys
+    src_x = np.broadcast_to(np.arange(w, dtype=np.float32)[None, :], (h, w)).copy()
+    refl = cv2.remap(room_bgr, src_x, src_y.astype(np.float32), cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_REPLICATE)
+    refl = cv2.GaussianBlur(refl, (0, 0), 2.5).astype(np.float32)
+    dist = np.clip(ys - top[None, :], 0, None)
+    alpha = strength * np.exp(-dist / (0.3 * h)) * (src_y >= 0)
+    return refl, alpha.astype(np.float32)
+
+
+def render_surface(
+    room_bgr: np.ndarray,
+    mask: np.ndarray,
+    plane: Plane,
+    texture: TiledTexture,
+    finish: str = "polished",
+    rotation_deg: float = 0.0,
+    offset_mm: tuple[float, float] = (0.0, 0.0),
+    shading: np.ndarray | None = None,
+    grout_mm: float = 2.0,
+    shading_key=None,
+) -> np.ndarray:
+    """`mask`: bool (its edge is softened by a 0.8 px blur) or a float alpha 0..1, used
+    as is (e.g. a room scan's surface alpha, already anti-aliased and cut around objects).
+
+    `shading`: the room's intrinsic shading (float (h, w), `intrinsic.py`); lights the
+    tile instead of the blurred luminance of the old surface. `grout_mm` sizes its
+    low-pass. `shading_key` (hashable, e.g. room id + the shading file's version)
+    identifies `shading`: with it the surface's lighting is cached in process, so a
+    tile switch on the same surface skips that work."""
+    if np.issubdtype(mask.dtype, np.floating):
+        soft = np.clip(mask.astype(np.float32), 0.0, 1.0)
+        mask = soft >= 0.5  # where the original surface's lighting and reflections are read
+        support = soft > 0
+        if not mask.any():
+            mask = support
+    else:
+        soft = None
+        mask = support = mask.astype(bool)
+    h, w = mask.shape
+    if not support.any():
+        return room_bgr.copy()
+    ys, xs = np.nonzero(support)
+    pad = 3
+    bbox = (max(0, xs.min() - pad), max(0, ys.min() - pad), min(w, xs.max() + pad + 1), min(h, ys.max() + pad + 1))
+    x0, y0, x1, y1 = bbox
+
+    marble, valid, mm_per_px = sample_plane(plane, texture, (h, w), bbox, rotation_deg, offset_mm)
+    if shading is not None and shading.shape == (h, w):
+        blur_mm = SHADING_BLUR_GROUTS * max(grout_mm, SHADING_MIN_GROUT_MM)
+        marble *= _cached_shading_map(shading, shading_key, mask, plane, mm_per_px, bbox, blur_mm)[..., None]
+    else:
+        marble *= shading_map(room_bgr, mask, mm_per_px, bbox)[..., None]
+
+    strength = REFLECTION_STRENGTH.get(finish, 0.0)
+    if strength > 0:
+        refl, ra = reflection_layer(room_bgr, mask, strength)
+        ra = ra[y0:y1, x0:x1, None]
+        # Additive-ish blend: reflections brighten, they never paint over veins fully.
+        marble = marble * (1 - ra) + np.maximum(refl[y0:y1, x0:x1], marble) * ra
+
+    if soft is None:
+        alpha = cv2.GaussianBlur(mask[y0:y1, x0:x1].astype(np.float32), (0, 0), 0.8) * valid
+    else:
+        alpha = soft[y0:y1, x0:x1] * valid
+    alpha = alpha[..., None]
+    out = room_bgr.astype(np.float32).copy()
+    out[y0:y1, x0:x1] = out[y0:y1, x0:x1] * (1 - alpha) + marble * alpha
+    return np.clip(out, 0, 255).astype(np.uint8)
