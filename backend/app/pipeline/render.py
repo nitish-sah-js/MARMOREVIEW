@@ -21,6 +21,9 @@ SHADING_MIN_BLUR_PX = 1.0
 # bevels), which the decomposition can mistake for shading; they are filtered out.
 SHADING_LINE_MM = 30.0
 SHADING_CACHE_SIZE = 16  # surfaces whose decomposed lighting is kept between renders
+FILL_MAX_PX = 192  # lighting under covered objects is filled on a grid this size (long side)
+FILL_ITERS = 300  # relaxation steps of that fill (smooths it into the light around)
+COVER_GROW_FRAC, MIN_COVER_GROW_PX = 0.01, 3  # covered objects grow by this (their rim and cast shadow)
 
 
 def _mip_pyramid(tex: np.ndarray) -> list[np.ndarray]:
@@ -149,6 +152,49 @@ def _plane_blur(
     return blurred
 
 
+def _fill_covered(L: np.ndarray, known: np.ndarray, holes: np.ndarray) -> np.ndarray:
+    """`L` (full image) with its `holes` pixels replaced by a smooth fill from the `known`
+    pixels around them: the lighting the surface would have where an object lies on it.
+
+    On a grid of at most FILL_MAX_PX: a wide normalised blur of the known values as the
+    first guess, then relaxation (a Laplace fill) with the known values fixed, so the
+    fill meets the light at the hole's edge without a seam and carries gradients and
+    shadows across. Without known pixels the holes get the median of `L`."""
+    if not holes.any():
+        return L
+    out = L.copy()
+    if not known.any():
+        out[holes] = float(np.median(L))
+        return out
+    ys, xs = np.nonzero(holes)
+    h, w = L.shape
+    span = max(int(np.ptp(ys)), int(np.ptp(xs))) + 1
+    pad = max(8, span // 2)
+    y0, y1 = max(0, ys.min() - pad), min(h, ys.max() + pad + 1)
+    x0, x1 = max(0, xs.min() - pad), min(w, xs.max() + pad + 1)
+    crop, k = L[y0:y1, x0:x1], known[y0:y1, x0:x1].astype(np.float32)
+    if not k.any():
+        out[holes] = float(np.median(L[known]))
+        return out
+    scale = min(1.0, FILL_MAX_PX / max(crop.shape))
+    size = (max(1, round(crop.shape[1] * scale)), max(1, round(crop.shape[0] * scale)))
+    ks = cv2.resize(k, size, interpolation=cv2.INTER_AREA)
+    ls = cv2.resize(crop * k, size, interpolation=cv2.INTER_AREA) / np.maximum(ks, 1e-6)
+    sigma = max(1.0, 0.5 * span * scale)
+    num = cv2.GaussianBlur(ls * ks, (0, 0), sigma)
+    den = cv2.GaussianBlur(ks, (0, 0), sigma)
+    guess = np.where(den > 1e-4, num / np.maximum(den, 1e-6), float(np.median(L[known])))
+    fixed = ks > 0.999
+    x = np.where(fixed, ls, guess).astype(np.float32)
+    for _ in range(FILL_ITERS):
+        x = cv2.blur(x, (3, 3), borderType=cv2.BORDER_REPLICATE)
+        x[fixed] = ls[fixed]
+    fill = cv2.resize(x, (crop.shape[1], crop.shape[0]), interpolation=cv2.INTER_LINEAR)
+    region = holes[y0:y1, x0:x1]
+    out[y0:y1, x0:x1][region] = fill[region]
+    return out
+
+
 def shading_map(
     room_bgr: np.ndarray,
     mask: np.ndarray,
@@ -156,6 +202,7 @@ def shading_map(
     bbox: tuple[int, int, int, int],
     blur_mm: float = 900.0,
     strength: float = 0.8,
+    covered: np.ndarray | None = None,
 ) -> np.ndarray:
     """Low-frequency lighting of the original surface for the bbox, around 1
     (used when the room has no decomposed shading).
@@ -165,8 +212,11 @@ def shading_map(
     radius is ~one tile in real-world mm.
     """
     L = np.log1p(cv2.cvtColor(room_bgr, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32))
+    known = mask & ~covered if covered is not None else mask
+    if covered is not None:
+        L = _fill_covered(L, known, mask & covered)
     blurred = _plane_blur(L, mask, mm_per_px, bbox, blur_mm, 2.0)
-    ref = np.median(L[mask]) if mask.any() else np.log1p(128.0)
+    ref = np.median(L[known]) if known.any() else np.log1p(128.0)
     s = np.exp((blurred - ref) * strength)
     return np.clip(s, 0.3, 1.6).astype(np.float32)
 
@@ -215,6 +265,7 @@ def decomposed_shading_map(
     mm_per_px: np.ndarray,
     bbox: tuple[int, int, int, int],
     blur_mm: float,
+    covered: np.ndarray | None = None,
 ) -> np.ndarray:
     """Lighting of the surface from the room's intrinsic shading (linear, full image),
     for the bbox, as a factor on the tile's sRGB colour: 1 at the surface's median.
@@ -222,13 +273,17 @@ def decomposed_shading_map(
     The decomposition keeps most of the old pattern out; what it takes for shading are
     mainly thin lines (old grout, seams), removed below `SHADING_LINE_MM`, and noise,
     removed by a mild low-pass (`blur_mm` on the plane, ~ a couple of grout widths).
-    Shadows keep their edges."""
+    Shadows keep their edges. `covered` pixels (an object the tile is laid over) take
+    their lighting from the surface around (`_fill_covered`), not from the object."""
     x0, y0, x1, y1 = bbox
     on = mask[y0:y1, x0:x1]
     if on.any():  # the bbox's other pixels need no wider filters than the surface's
         mm_per_px = np.clip(mm_per_px, mm_per_px[on].min(), mm_per_px[on].max())
     L = np.log(np.maximum(shading.astype(np.float32), 1e-4))
-    ref = float(np.median(L[mask])) if mask.any() else 0.0
+    known = mask & ~covered if covered is not None else mask
+    if covered is not None:
+        L = _fill_covered(L, known, mask & covered)
+    ref = float(np.median(L[known])) if known.any() else 0.0
     L = _remove_lines(L, mask, mm_per_px, bbox, SHADING_LINE_MM, ref)
     blurred = _plane_blur(L, mask, mm_per_px, bbox, blur_mm, SHADING_MIN_BLUR_PX)
     s = np.exp((blurred - ref) / SRGB_GAMMA)  # linear light ratio -> sRGB factor
@@ -239,19 +294,23 @@ _shading_cache: OrderedDict = OrderedDict()
 _shading_cache_lock = threading.Lock()
 
 
-def _cached_shading_map(shading, shading_key, mask, plane: Plane, mm_per_px, bbox, blur_mm) -> np.ndarray:
+def _cached_shading_map(shading, shading_key, mask, plane: Plane, mm_per_px, bbox, blur_mm,
+                        covered: np.ndarray | None = None) -> np.ndarray:
     """`decomposed_shading_map`, cached by (shading_key, surface, blur). The surface is
     identified by its mask's bytes and its plane (which alone sets `mm_per_px`: tile
     rotation and offset don't change it)."""
     if shading_key is None:
-        return decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm)
-    surface = hashlib.blake2b(np.packbits(mask).tobytes(), digest_size=16).hexdigest()
+        return decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm, covered)
+    digest = hashlib.blake2b(np.packbits(mask).tobytes(), digest_size=16)
+    if covered is not None:
+        digest.update(np.packbits(covered).tobytes())
+    surface = digest.hexdigest()
     key = (shading_key, surface, plane.quad.tobytes(), plane.width_mm, plane.height_mm, bbox, blur_mm)
     with _shading_cache_lock:
         if key in _shading_cache:
             _shading_cache.move_to_end(key)
             return _shading_cache[key]
-    out = decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm)
+    out = decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm, covered)
     with _shading_cache_lock:
         _shading_cache[key] = out
         while len(_shading_cache) > SHADING_CACHE_SIZE:
@@ -288,6 +347,7 @@ def render_surface(
     shading: np.ndarray | None = None,
     grout_mm: float = 2.0,
     shading_key=None,
+    covered: np.ndarray | None = None,
 ) -> np.ndarray:
     """`mask`: bool (its edge is softened by a 0.8 px blur) or a float alpha 0..1, used
     as is (e.g. a room scan's surface alpha, already anti-aliased and cut around objects).
@@ -296,7 +356,9 @@ def render_surface(
     tile instead of the blurred luminance of the old surface. `grout_mm` sizes its
     low-pass. `shading_key` (hashable, e.g. room id + the shading file's version)
     identifies `shading`: with it the surface's lighting is cached in process, so a
-    tile switch on the same surface skips that work."""
+    tile switch on the same surface skips that work. `covered` (bool): pixels where the
+    photo shows an object the tile is laid over (the user added it to the surface); their
+    lighting is filled in from the surface around, so the object does not show through."""
     if np.issubdtype(mask.dtype, np.floating):
         soft = np.clip(mask.astype(np.float32), 0.0, 1.0)
         mask = soft >= 0.5  # where the original surface's lighting and reflections are read
@@ -309,6 +371,14 @@ def render_surface(
     h, w = mask.shape
     if not support.any():
         return room_bgr.copy()
+    if covered is not None:
+        covered = covered.astype(bool) & mask
+        if covered.any():  # an object's rim and cast shadow are outside its label, and print too
+            r = max(MIN_COVER_GROW_PX, round(COVER_GROW_FRAC * min(h, w)))
+            disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+            covered = cv2.dilate(covered.astype(np.uint8), disk).astype(bool) & mask
+        if not covered.any() or covered.all():
+            covered = None
     ys, xs = np.nonzero(support)
     pad = 3
     bbox = (max(0, xs.min() - pad), max(0, ys.min() - pad), min(w, xs.max() + pad + 1), min(h, ys.max() + pad + 1))
@@ -317,9 +387,10 @@ def render_surface(
     marble, valid, mm_per_px = sample_plane(plane, texture, (h, w), bbox, rotation_deg, offset_mm)
     if shading is not None and shading.shape == (h, w):
         blur_mm = SHADING_BLUR_GROUTS * max(grout_mm, SHADING_MIN_GROUT_MM)
-        marble *= _cached_shading_map(shading, shading_key, mask, plane, mm_per_px, bbox, blur_mm)[..., None]
+        marble *= _cached_shading_map(shading, shading_key, mask, plane, mm_per_px, bbox, blur_mm,
+                                      covered)[..., None]
     else:
-        marble *= shading_map(room_bgr, mask, mm_per_px, bbox)[..., None]
+        marble *= shading_map(room_bgr, mask, mm_per_px, bbox, covered=covered)[..., None]
 
     strength = REFLECTION_STRENGTH.get(finish, 0.0)
     if strength > 0:

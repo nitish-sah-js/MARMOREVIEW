@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Layout, Pt } from "../api";
+import type { Layout, LoopMode, Pt } from "../api";
 import { gridSegments, quadIsValid } from "../homography";
 
 export interface ClickPoint {
@@ -7,6 +7,12 @@ export interface ClickPoint {
   y: number;
   label: 0 | 1;
 }
+
+/** click = include / exclude points; the loop tools draw a freehand loop; edge draws a
+ * straight line the selection's edge is made straight along. */
+export type EditTool = "click" | LoopMode | "edge";
+/** How a loop tool's shape is drawn: a freehand circle, or points joined by lines. */
+export type LoopShape = "freehand" | "points";
 
 export interface TileGrid {
   tileW: number; // mm
@@ -27,22 +33,44 @@ interface Props {
   grid: TileGrid | null;
   measuring: boolean;
   measure: [Pt, Pt] | null;
+  tool: EditTool;
+  shape: LoopShape;
+  /** the points shape being drawn (image px) */
+  draft: Pt[];
+  onDraftPoint: (p: Pt) => void;
+  /** the user tapped the first point again: close the shape */
+  onDraftClose: () => void;
   onAddPoint: (p: ClickPoint) => void;
+  /** a finished loop (image px), drawn with one of the loop tools */
+  onLoop: (polygon: Pt[]) => void;
+  /** a straight line drawn with the edge tool (image px) */
+  onEdge: (line: [Pt, Pt]) => void;
   onQuadChange: (quad: Pt[]) => void;
   onMeasure: (line: [Pt, Pt]) => void;
 }
 
 const HANDLE_PX = 16; // grab radius in screen px
+const LOOP_STEP_PX = 2; // loop points at least this far apart (screen px)
+const MIN_LOOP_POINTS = 8;
+const MIN_LOOP_AREA = 0.001; // fraction of the photo: smaller loops are a slip
+const MAX_LOOP_POINTS = 2000; // the API's limit
+const LOOP_COLOR: Record<LoopMode, string> = { redraw: "#22c55e", add: "#22c55e", cut: "#ef4444" };
+const EDGE_COLOR = "#38bdf8";
+const MIN_EDGE_SCREEN_PX = 12; // shorter edge lines are a slip
 
-/** Room photo with mask overlay, click points, a draggable perspective quad with its tile grid, and a measuring line. */
+/** Room photo with mask overlay, click points or a freehand loop, a draggable perspective quad with its tile grid, and a measuring line. */
 export function CanvasEditor(props: Props) {
-  const { imageUrl, width, height, overlay, points, quad, planeSize, grid, measuring, measure } = props;
+  const { imageUrl, width, height, overlay, points, quad, planeSize, grid, measuring, measure, tool, shape, draft } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [overlayImg, setOverlayImg] = useState<HTMLImageElement | null>(null);
   const [dragQuad, setDragQuad] = useState<Pt[] | null>(null);
   const [dragLine, setDragLine] = useState<[Pt, Pt] | null>(null);
+  const [edgeLine, setEdgeLine] = useState<[Pt, Pt] | null>(null); // the edge being drawn
   const drag = useRef<{ index: number } | null>(null);
+  // The loop being drawn lives in a ref (pointer events outpace renders); `loopTick` redraws.
+  const loopRef = useRef<Pt[] | null>(null);
+  const [loopTick, setLoopTick] = useState(0);
 
   useEffect(() => loadImage(imageUrl, setImg), [imageUrl]);
   useEffect(() => (overlay ? loadImage(overlay, setOverlayImg) : setOverlayImg(null)), [overlay]);
@@ -113,7 +141,86 @@ export function CanvasEditor(props: Props) {
       ctx.lineWidth = 2 * scale;
       ctx.stroke();
     }
-  }, [img, overlayImg, points, shownQuad, shownLine, grid, planeSize, dragQuad, width, height]);
+    if (edgeLine) {
+      const [a, b] = edgeLine;
+      ctx.lineCap = "round";
+      ctx.lineWidth = 5 * scale;
+      ctx.strokeStyle = "#fff";
+      ctx.beginPath();
+      ctx.moveTo(...a);
+      ctx.lineTo(...b);
+      ctx.stroke();
+      ctx.lineWidth = 2.5 * scale;
+      ctx.strokeStyle = EDGE_COLOR;
+      ctx.stroke();
+      ctx.lineCap = "butt";
+      for (const [x, y] of edgeLine) {
+        ctx.beginPath();
+        ctx.arc(x, y, 6 * scale, 0, Math.PI * 2);
+        ctx.fillStyle = EDGE_COLOR;
+        ctx.fill();
+        ctx.lineWidth = 2 * scale;
+        ctx.strokeStyle = "#fff";
+        ctx.stroke();
+      }
+    }
+    const loop = loopRef.current;
+    if (loop && loop.length > 1 && tool !== "click" && tool !== "edge") {
+      ctx.beginPath();
+      loop.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.globalAlpha = 0.18;
+      ctx.fillStyle = LOOP_COLOR[tool];
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 3 * scale;
+      ctx.strokeStyle = "#fff";
+      ctx.stroke();
+      ctx.lineWidth = 2 * scale;
+      ctx.strokeStyle = LOOP_COLOR[tool];
+      ctx.stroke();
+      // the closing edge the loop will get
+      ctx.setLineDash([6 * scale, 5 * scale]);
+      ctx.beginPath();
+      ctx.moveTo(...loop[loop.length - 1]);
+      ctx.lineTo(...loop[0]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (draft.length && tool !== "click" && tool !== "edge") {
+      const color = LOOP_COLOR[tool];
+      ctx.beginPath();
+      draft.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      if (draft.length > 2) {
+        ctx.globalAlpha = 0.18;
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.lineWidth = 3 * scale;
+      ctx.strokeStyle = "#fff";
+      ctx.stroke();
+      ctx.lineWidth = 2 * scale;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      if (draft.length > 1) {
+        ctx.setLineDash([6 * scale, 5 * scale]);
+        ctx.beginPath();
+        ctx.moveTo(...draft[draft.length - 1]);
+        ctx.lineTo(...draft[0]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      draft.forEach(([x, y], i) => {
+        ctx.beginPath();
+        ctx.arc(x, y, (i === 0 ? 8 : 5) * scale, 0, Math.PI * 2);
+        ctx.fillStyle = i === 0 ? "#fff" : color;
+        ctx.fill();
+        ctx.lineWidth = 2 * scale;
+        ctx.strokeStyle = i === 0 ? color : "#fff";
+        ctx.stroke();
+      });
+    }
+  }, [img, overlayImg, points, shownQuad, shownLine, grid, planeSize, dragQuad, width, height, tool, loopTick, draft, edgeLine]);
 
   function toImage(e: React.PointerEvent): { x: number; y: number; scale: number } {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -137,12 +244,45 @@ export function CanvasEditor(props: Props) {
         return;
       }
     }
+    if (tool === "edge") {
+      if (e.button !== 0) return;
+      setEdgeLine([[x, y], [x, y]]);
+      (e.target as Element).setPointerCapture(e.pointerId);
+      return;
+    }
+    if (tool !== "click" && shape === "points") {
+      if (e.button !== 0) return;
+      const [fx, fy] = draft[0] ?? [Infinity, Infinity];
+      if (draft.length >= 3 && Math.hypot(fx - x, fy - y) < HANDLE_PX * scale) props.onDraftClose();
+      else props.onDraftPoint([x, y]);
+      return;
+    }
+    if (tool !== "click") {
+      if (e.button !== 0) return;
+      loopRef.current = [[x, y]];
+      setLoopTick((t) => t + 1);
+      (e.target as Element).setPointerCapture(e.pointerId);
+      return;
+    }
     const exclude = e.button === 2 || e.shiftKey;
     props.onAddPoint({ x, y, label: exclude ? 0 : 1 });
   }
 
   function onPointerMove(e: React.PointerEvent) {
-    const { x, y } = toImage(e);
+    const { x, y, scale } = toImage(e);
+    const loop = loopRef.current;
+    if (loop) {
+      const [lx, ly] = loop[loop.length - 1];
+      if (Math.hypot(x - lx, y - ly) >= LOOP_STEP_PX * scale) {
+        loop.push([x, y]);
+        setLoopTick((t) => t + 1);
+      }
+      return;
+    }
+    if (edgeLine) {
+      setEdgeLine([edgeLine[0], [x, y]]);
+      return;
+    }
     if (dragLine) {
       setDragLine([dragLine[0], [x, y]]);
       return;
@@ -153,7 +293,24 @@ export function CanvasEditor(props: Props) {
     if (quadIsValid(next)) setDragQuad(next);
   }
 
-  function onPointerUp() {
+  function onPointerUp(e: React.PointerEvent) {
+    if (edgeLine) {
+      const [[x1, y1], [x2, y2]] = edgeLine;
+      setEdgeLine(null);
+      const { scale } = toImage(e);
+      if (e.type !== "pointercancel" && Math.hypot(x2 - x1, y2 - y1) >= MIN_EDGE_SCREEN_PX * scale) props.onEdge(edgeLine);
+      return;
+    }
+    const loop = loopRef.current;
+    if (loop) {
+      loopRef.current = null;
+      setLoopTick((t) => t + 1);
+      if (loop.length >= MIN_LOOP_POINTS && Math.abs(polygonArea(loop)) >= MIN_LOOP_AREA * width * height) {
+        const step = Math.ceil(loop.length / MAX_LOOP_POINTS);
+        props.onLoop(step > 1 ? loop.filter((_, i) => i % step === 0) : loop);
+      }
+      return;
+    }
     if (dragLine) {
       const [[x1, y1], [x2, y2]] = dragLine;
       if (Math.hypot(x2 - x1, y2 - y1) > 10) props.onMeasure(dragLine);
@@ -189,3 +346,14 @@ function loadImage(src: string, set: (i: HTMLImageElement) => void) {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Signed area of a closed polygon (shoelace). */
+function polygonArea(poly: Pt[]): number {
+  let a = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    a += x1 * y2 - x2 * y1;
+  }
+  return a / 2;
+}

@@ -132,7 +132,7 @@ export function planeDistance(quad: Pt[], widthMm: number, heightMm: number, p: 
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
 }
 
-function invert(m: Mat3): Mat3 {
+export function invert(m: Mat3): Mat3 {
   const [a, b, c, d, e, f, g, h, i] = m;
   const A = e * i - f * h;
   const B = -(d * i - f * g);

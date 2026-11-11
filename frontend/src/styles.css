@@ -78,7 +78,9 @@ main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .stage-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
 .spacer { flex: 1; }
 .busy { color: var(--accent); font-size: 13px; }
-.editor-canvas { width: 100%; height: auto; display: block; border-radius: 8px; cursor: crosshair; touch-action: none; }
+/* The whole photo fits the screen (portrait photos too): drawing on it never needs scrolling,
+   which touch-action: none would block on phones. */
+.editor-canvas { width: auto; max-width: 100%; height: auto; max-height: calc(100vh - 150px); max-height: calc(100dvh - 150px); display: block; margin: 0 auto; border-radius: 8px; cursor: crosshair; touch-action: none; }
 .editor-canvas.measuring { cursor: cell; }
 
 .drop {
@@ -92,6 +94,22 @@ main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 
 .seg-buttons { display: flex; gap: 6px; }
 .seg-buttons button { flex: 1; text-transform: capitalize; }
+.tool-buttons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0 8px; }
+.tool-buttons button { padding-left: 4px; padding-right: 4px; }
+.split-panel { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.split-panel .hint { margin: 0; }
+.split-lines { display: flex; gap: 6px; flex-wrap: wrap; }
+.parts { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.part { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; padding: 5px 8px; font-size: 13px; }
+.part.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.part-no { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: #000a; color: #fff; font-size: 12px; font-weight: 600; flex: none; }
+.part.active .part-no { background: #ffcc33; color: #1a1a1a; }
+.split-canvas.picking { cursor: pointer; }
+.split-canvas.dragging { cursor: grabbing !important; }
+.split-history { gap: 6px; }
+.shape-options { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; flex-wrap: wrap; }
+.shape-buttons { display: flex; gap: 6px; }
+label.check.snap { margin: 0; text-transform: none; color: var(--text); font-size: 13px; }
 .picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .swatch { padding: 4px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; text-align: center; }
 .swatch img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; }

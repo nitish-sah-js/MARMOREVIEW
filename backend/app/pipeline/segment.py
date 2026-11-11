@@ -136,6 +136,37 @@ class SamSegmenter:
         masks = np.asarray(masks) > 0.0
         return list(masks.reshape((len(boxes),) + masks.shape[-3:]))
 
+    def predict_points(self, room_id: str, image_bgr: np.ndarray,
+                       points: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]] | None:
+        """For each of N points (x, y), SAM's candidate masks (bool (3, h, w)) and their
+        scores (3,), with no box: the whole thing under the point, wherever it reaches.
+        None if SAM fails."""
+        coords = np.asarray(points, np.float32).reshape(-1, 1, 2)
+        try:
+            with self._lock, self.torch.inference_mode():
+                ctx = (
+                    self.torch.autocast("cuda", dtype=self.torch.bfloat16)
+                    if self.device == "cuda"
+                    else contextlib.nullcontext()
+                )
+                with ctx:
+                    if self._room_id != room_id:
+                        self.predictor.set_image(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB))
+                        self._room_id = room_id
+                    masks, scores, _ = self.predictor.predict(
+                        point_coords=coords,
+                        point_labels=np.ones(coords.shape[:2], np.int32),
+                        multimask_output=True,
+                    )
+        except Exception as e:  # incl. torch.cuda.OutOfMemoryError
+            log.warning("SAM 2 point prompts failed (%s)", e)
+            if self.device == "cuda":
+                self.torch.cuda.empty_cache()
+            return None
+        masks = np.asarray(masks).reshape((len(coords), -1) + np.asarray(masks).shape[-2:]) > 0.0
+        scores = np.asarray(scores, np.float32).reshape(len(coords), -1)
+        return list(zip(masks, scores))
+
 
 def pick_surface_mask(masks: np.ndarray, scores: np.ndarray) -> np.ndarray:
     """Choose among SAM's candidate masks (tile / part / whole surface).

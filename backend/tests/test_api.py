@@ -201,7 +201,8 @@ def test_scan_on_upload(client, monkeypatch):
     ids = {x["id"] for x in block["surfaces"]}
     assert {"floor", "wall-1", "wall-2", "counter-1"} <= ids
     for x in block["surfaces"]:
-        assert set(x) == {"id", "kind", "label", "quad", "width_mm", "height_mm", "offset_mm"}
+        assert set(x) == {"id", "kind", "label", "quad", "width_mm", "height_mm", "offset_mm", "splits", "parts"}
+        assert x["splits"] == [] and x["parts"] == {}
         assert len(x["quad"]) == 4 and len(x["offset_mm"]) == 2
         assert x["kind"] in ("floor", "wall", "countertop", "counter_edge")
     r = client.get(f"/api/rooms/{room['id']}/scan")
@@ -568,6 +569,150 @@ def test_replace_the_only_wall(client, monkeypatch):
     assert [x["id"] for x in r.json()["surfaces"] if x["kind"] == "wall"] == ["wall-1"]
 
 
+def _hand_wall(client, rid, wall, replaces=None):
+    import numpy as np
+
+    from app import storage
+
+    mask_id = storage.new_id()
+    storage.save_image("masks", f"{mask_id}.png", (wall.alpha >= 0.5).astype(np.uint8) * 255)
+    body = {"kind": "wall", "mask_id": mask_id, "quad": wall.plane.quad.tolist(),
+            "quad_width_mm": wall.plane.width_mm}
+    if replaces:
+        body["replaces"] = replaces
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces", json=body)
+    assert r.status_code == 200, r.text
+    return mask_id
+
+
+def test_training_log_keeps_auto_scan_and_fixes(client, monkeypatch):
+    """The automatic scan is kept as the models made it, and every hand fix is recorded."""
+    import json
+
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import scan
+
+    monkeypatch.delenv("MARBLE_TRAINING_LOG", raising=False)  # on by default
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    auto = storage.root() / "training" / rid / "auto"
+    ids = {x["id"] for x in room["scan"]["surfaces"]}
+    assert (auto / "scan.json").exists() and (auto / "labels.png").exists()
+    assert {p.stem for p in auto.glob("*.png")} == ids | {"labels"}
+    wall = next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1")
+    auto_alpha = (auto / "wall-1.png").read_bytes()
+
+    _hand_wall(client, rid, wall, replaces="wall-1")
+    _hand_wall(client, rid, wall)
+    assert (auto / "wall-1.png").read_bytes() == auto_alpha  # the fix did not touch the snapshot
+
+    fixes = sorted((storage.root() / "training" / rid / "fixes").iterdir())
+    metas = sorted((json.loads((d / "meta.json").read_text(encoding="utf-8")) for d in fixes),
+                   key=lambda m: m["action"])
+    assert [(m["action"], m["replaced"]) for m in metas] == [("added", None), ("replaced", "wall-1")]
+    assert all(m["room_image"] == f"{rid}.jpg" and m["kind"] == "wall" for m in metas)
+    mask = cv2.imread(str(fixes[0] / "mask.png"), cv2.IMREAD_GRAYSCALE)
+    assert mask.shape == wall.alpha.shape and set(np.unique(mask)) <= {0, 255}
+    assert not list((storage.root() / "training").rglob("*.tmp"))
+
+
+def _export_module():
+    import importlib.util
+    from pathlib import Path
+
+    p = Path(__file__).resolve().parents[1] / "scripts" / "export_training.py"
+    spec = importlib.util.spec_from_file_location("export_training", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_export_training_dataset(client, monkeypatch, tmp_path):
+    import json
+
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import labels, scan
+
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    wall = next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1")
+    _hand_wall(client, rid, wall, replaces="wall-1")
+    _hand_wall(client, rid, wall)
+    # An unfinished record (no meta.json) is skipped.
+    (storage.root() / "training" / rid / "fixes" / "broken").mkdir()
+
+    ex = _export_module()
+    out = tmp_path / "dataset"
+    rows = ex.export(storage.root(), out)
+    assert sorted(r["action"] for r in rows) == ["added", "replaced"]
+    assert len((out / "manifest.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+    replaced = next(r for r in rows if r["action"] == "replaced")
+    added = next(r for r in rows if r["action"] == "added")
+    d = out / replaced["sample"]
+    assert {p.name for p in d.iterdir()} == {"image.jpg", "mask.png", "before.png", "labels_auto.png",
+                                            "labels_fixed.png", "meta.json", "edits.json"}
+    assert not (out / added["sample"] / "before.png").exists()
+    assert json.loads((d / "meta.json").read_text(encoding="utf-8"))["has_before"] is True
+
+    mask = cv2.imread(str(d / "mask.png"), cv2.IMREAD_GRAYSCALE) >= 128
+    auto = cv2.imread(str(d / "labels_auto.png"), cv2.IMREAD_GRAYSCALE)
+    fixed = cv2.imread(str(d / "labels_fixed.png"), cv2.IMREAD_GRAYSCALE)
+    assert np.array_equal(auto, scan.load_scan(rid).labels)
+    assert set(np.unique(fixed[mask])) <= {labels.WALL, ex.IGNORE}
+    assert np.array_equal(fixed[~mask & (fixed != ex.IGNORE)], auto[~mask & (fixed != ex.IGNORE)])
+
+    assert ex.export(storage.root(), tmp_path / "floors", kind="floor") == []
+    assert ex.export(storage.root(), tmp_path / "future", since="2999-01-01") == []
+
+
+def test_fixed_labels_rules():
+    import numpy as np
+
+    ex = _export_module()
+    auto = np.array([[2, 2, 5, 0]], np.uint8)
+    mask = np.array([[True, False, True, True]])
+    before = np.array([[255, 255, 0, 0]], np.uint8)
+    # kept-out scan pixel -> ignore; user pixel on an OBJECT -> ignore; else the wall code.
+    assert ex.fixed_labels(auto, mask, before, "wall").tolist() == [[2, 255, 255, 2]]
+    assert ex.fixed_labels(auto, mask, None, "floor").tolist() == [[1, 2, 255, 1]]
+    # ...unless the user circled the OBJECT pixel in ("add"); a "cut" pixel of the surface's
+    # own code that the user left out -> ignore.
+    added = np.array([[False, False, True, False]])
+    assert ex.fixed_labels(auto, mask, None, "wall", added=added).tolist() == [[2, 2, 2, 2]]
+    cut = np.array([[False, True, False, False]])
+    assert ex.fixed_labels(auto, mask, None, "wall", cut=cut).tolist() == [[2, 255, 255, 2]]
+    assert ex.fixed_labels(auto, mask, None, "floor", cut=cut).tolist() == [[1, 2, 255, 1]]
+
+
+def test_training_log_off(client, monkeypatch):
+    from app import storage
+    from app.pipeline import scan
+
+    monkeypatch.setenv("MARBLE_TRAINING_LOG", "off")
+    _, room = _scene_room(client, monkeypatch)
+    wall = next(x for x in scan.load_scan(room["id"]).surfaces if x.id == "wall-1")
+    _hand_wall(client, room["id"], wall, replaces="wall-1")
+    assert not (storage.root() / "training").exists()
+
+
+def test_training_log_failure_does_not_break_fix(client, monkeypatch):
+    from app import training
+    from app.pipeline import scan
+
+    _, room = _scene_room(client, monkeypatch)
+    wall = next(x for x in scan.load_scan(room["id"]).surfaces if x.id == "wall-1")
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(training, "_tmp", boom)
+    _hand_wall(client, room["id"], wall, replaces="wall-1")
+
+
 def test_shop_key_guards_shop_endpoints(client, monkeypatch):
     """With MARBLE_SHOP_KEY set, listing everything, shop uploads and deletes need the
     X-Shop-Key header; customer uploads and their own listing stay open."""
@@ -601,3 +746,417 @@ def test_shop_key_unset_is_open(client, monkeypatch):
     shop = _post_marble(client).json()
     assert client.get("/api/marbles?all=true").status_code == 200
     assert client.delete(f"/api/marbles/{shop['id']}").status_code == 200
+
+
+# ------------------------------------------------------------------ fix a surface with loops
+
+RUG = (-600.0, 600.0, 1800.0, 2400.0)
+
+
+def _mask_file(mask_id):
+    from app import storage
+
+    return cv2.imread(str(storage.path("masks", f"{mask_id}.png")), cv2.IMREAD_GRAYSCALE) > 127
+
+
+def _record(mask_id):
+    import json
+
+    from app import storage
+
+    return json.loads(storage.path("masks", f"{mask_id}.json").read_text(encoding="utf-8"))
+
+
+def test_fix_surface_starts_from_the_scan_outline(client, monkeypatch):
+    from app.pipeline import scan
+
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    floor = next(x for x in room["scan"]["surfaces"] if x["id"] == "floor")
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces/floor/selection")
+    assert r.status_code == 200, r.text
+    sel = r.json()
+    # The surface's own plane, not a new estimate.
+    assert sel["quad"] == floor["quad"]
+    assert (sel["quad_width_mm"], sel["quad_height_mm"]) == (floor["width_mm"], floor["height_mm"])
+    assert sel["geometry_source"] in ("points", "manual") and sel["focal_px"] > 0
+    assert sel["overlay"].startswith("data:image/png;base64,")
+    alpha = next(x for x in scan.load_scan(rid).surfaces if x.id == "floor").alpha
+    assert (_mask_file(sel["mask_id"]) == (alpha >= 0.5)).all()
+    assert _record(sel["mask_id"]) == {"origin": "scan", "surface_id": "floor", "surface": "floor", "room_id": rid}
+
+    assert client.post(f"/api/rooms/{rid}/scan/surfaces/wall-9/selection").status_code == 404
+    assert client.post(f"/api/rooms/{rid}/scan/surfaces/counter-1-edge/selection").status_code == 400
+    assert client.post("/api/rooms/0123456789abcdef/scan/surfaces/floor/selection").status_code == 404
+
+
+def test_selection_without_scan_404(client):
+    img, _ = syn.make_room()
+    bare = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")}).json()
+    assert client.post(f"/api/rooms/{bare['id']}/scan/surfaces/floor/selection").status_code == 404
+
+
+def test_loop_edits_chain_save_and_training_record(client, monkeypatch, tmp_path):
+    """Add and cut loops on the scan's floor: the saved floor keeps what the user circled
+    in even where the labels say OBJECT, and the fix record holds the loops."""
+    import json
+
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import labels, lasso, scan
+
+    monkeypatch.delenv("MARBLE_TRAINING_LOG", raising=False)
+    s, room = _scene_room(client, monkeypatch, rug=RUG)
+    rid = room["id"]
+    rug = s.labels == labels.OBJECT
+    assert rug.sum() > 2000
+    gap = np.zeros_like(rug)
+    far = s.floor & ~cv2.dilate(rug.astype(np.uint8), np.ones((41, 41), np.uint8)).astype(bool)
+    ys, xs = np.nonzero(far)
+    y, x = int(np.median(ys)), int(np.median(xs))
+    gap[y - 10:y + 10, x - 10:x + 10] = True
+    calls = []
+
+    def fake_apply(img, polygon, mode, base=None, labels=None, segmenter=None, room_id="", geo=None, snap=True):
+        calls.append((mode, len(polygon), base is not None, labels is not None, room_id, geo is not None))
+        return base | rug if mode == "add" else base & ~gap
+
+    monkeypatch.setattr(lasso, "apply_loop", fake_apply)
+    sel = client.post(f"/api/rooms/{rid}/scan/surfaces/floor/selection").json()
+    square = [[10, 10], [60, 10], [60, 60], [10, 60]]
+    r = client.post(f"/api/rooms/{rid}/segment/loop",
+                    json={"polygon": square, "mode": "add", "base_mask_id": sel["mask_id"], "surface": "floor"})
+    assert r.status_code == 200, r.text
+    added = r.json()
+    assert set(added) == set(sel)
+    r = client.post(f"/api/rooms/{rid}/segment/loop",
+                    json={"polygon": square, "mode": "cut", "base_mask_id": added["mask_id"], "surface": "floor"})
+    assert r.status_code == 200, r.text
+    cut = r.json()
+    assert calls == [("add", 4, True, True, rid, True), ("cut", 4, True, True, rid, True)]
+    rec = _record(cut["mask_id"])
+    assert (rec["origin"], rec["mode"], rec["parent"], rec["polygon"]) == ("loop", "cut", added["mask_id"], square)
+    assert _record(added["mask_id"])["parent"] == sel["mask_id"]
+
+    floor_before = next(x for x in scan.load_scan(rid).surfaces if x.id == "floor").alpha
+    assert floor_before[rug].mean() < 0.05  # the scan cut the rug out
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+        "kind": "floor", "mask_id": cut["mask_id"], "quad": sel["quad"],
+        "quad_width_mm": sel["quad_width_mm"], "quad_height_mm": sel["quad_height_mm"], "replaces": "floor"})
+    assert r.status_code == 200, r.text
+    alpha = next(x for x in scan.load_scan(rid).surfaces if x.id == "floor").alpha
+    inner_rug = cv2.erode(rug.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    assert alpha[inner_rug].min() > 0.95  # circled back in: not cut by the OBJECT labels
+    assert alpha[cv2.erode(gap.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)].max() < 0.05
+
+    fix = next((storage.root() / "training" / rid / "fixes").iterdir())
+    meta = json.loads((fix / "meta.json").read_text(encoding="utf-8"))
+    assert (meta["origin"], meta["loops"], meta["replaced"]) == ("scan", 2, "floor")
+    loops = json.loads((fix / "edits.json").read_text(encoding="utf-8"))
+    assert [(e["mode"], e["polygon"]) for e in loops] == [("add", square), ("cut", square)]
+
+    def read(name):
+        return cv2.imread(str(fix / name), cv2.IMREAD_GRAYSCALE) > 127
+
+    assert (read("start.png") == (floor_before >= 0.5)).all()
+    assert (read("added.png") == (rug & ~gap)).all()
+    assert (read("cut.png") == (gap & (floor_before >= 0.5))).all()
+
+    ex = _export_module()
+    rows = ex.export(storage.root(), tmp_path / "ds")
+    d = tmp_path / "ds" / rows[0]["sample"]
+    assert {"start.png", "edits.json", "added.png", "cut.png"} <= {p.name for p in d.iterdir()}
+    fixed = cv2.imread(str(d / "labels_fixed.png"), cv2.IMREAD_GRAYSCALE)
+    assert (fixed[rug] == labels.FLOOR).all()  # the user said the rug area is floor
+
+
+def test_loop_endpoint_rejects_bad_input(client, monkeypatch):
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    sel = client.post(f"/api/rooms/{rid}/scan/surfaces/floor/selection").json()
+    url = f"/api/rooms/{rid}/segment/loop"
+    square = [[100, 300], [400, 300], [400, 600], [100, 600]]
+    # add / cut need a selection; tiny or degenerate loops are refused.
+    assert client.post(url, json={"polygon": square, "mode": "add"}).status_code == 400
+    assert client.post(url, json={"polygon": [[1, 1], [3, 1], [3, 3]], "mode": "add",
+                                  "base_mask_id": sel["mask_id"]}).status_code == 400
+    assert client.post(url, json={"polygon": square, "mode": "grow", "base_mask_id": sel["mask_id"]}).status_code == 422
+    assert client.post(url, json={"polygon": square, "mode": "cut", "base_mask_id": "0123456789abcdef"}).status_code == 404
+    # A selection of another room is refused even if the photos are the same size.
+    _, other = _scene_room(client, monkeypatch)
+    other_sel = client.post(f"/api/rooms/{other['id']}/scan/surfaces/floor/selection").json()
+    assert client.post(url, json={"polygon": square, "mode": "cut",
+                                  "base_mask_id": other_sel["mask_id"]}).status_code == 400
+
+
+def test_edge_line_chain_save_and_training_record(client, monkeypatch, tmp_path):
+    """The Edge tool: its result is a selection like a loop's (record mode "edge"), and at
+    save what it filled stays even where the labels say OBJECT (the user drew the edge),
+    while what it trimmed stays out; the training record lists it with the loops."""
+    import json
+
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import labels, lasso, scan
+
+    monkeypatch.delenv("MARBLE_TRAINING_LOG", raising=False)
+    s, room = _scene_room(client, monkeypatch, rug=RUG)
+    rid = room["id"]
+    rug = s.labels == labels.OBJECT
+    strip = np.zeros_like(rug)
+    far = s.floor & ~cv2.dilate(rug.astype(np.uint8), np.ones((41, 41), np.uint8)).astype(bool)
+    ys, xs = np.nonzero(far)
+    y, x = int(np.median(ys)), int(np.median(xs))
+    strip[y - 10:y + 10, x - 10:x + 10] = True
+    calls = []
+
+    def fake_edge(base, line):
+        calls.append((base.shape, tuple(line)))
+        return (base | rug) & ~strip
+
+    monkeypatch.setattr(lasso, "apply_edge", fake_edge)
+    sel = client.post(f"/api/rooms/{rid}/scan/surfaces/floor/selection").json()
+    url = f"/api/rooms/{rid}/segment/edge"
+    line = [100.5, 300, 400, 310.25]
+    r = client.post(url, json={"line": line, "base_mask_id": sel["mask_id"], "surface": "floor"})
+    assert r.status_code == 200, r.text
+    edged = r.json()
+    assert set(edged) == set(sel)
+    assert calls == [((s.image.shape[0], s.image.shape[1]), tuple(line))]
+    rec = _record(edged["mask_id"])
+    assert (rec["origin"], rec["mode"], rec["parent"], rec["snap"], rec["polygon"]) == \
+        ("loop", "edge", sel["mask_id"], False, [[100.5, 300], [400, 310.2]])
+
+    floor_before = next(x for x in scan.load_scan(rid).surfaces if x.id == "floor").alpha
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+        "kind": "floor", "mask_id": edged["mask_id"], "quad": sel["quad"],
+        "quad_width_mm": sel["quad_width_mm"], "quad_height_mm": sel["quad_height_mm"], "replaces": "floor"})
+    assert r.status_code == 200, r.text
+    alpha = next(x for x in scan.load_scan(rid).surfaces if x.id == "floor").alpha
+    inner = lambda m: cv2.erode(m.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)  # noqa: E731
+    assert alpha[inner(rug)].min() > 0.95  # filled by the edge: not cut by the OBJECT labels
+    assert alpha[inner(strip)].max() < 0.05  # trimmed by the edge
+
+    fix = next((storage.root() / "training" / rid / "fixes").iterdir())
+    loops = json.loads((fix / "edits.json").read_text(encoding="utf-8"))
+    assert [(e["mode"], e["snap"]) for e in loops] == [("edge", False)]
+
+    def read(name):
+        return cv2.imread(str(fix / name), cv2.IMREAD_GRAYSCALE) > 127
+
+    assert (read("added.png") == (rug & ~strip)).all()
+    assert (read("cut.png") == (strip & (floor_before >= 0.5))).all()
+
+
+def test_edge_endpoint_rejects_bad_input(client, monkeypatch):
+    import numpy as np
+
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    sel = client.post(f"/api/rooms/{rid}/scan/surfaces/floor/selection").json()
+    url = f"/api/rooms/{rid}/segment/edge"
+    ok = {"base_mask_id": sel["mask_id"]}
+    assert client.post(url, json={"line": [100, 300, 400, 300]}).status_code == 422  # no selection
+    assert client.post(url, json={"line": [100, 300, 400], **ok}).status_code == 422  # not a line
+    assert client.post(url, json={"line": [100, 300, 103, 301], **ok}).status_code == 400  # too short
+    assert client.post(url, json={"line": [100, 300, 400, 300],
+                                  "base_mask_id": "0123456789abcdef"}).status_code == 404
+    # A line far from the selection (the sky of the photo): nothing to straighten there.
+    floor = _mask_file(sel["mask_id"])
+    top = int(np.nonzero(floor.any(axis=1))[0].min()) if floor.any() else 0
+    r = client.post(url, json={"line": [100, 2, 400, 2], **ok})
+    assert top > 60 and r.status_code in (400, 422), (top, r.status_code)
+
+
+def test_redraw_loop_without_scan(client):
+    """No scan, no labels, classic segmenter: a rough loop around the floor still works."""
+    from app.pipeline import lasso
+
+    img, _ = syn.make_room()
+    room = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")}).json()
+    h, w = img.shape[:2]
+    loop = [[0, 0.55 * h], [w - 1, 0.55 * h], [w - 1, h - 1], [0, h - 1]]
+    r = client.post(f"/api/rooms/{room['id']}/segment/loop", json={"polygon": loop, "mode": "redraw"})
+    assert r.status_code == 200, r.text
+    seg = r.json()
+    assert len(seg["quad"]) == 4 and seg["segmenter"] == "classic"
+    m = _mask_file(seg["mask_id"])
+    assert m.any() and not (m & ~lasso.loop_mask(m.shape, loop)).any()
+    assert _record(seg["mask_id"])["parent"] is None
+    r = client.post(f"/api/rooms/{room['id']}/scan/surfaces",
+                    json={"kind": "floor", "mask_id": seg["mask_id"], "quad": seg["quad"],
+                          "quad_width_mm": seg["quad_width_mm"]})
+    assert r.status_code == 200, r.text
+
+
+def test_exact_shape_is_kept_as_drawn_at_save(client, monkeypatch):
+    """A shape drawn with "snap to edges" off is the user's own outline: saved as drawn,
+    not cut by the scan's OBJECT labels."""
+    import numpy as np
+
+    from app.pipeline import labels, lasso, scan
+
+    s, room = _scene_room(client, monkeypatch, rug=RUG)
+    rid = room["id"]
+    rug = s.labels == labels.OBJECT
+    ys, xs = np.nonzero(rug)
+    poly = [[float(xs.min() - 30), float(ys.min() - 30)], [float(xs.max() + 30), float(ys.min() - 30)],
+            [float(xs.max() + 30), float(ys.max() + 30)], [float(xs.min() - 30), float(ys.max() + 30)]]
+    r = client.post(f"/api/rooms/{rid}/segment/loop",
+                    json={"polygon": poly, "mode": "redraw", "surface": "floor", "snap": False})
+    assert r.status_code == 200, r.text
+    seg = r.json()
+    assert (_mask_file(seg["mask_id"]) == lasso.loop_mask(rug.shape, poly)).all()
+    assert _record(seg["mask_id"])["snap"] is False
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+        "kind": "floor", "mask_id": seg["mask_id"], "quad": seg["quad"],
+        "quad_width_mm": seg["quad_width_mm"], "replaces": "floor"})
+    assert r.status_code == 200, r.text
+    alpha = next(x for x in scan.load_scan(rid).surfaces if x.id == "floor").alpha
+    inner = cv2.erode(rug.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    assert alpha[inner].min() > 0.95
+
+
+# ------------------------------------------------------------------ partitions
+
+
+def _dark_marble(client, surfaces="floor,wall,countertop"):
+    import numpy as np
+
+    img = np.full((256, 256, 3), 25, np.uint8)
+    return client.post("/api/marbles", files={"image": ("d.jpg", _jpg(img), "image/jpeg")},
+                       data={"name": "Black", "width_mm": "600", "height_mm": "600", "surfaces": surfaces}).json()
+
+
+def _vertical_split(alpha):
+    """A short vertical line through the middle of a surface (it cuts all the way)."""
+    import numpy as np
+
+    ys, xs = np.nonzero(alpha > 0.99)
+    xm = float(np.median(xs)) + 0.5
+    ym = float(np.median(ys))
+    return [xm, ym - 20.0, xm, ym + 20.0]
+
+
+def test_split_wall_parts_take_their_own_tile_or_none(client, monkeypatch):
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import partition, scan
+
+    s, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    wall = next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1")
+    line = _vertical_split(wall.alpha)
+    xm = int(line[0])
+    left, right = partition.key_at([line], xm - 50, line[1]), partition.key_at([line], xm + 50, line[1])
+    white = _post_marble(client, surfaces="wall").json()
+    black = _dark_marble(client)
+
+    r = client.put(f"/api/rooms/{rid}/scan/surfaces/wall-1/splits",
+                   json={"lines": [line], "parts": {left: black["id"], right: None}})
+    assert r.status_code == 200, r.text
+    block = next(x for x in r.json()["surfaces"] if x["id"] == "wall-1")
+    assert block["splits"] == [[round(v, 1) for v in line]] and block["parts"] == {left: black["id"], right: None}
+    assert next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1").splits == [line]
+
+    saved = _capture_renders(monkeypatch)
+    r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(white["id"], ["wall-1"])]})
+    assert r.status_code == 200, r.text
+    out = saved[0].astype(int)
+    photo = storage.load_image("rooms", f"{rid}.jpg").astype(int)
+    diff = np.abs(out - photo).max(-1)
+    cols = np.arange(wall.alpha.shape[1])[None, :]
+    solid = wall.alpha > 0.99
+    left_px = solid & (cols < xm - 4)
+    right_px = solid & (cols > xm + 4)
+    assert left_px.sum() > 500 and right_px.sum() > 500
+    assert (diff[right_px] == 0).all()  # no tile: the photo stays
+    assert diff[left_px].mean() > 10
+    assert out[left_px].mean() < 0.6 * photo[left_px].mean()  # the black tile
+
+    # Parts not listed take the layer's tile.
+    r = client.put(f"/api/rooms/{rid}/scan/surfaces/wall-1/splits", json={"lines": [line], "parts": {right: None}})
+    assert r.status_code == 200
+    saved.clear()
+    client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(white["id"], ["wall-1"])]})
+    out2 = saved[0].astype(int)
+    assert out2[left_px].mean() > out[left_px].mean() + 20
+
+    # No lines: the split is gone.
+    r = client.put(f"/api/rooms/{rid}/scan/surfaces/wall-1/splits", json={"lines": [], "parts": {right: None}})
+    assert r.status_code == 400  # a part key that does not match 0 lines
+    r = client.put(f"/api/rooms/{rid}/scan/surfaces/wall-1/splits", json={"lines": []})
+    assert r.status_code == 200
+    block = next(x for x in r.json()["surfaces"] if x["id"] == "wall-1")
+    assert block["splits"] == [] and block["parts"] == {}
+
+
+def test_split_four_parts_cover_the_wall(client, monkeypatch):
+    import numpy as np
+
+    from app.pipeline import partition, scan
+
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    wall = next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1")
+    v = _vertical_split(wall.alpha)
+    ym = (v[1] + v[3]) / 2
+    lines = [v, [v[0] - 30, ym, v[0] + 30, ym + 1]]
+    parts = partition.part_alphas(wall.alpha, lines)
+    assert len(parts) == 4
+    assert np.allclose(sum(parts.values()), wall.alpha, atol=1e-5)
+    black = _dark_marble(client)
+    r = client.put(f"/api/rooms/{rid}/scan/surfaces/wall-1/splits",
+                   json={"lines": lines, "parts": {k: black["id"] for k in list(parts)[:2]}})
+    assert r.status_code == 200, r.text
+    assert len(next(x for x in r.json()["surfaces"] if x["id"] == "wall-1")["parts"]) == 2
+
+
+def test_split_input_is_checked(client, monkeypatch):
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    url = f"/api/rooms/{rid}/scan/surfaces/wall-1/splits"
+    line = [300.0, 100.0, 300.0, 200.0]
+    floor_only = _post_marble(client, surfaces="floor").json()
+    assert client.put(url, json={"lines": [line], "parts": {"++": None}}).status_code == 400  # key length
+    assert client.put(url, json={"lines": [line], "parts": {"x": None}}).status_code == 400
+    assert client.put(url, json={"lines": [line], "parts": {"+": floor_only["id"]}}).status_code == 400  # not for walls
+    assert client.put(url, json={"lines": [line], "parts": {"+": "0123456789abcdef"}}).status_code == 404
+    assert client.put(url, json={"lines": [[5, 5, 5, 6]]}).status_code == 400  # no length
+    assert client.put(url, json={"lines": [[1e6, 5, 1e6, 600]]}).status_code == 400  # off the photo
+    assert client.put(url, json={"lines": [line] * 13}).status_code == 422  # too many
+    assert client.put(f"/api/rooms/{rid}/scan/surfaces/wall-9/splits", json={"lines": [line]}).status_code == 404
+    assert client.put(f"/api/rooms/{rid}/scan/surfaces/counter-1-edge/splits", json={"lines": [line]}).status_code == 400
+
+
+def test_split_survives_fixing_the_surface(client, monkeypatch):
+    from app.pipeline import scan
+
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    wall = next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1")
+    line = _vertical_split(wall.alpha)
+    assert client.put(f"/api/rooms/{rid}/scan/surfaces/wall-1/splits",
+                      json={"lines": [line], "parts": {"+": None}}).status_code == 200
+    _hand_wall(client, rid, wall, replaces="wall-1")
+    fixed = next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1")
+    assert fixed.splits == [line] and fixed.parts == {"+": None}
+
+
+def test_get_room_reopens_it_with_its_splits(client, monkeypatch):
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    line = [300.0, 100.0, 300.0, 200.0]
+    assert client.put(f"/api/rooms/{rid}/scan/surfaces/wall-1/splits",
+                      json={"lines": [line], "parts": {"+": None}}).status_code == 200
+    r = client.get(f"/api/rooms/{rid}")
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert {k: got[k] for k in ("id", "image_url", "width", "height")} == \
+        {k: room[k] for k in ("id", "image_url", "width", "height")}
+    wall = next(x for x in got["scan"]["surfaces"] if x["id"] == "wall-1")
+    assert wall["splits"] == [line] and wall["parts"] == {"+": None}
+    assert client.get("/api/rooms/0123456789abcdef").status_code == 404

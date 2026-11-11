@@ -24,6 +24,10 @@ export interface ScanSurface {
   width_mm: number;
   height_mm: number;
   offset_mm: Pt;
+  /** split lines [x1, y1, x2, y2] (image px), each cutting across the whole surface */
+  splits: [number, number, number, number][];
+  /** tile of each part (key: one "+"/"-" per line) or null for no tile; unlisted parts take the layer's */
+  parts: Record<string, string | null>;
 }
 
 export interface Scan {
@@ -64,9 +68,23 @@ export interface Segmentation {
   quad: Pt[];
   quad_width_mm: number;
   quad_height_mm: number;
-  /** points = measured 3D (AI), vanishing = from straight lines, fallback = rough guess */
-  geometry_source: "points" | "vanishing" | "fallback";
+  /** points = measured 3D (AI), vanishing = from straight lines, fallback = rough guess,
+   *  manual = a surface the user already aligned by hand */
+  geometry_source: "points" | "vanishing" | "fallback" | "manual";
   focal_px: number;
+}
+
+/** Loop edits of a selection: redraw it, add to it, cut from it. */
+export type LoopMode = "redraw" | "add" | "cut";
+
+export interface LoopParams {
+  polygon: Pt[];
+  mode: LoopMode;
+  /** the selection the loop edits (add / cut need one) */
+  base_mask_id?: string;
+  surface: Surface;
+  /** false: use the shape exactly as drawn (manual correction, no model) */
+  snap?: boolean;
 }
 
 export interface RenderParams {
@@ -150,12 +168,28 @@ export const api = {
     return call<Room>("/api/rooms", { method: "POST", body: form });
   },
   getScan: (roomId: string) => call<Scan>(`/api/rooms/${roomId}/scan`),
+  /** A room with its current scan (reopened from its link). */
+  getRoom: (roomId: string) => call<Room>(`/api/rooms/${roomId}`),
   addSurface: (roomId: string, p: AddSurfaceParams) =>
     call<Scan>(`/api/rooms/${roomId}/scan/surfaces`, json(p)),
+  saveSplits: (roomId: string, surfaceId: string, lines: [number, number, number, number][], parts: Record<string, string | null>) =>
+    call<Scan>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/splits`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lines, parts }),
+    }),
   compose: (roomId: string, layers: ComposeLayer[]) =>
     call<{ image_url: string }>(`/api/rooms/${roomId}/compose`, json({ layers })),
   segment: (roomId: string, points: Pt[], labels: number[], surface: Surface) =>
     call<Segmentation>(`/api/rooms/${roomId}/segment`, json({ points, labels, surface })),
+  /** A rough loop; the model draws the exact outline inside it. */
+  segmentLoop: (roomId: string, p: LoopParams) => call<Segmentation>(`/api/rooms/${roomId}/segment/loop`, json(p)),
+  /** The Edge tool: the selection's edge along a straight line [x1, y1, x2, y2] made straight. */
+  segmentEdge: (roomId: string, p: { line: [number, number, number, number]; base_mask_id: string; surface: Surface }) =>
+    call<Segmentation>(`/api/rooms/${roomId}/segment/edge`, json(p)),
+  /** A scanned surface as an editable selection (the start of "Fix a surface"). */
+  surfaceSelection: (roomId: string, surfaceId: string) =>
+    call<Segmentation>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/selection`, json({})),
   render: (p: RenderParams) =>
     call<{ image_url: string; quad_height_mm: number }>("/api/render", json(p)),
 };

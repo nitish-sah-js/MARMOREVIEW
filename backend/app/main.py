@@ -3,9 +3,11 @@ from __future__ import annotations
 import base64
 import hmac
 import io
+import json
 import logging
 import os
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -20,9 +22,9 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 from starlette.concurrency import run_in_threadpool
 
-from . import storage
+from . import storage, training
 from .models import Marble, Room, session
-from .pipeline import coverage, depth, geometry, intrinsic, labels, objects, scan
+from .pipeline import coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, straighten
 from .pipeline.render import render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
@@ -213,6 +215,7 @@ def _scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None) ->
         # saved JPEG) reuse that embedding, as clicks always did for their first image.
         result = scan.scan_room(img, label_map, geo, geo.focal_px, objects.get_refiner(room_id))
         scan.save_scan(room_id, result)
+        training.save_auto(room_id)
     except Exception:
         log.exception("room scan failed for %s", room_id)
         return scan.RoomScan("unavailable")
@@ -248,6 +251,15 @@ def _get_room(room_id: str) -> Room:
     return room
 
 
+@app.get("/api/rooms/{room_id}")
+def get_room(room_id: str):
+    """A room as the upload returned it, with its current scan (splits and part tiles
+    included): the customer page reopens a room from its link."""
+    room = _get_room(room_id)
+    return {"id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
+            "height": room.height, "scan": scan.scan_block(scan.load_scan(room_id))}
+
+
 @app.get("/api/rooms/{room_id}/scan")
 def get_scan(room_id: str):
     _get_room(room_id)
@@ -274,33 +286,135 @@ def segment_room(room_id: str, body: SegmentIn):
     log.info("segment %s via %s in %.2fs", room_id, seg.name, time.perf_counter() - t)
     if not mask.any():
         raise HTTPException(422, "could not find a surface at that point, try another spot")
+    return _selection(room, img, mask, body.surface, seg.name,
+                      {"origin": "clicks", "surface": body.surface})
 
+
+def _save_mask(room_id: str, mask: np.ndarray, record: dict) -> str:
+    """Store a selection mask and its record (`masks/{id}.json`: where it came from;
+    loop edits name their `parent`, so a saved surface can tell what the user changed)."""
     mask_id = storage.new_id()
     storage.save_image("masks", f"{mask_id}.png", mask.astype(np.uint8) * 255)
-    geo = _load_geometry(room_id)
+    storage.path("masks", f"{mask_id}.json").write_text(
+        json.dumps({**record, "room_id": room_id}), encoding="utf-8")
+    return mask_id
+
+
+def _selection(room: Room, img: np.ndarray, mask: np.ndarray, surface: str, segmenter: str,
+               record: dict) -> dict:
+    """Store the mask and estimate its plane: the selection as the editor gets it."""
+    mask_id = _save_mask(room.id, mask, record)
+    geo = _load_geometry(room.id)
     points = geometry.sample_points(geo.points, geo.valid, geo.stride, mask) if geo else None
     plane = geometry.auto_plane(
-        img, mask, body.surface, room.focal_px,
+        img, mask, surface, room.focal_px,
         focal_known=room.focal_source != "default", points=points,
     )
     if plane.focal_px and room.focal_source == "default" and plane.focal_px != room.focal_px:
         # Vanishing points measured the focal length: keep it for this room's later edits.
         with session() as s:
-            r = s.get(Room, room_id)
+            r = s.get(Room, room.id)
             r.focal_px, r.focal_source = plane.focal_px, "vanishing"
             s.add(r)
             s.commit()
-    log.info("plane %s via %s (f=%.0f)", room_id, plane.source, plane.focal_px or room.focal_px)
+    log.info("plane %s via %s (f=%.0f)", room.id, plane.source, plane.focal_px or room.focal_px)
+    return _selection_block(mask_id, mask, segmenter, plane, room.focal_px)
+
+
+def _selection_block(mask_id: str, mask: np.ndarray, segmenter: str, plane: geometry.Plane,
+                     focal_px: float) -> dict:
+    source = plane.source if plane.source in ("points", "vanishing", "fallback") else "manual"
     return {
         "mask_id": mask_id,
         "overlay": _overlay_png(mask),
-        "segmenter": seg.name,
+        "segmenter": segmenter,
         "quad": plane.quad.round(2).tolist(),
         "quad_width_mm": round(plane.width_mm, 1),
         "quad_height_mm": round(plane.height_mm, 1),
-        "geometry_source": plane.source,
-        "focal_px": round(plane.focal_px or room.focal_px, 1),
+        "geometry_source": source,
+        "focal_px": round(plane.focal_px or focal_px, 1),
     }
+
+
+class LoopIn(BaseModel):
+    polygon: list[tuple[float, float]] = Field(min_length=3, max_length=2000)
+    mode: Literal["redraw", "add", "cut"]
+    # The selection the loop edits (add / cut need one; redraw replaces it).
+    base_mask_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
+    surface: Surface = "floor"
+    # False: apply the shape exactly as drawn (manual correction, no model).
+    snap: bool = True
+
+
+@app.post("/api/rooms/{room_id}/segment/loop")
+def segment_loop(room_id: str, body: LoopIn):
+    """Edit a selection with a rough loop: redraw it, add to it or cut from it; the model
+    draws the exact outline inside the loop (pipeline/lasso.py)."""
+    room = _get_room(room_id)
+    if body.mode != "redraw" and not body.base_mask_id:
+        raise HTTPException(400, f"{body.mode} needs the selection to change (base_mask_id)")
+    base = _load_mask(room, body.base_mask_id) if body.base_mask_id else None
+    img = storage.load_image("rooms", room.image)
+    seg = get_segmenter()
+    try:
+        mask = lasso.apply_loop(img, body.polygon, body.mode, base, scan.load_labels(room_id), seg, room_id,
+                                geo=_load_geometry(room_id), snap=body.snap)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not mask.any():
+        raise HTTPException(422, "could not find the surface inside the loop" if body.mode == "redraw"
+                            else "that would remove the whole selection")
+    record = {"origin": "loop", "parent": body.base_mask_id, "mode": body.mode, "surface": body.surface,
+              "snap": body.snap, "polygon": [[round(x, 1), round(y, 1)] for x, y in body.polygon]}
+    return _selection(room, img, mask, body.surface, seg.name, record)
+
+
+class EdgeIn(BaseModel):
+    line: tuple[float, float, float, float]  # x1, y1, x2, y2 (image px)
+    base_mask_id: str = Field(pattern=r"^[0-9a-f]{16}$")  # the selection to straighten
+    surface: Surface = "floor"
+
+
+@app.post("/api/rooms/{room_id}/segment/edge")
+def segment_edge(room_id: str, body: EdgeIn):
+    """The "Edge" tool: the selection's edge along a drawn straight line made exactly
+    straight (trimmed past it, gaps up to it filled; `lasso.apply_edge`). Stored like a
+    loop edit (record mode "edge"), so a saved surface keeps what it filled."""
+    room = _get_room(room_id)
+    base = _load_mask(room, body.base_mask_id)
+    try:
+        mask = lasso.apply_edge(base, body.line)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not mask.any():
+        raise HTTPException(422, "that would remove the whole selection")
+    if (mask == base).all():
+        raise HTTPException(422, "the edge is already straight there, or too far from the line: "
+                                 "draw the line right along the edge of the tiled area")
+    x1, y1, x2, y2 = body.line
+    record = {"origin": "loop", "parent": body.base_mask_id, "mode": "edge", "surface": body.surface,
+              "snap": False, "polygon": [[round(x1, 1), round(y1, 1)], [round(x2, 1), round(y2, 1)]]}
+    # The segmenter's name as for any selection (the editor shows it; the edge used no model).
+    return _selection(room, storage.load_image("rooms", room.image), mask, body.surface,
+                      get_segmenter().name, record)
+
+
+@app.post("/api/rooms/{room_id}/scan/surfaces/{surface_id}/selection")
+def surface_selection(room_id: str, surface_id: str):
+    """A scanned surface as an editable selection (its outline as a mask, its own plane),
+    the starting point of "Fix a surface"."""
+    room = _get_room(room_id)
+    room_scan = scan.load_scan(room_id)
+    surf = next((s for s in room_scan.surfaces if s.id == surface_id), None) if room_scan else None
+    if surf is None:
+        raise HTTPException(404, f"there is no surface {surface_id}")
+    if surf.kind not in _SURFACE_NAMES:
+        raise HTTPException(400, f"{surf.label} cannot be edited on its own")
+    mask = surf.alpha >= scan.ALPHA_ON
+    if not mask.any():
+        raise HTTPException(422, f"{surf.label} has no visible area")
+    mask_id = _save_mask(room_id, mask, {"origin": "scan", "surface_id": surface_id, "surface": surf.kind})
+    return _selection_block(mask_id, mask, get_segmenter().name, surf.plane, room.focal_px)
 
 
 def _overlay_png(mask: np.ndarray) -> str:
@@ -339,17 +453,90 @@ def _texture(marble_id: str, layout: str, grout_mm: float, grout_color: str):
     return build_texture(img, m.width_mm, m.height_mm, layout, grout_mm, rgb[::-1]), m.finish
 
 
+def _load_mask(room: Room, mask_id: str) -> np.ndarray:
+    """A stored selection mask (bool) of this room; 404 / 400 if unusable."""
+    try:
+        mask = storage.load_image("masks", f"{mask_id}.png", cv2.IMREAD_GRAYSCALE) > 127
+    except FileNotFoundError:
+        raise HTTPException(404, "mask not found, select the surface again")
+    record = _mask_record(mask_id)
+    if mask.shape != (room.height, room.width) or record.get("room_id", room.id) != room.id:
+        raise HTTPException(400, "mask does not belong to this room")
+    return mask
+
+
+def _mask_record(mask_id: str) -> dict:
+    """A mask's record (see `_save_mask`); {} for masks stored without one."""
+    p = storage.path("masks", f"{mask_id}.json")
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+MAX_EDITS = 200  # a selection's history is read back at most this far
+
+
+@dataclass
+class _Edits:
+    """What the user did to reach a selection, from its mask records."""
+    origin: str  # how the history starts: scan | clicks | loop | unknown
+    start: np.ndarray | None  # the scan outline it started from (origin scan)
+    loops: list[dict]  # [{mode, polygon}], oldest first
+    added: np.ndarray  # pixels add loops put into the selection (and still in it)
+    cut: np.ndarray  # pixels cut loops took out (and still out)
+
+
+def _edits(room: Room, mask_id: str, final: np.ndarray) -> _Edits:
+    chain = []  # (mask_id, record), newest first
+    seen = set()
+    while mask_id and mask_id not in seen and len(chain) < MAX_EDITS:
+        seen.add(mask_id)
+        record = _mask_record(mask_id)
+        if record.get("room_id", room.id) != room.id:
+            break
+        chain.append((mask_id, record))
+        mask_id = record.get("parent") if record.get("origin") == "loop" else None
+    chain.reverse()
+    added, cut = np.zeros_like(final), np.zeros_like(final)
+    loops, prev = [], None
+    for mid, record in chain:
+        try:
+            m = storage.load_image("masks", f"{mid}.png", cv2.IMREAD_GRAYSCALE) > 127
+        except FileNotFoundError:
+            m = None
+        if m is not None and m.shape != final.shape:
+            m = None
+        if record.get("origin") == "loop":
+            mode = record.get("mode")
+            exact = record.get("snap") is False
+            loops.append({"mode": mode, "polygon": record.get("polygon", []), "snap": not exact})
+            if m is not None and (prev is not None or (mode == "redraw" and exact)):
+                before = prev if prev is not None else np.zeros_like(m)
+                if mode == "add" or (mode == "redraw" and exact):  # the user's own outline
+                    added |= m & ~before
+                elif mode == "cut":
+                    cut |= before & ~m
+                elif mode == "edge":  # a drawn straight edge: both what it filled and trimmed
+                    added |= m & ~before
+                    cut |= before & ~m
+        prev = m
+    root = chain[0][1] if chain else {}
+    start = None
+    if root.get("origin") == "scan" and chain:
+        try:
+            start = storage.load_image("masks", f"{chain[0][0]}.png", cv2.IMREAD_GRAYSCALE) > 127
+        except FileNotFoundError:
+            start = None
+    return _Edits(root.get("origin", "unknown"), start, loops, added & final, cut & ~final)
+
+
 def _mask_and_plane(room: Room, mask_id: str, quad, width_mm: float,
                     height_mm: float | None) -> tuple[np.ndarray, geometry.Plane]:
     """The stored selection mask (bool) and the plane of a user-edited quad; 404 / 400 if unusable.
 
     Without `height_mm` the height is derived from the quad's perspective."""
-    try:
-        mask = storage.load_image("masks", f"{mask_id}.png", cv2.IMREAD_GRAYSCALE) > 127
-    except FileNotFoundError:
-        raise HTTPException(404, "mask not found, select the surface again")
-    if mask.shape != (room.height, room.width):
-        raise HTTPException(400, "mask does not belong to this room")
+    mask = _load_mask(room, mask_id)
     if not geometry.quad_is_valid(quad):
         raise HTTPException(400, "the yellow area is twisted, move its corners so they don't cross")
     if height_mm:
@@ -357,6 +544,31 @@ def _mask_and_plane(room: Room, mask_id: str, quad, width_mm: float,
     else:
         plane = geometry.plane_from_quad(quad, width_mm, room.focal_px, room.width, room.height)
     return mask, plane
+
+
+@lru_cache(maxsize=8)
+def _photo_lines(image_name: str) -> np.ndarray:
+    """The room photo's straight edges, which surface edges snap to (cached per photo)."""
+    return straighten.photo_lines(storage.load_image("rooms", image_name))
+
+
+def _not_this_surface(label_map: np.ndarray | None, kind: str) -> np.ndarray | None:
+    """Pixels a straightened edge without the photo's evidence may not tile more than the
+    surface already does: the scan's objects (and countertops, for floors and walls), with
+    their safety margin, as the surfaces were cut."""
+    if label_map is None:
+        return None
+    codes = [labels.OBJECT] if kind in ("countertop", "counter_edge") else [labels.OBJECT, labels.COUNTERTOP]
+    k = 2 * coverage.SAFETY_PX + 1
+    return cv2.dilate(np.isin(label_map, codes).astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+
+
+def _covered(label_map: np.ndarray | None, shape) -> np.ndarray | None:
+    """Pixels the scan calls objects: where a surface still covers them, the user tiled over
+    the object ("add"), and its lighting must come from the surface around it."""
+    if label_map is None or label_map.shape != tuple(shape):
+        return None
+    return label_map == labels.OBJECT
 
 
 @app.post("/api/render")
@@ -367,9 +579,14 @@ def render(body: RenderIn):
     texture, marble_finish = _texture(body.marble_id, body.layout, body.grout_mm, body.grout_color.lower())
 
     t = time.perf_counter()
-    out = render_surface(img, mask, plane, texture, body.finish or marble_finish, body.rotation_deg,
+    # The selection's edge softened like render_surface does, then its straight runs straightened.
+    room_labels = scan.load_labels(body.room_id)
+    alpha = straighten.straighten_alpha(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.8), img,
+                                        _photo_lines(room.image), _not_this_surface(room_labels, "floor"))
+    out = render_surface(img, alpha, plane, texture, body.finish or marble_finish, body.rotation_deg,
                          shading=intrinsic.load_shading(body.room_id), grout_mm=body.grout_mm,
-                         shading_key=intrinsic.shading_key(body.room_id))
+                         shading_key=intrinsic.shading_key(body.room_id),
+                         covered=_covered(room_labels, mask.shape))
     log.info("render %s in %.2fs", body.room_id, time.perf_counter() - t)
     name = f"{storage.new_id()}.jpg"
     storage.save_image("renders", name, out)
@@ -438,22 +655,91 @@ def compose(room_id: str, body: ComposeIn):
     jobs.sort(key=lambda job: _RENDER_ORDER[job[1].kind])  # stable: floor, walls, countertops
 
     out = storage.load_image("rooms", room.image)
+    photo = out.copy()
+    lines = _photo_lines(room.image)
     shading, shading_key = intrinsic.load_shading(room_id), intrinsic.shading_key(room_id)
+    covered = _covered(room_scan.labels, out.shape[:2])
     t0 = time.perf_counter()
     spent = [0.0] * len(body.layers)
     for i, surf in jobs:
         layer = body.layers[i]
-        texture, marble_finish = _texture(layer.marble_id, layer.layout, layer.grout_mm, layer.grout_color.lower())
         t = time.perf_counter()
-        out = render_surface(out, surf.alpha, surf.plane, texture, layer.finish or marble_finish,
-                             layer.rotation_deg, surf.offset_mm, shading=shading, grout_mm=layer.grout_mm,
-                             shading_key=shading_key)
+        alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
+                                            _not_this_surface(room_scan.labels, surf.kind))
+        for marble_id, part in _parts(surf, alpha, layer.marble_id):
+            texture, marble_finish = _texture(marble_id, layer.layout, layer.grout_mm, layer.grout_color.lower())
+            out = render_surface(out, part, surf.plane, texture, layer.finish or marble_finish,
+                                 layer.rotation_deg, surf.offset_mm, shading=shading, grout_mm=layer.grout_mm,
+                                 shading_key=shading_key, covered=covered)
         spent[i] += time.perf_counter() - t
     log.info("compose %s in %.2fs (%s)", room_id, time.perf_counter() - t0,
              ", ".join(f"layer {i + 1}: {s:.2f}s" for i, s in enumerate(spent)))
     name = f"{storage.new_id()}.jpg"
     storage.save_image("renders", name, out)
     return {"image_url": storage.url("renders", name)}
+
+
+def _parts(surf: scan.ScanSurface, alpha: np.ndarray, layer_marble: str) -> list[tuple[str, np.ndarray]]:
+    """(marble id, alpha) to render for a surface: the whole surface with the layer's tile,
+    or with split lines each part with its own tile (none: left out; not set, or a tile
+    since deleted: the layer's)."""
+    if not surf.splits:
+        return [(layer_marble, alpha)]
+    out = []
+    for key, part in partition.part_alphas(alpha, surf.splits).items():
+        marble_id = surf.parts.get(key, layer_marble)
+        if marble_id is None:
+            continue  # "no tile": the photo stays
+        if marble_id != layer_marble:
+            with session() as s:
+                if s.get(Marble, marble_id) is None:
+                    log.warning("compose: part %s of %s has a deleted tile; using the layer's", key, surf.id)
+                    marble_id = layer_marble
+        out.append((marble_id, part))
+    return out
+
+
+class SplitsIn(BaseModel):
+    lines: list[tuple[float, float, float, float]] = Field(default_factory=list, max_length=partition.MAX_LINES)
+    # part key ("+-..", one sign per line) -> marble id, or null for no tile
+    parts: dict[str, str | None] = Field(default_factory=dict)
+
+
+@app.put("/api/rooms/{room_id}/scan/surfaces/{surface_id}/splits")
+def set_splits(room_id: str, surface_id: str, body: SplitsIn):
+    """Split a scanned surface with straight lines into parts and choose each part's tile
+    (`pipeline/partition.py`); an empty list of lines removes the split."""
+    room = _get_room(room_id)
+    for x1, y1, x2, y2 in body.lines:
+        if not all(np.isfinite([x1, y1, x2, y2])) or np.hypot(x2 - x1, y2 - y1) < partition.MIN_LINE_PX:
+            raise HTTPException(400, "a split line needs two different points")
+        if not (-room.width <= min(x1, x2) and max(x1, x2) <= 2 * room.width
+                and -room.height <= min(y1, y2) and max(y1, y2) <= 2 * room.height):
+            raise HTTPException(400, "a split line is outside the photo")
+    for key in body.parts:
+        if not partition.valid_key(key, len(body.lines)):
+            raise HTTPException(400, f"part {key!r} does not match the {len(body.lines)} line(s)")
+    with scan.room_lock(room_id):  # load-modify-save
+        room_scan = scan.load_scan(room_id)
+        surf = next((x for x in room_scan.surfaces if x.id == surface_id), None) if room_scan else None
+        if surf is None:
+            raise HTTPException(404, f"there is no surface {surface_id}")
+        if surf.kind not in _SURFACE_NAMES:
+            raise HTTPException(400, f"{surf.label} cannot be split on its own")
+        for key, marble_id in body.parts.items():
+            if marble_id is None:
+                continue
+            with session() as s:
+                m = s.get(Marble, marble_id)
+            if not m:
+                raise HTTPException(404, "marble not found")
+            if _PRODUCT_SURFACE[surf.kind] not in set(m.surfaces.split(",")):
+                raise HTTPException(400, f"{m.name} is not offered for {surf.label.lower()}")
+        surf.splits = [list(map(float, ln)) for ln in body.lines]
+        surf.parts = dict(body.parts) if body.lines else {}
+        scan.save_scan(room_id, room_scan)
+    log.info("scan %s: %s split by %d line(s), %d part(s) set", room_id, surface_id, len(body.lines), len(surf.parts))
+    return scan.scan_block(room_scan)
 
 
 class ScanSurfaceIn(BaseModel):
@@ -475,6 +761,7 @@ def add_scan_surface(room_id: str, body: ScanSurfaceIn):
     Works without an automatic scan too: the scan then holds just the hand-added surfaces."""
     room = _get_room(room_id)
     mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
+    edits = _edits(room, body.mask_id, mask)
 
     with scan.room_lock(room_id):  # load-modify-save: concurrent edits must not lose one
         room_scan = scan.load_scan(room_id)
@@ -498,12 +785,17 @@ def add_scan_surface(room_id: str, body: ScanSurfaceIn):
             img = storage.load_image("rooms", room.image)
             # Like the scan: walls and floors stay clear of countertops too.
             codes = {labels.OBJECT} if body.kind == "countertop" else {labels.OBJECT, labels.COUNTERTOP}
-            alpha *= 1.0 - coverage.object_alpha(img, room_scan.labels, codes)
+            cut = coverage.object_alpha(img, room_scan.labels, codes)
+            # What the user circled back in with "add" is theirs, whatever the labels say.
+            cut[edits.added] = 0.0
+            alpha *= 1.0 - cut
 
         if index is not None:
             old = surfaces[index]
             sid = old.id
-            surfaces[index] = scan.ScanSurface(old.id, old.kind, old.label, plane, (0.0, 0.0), alpha)
+            # The split lines are photo coordinates: they still cut the corrected surface.
+            surfaces[index] = scan.ScanSurface(old.id, old.kind, old.label, plane, (0.0, 0.0), alpha,
+                                               old.splits, old.parts)
             if old.kind == "countertop":
                 # The scanned front edge was fitted to the old top; it no longer matches.
                 surfaces[:] = [x for x in surfaces if x.id != f"{old.id}-edge"]
@@ -519,6 +811,9 @@ def add_scan_surface(room_id: str, body: ScanSurfaceIn):
             surfaces.append(scan.ScanSurface(sid, body.kind, label, plane, (0.0, 0.0), alpha))
             surfaces.sort(key=lambda s: _RENDER_ORDER[s.kind])  # stable: keeps the scan's order per kind
         scan.save_scan(room_id, room_scan)
+    training.log_fix(room_id, room.image, body.kind, sid, sid if index is not None else None,
+                     mask, body.quad, plane.width_mm, plane.height_mm,
+                     origin=edits.origin, start=edits.start, loops=edits.loops, added=edits.added, cut=edits.cut)
     log.info("scan %s: %s %s by hand", room_id, "replaced" if index is not None else "added", sid)
     return scan.scan_block(room_scan)
 

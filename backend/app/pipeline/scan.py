@@ -49,6 +49,10 @@ class ScanSurface:
     plane: Plane  # quad + mm size
     offset_mm: tuple[float, float]  # plane coordinates of the tile-grid origin
     alpha: np.ndarray  # float32 (h, w), 0..1
+    # Partitions (`partition.py`): lines (x1, y1, x2, y2) across the surface, and the tile of
+    # each part (key -> marble id, or None for no tile); parts not listed take the layer's.
+    splits: list[list[float]] = field(default_factory=list)
+    parts: dict[str, str | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -276,7 +280,8 @@ def save_scan(room_id: str, scan: RoomScan) -> None:
             "surfaces": [
                 {"id": s.id, "kind": s.kind, "label": s.label, "quad": s.plane.quad.tolist(),
                  "width_mm": s.plane.width_mm, "height_mm": s.plane.height_mm, "source": s.plane.source,
-                 "focal_px": s.plane.focal_px, "offset_mm": list(s.offset_mm)}
+                 "focal_px": s.plane.focal_px, "offset_mm": list(s.offset_mm),
+                 "splits": [list(map(float, ln)) for ln in s.splits], "parts": dict(s.parts)}
                 for s in scan.surfaces
             ],
         }
@@ -302,9 +307,19 @@ def load_scan(room_id: str) -> RoomScan | None:
         for m in meta["surfaces"]:
             plane = Plane(np.array(m["quad"], np.float64), m["width_mm"], m["height_mm"], m["source"], m["focal_px"])
             alpha = png(f"{m['id']}.png").astype(np.float32) / 255
-            surfaces.append(ScanSurface(m["id"], m["kind"], m["label"], plane, tuple(m["offset_mm"]), alpha))
+            surfaces.append(ScanSurface(m["id"], m["kind"], m["label"], plane, tuple(m["offset_mm"]), alpha,
+                                        m.get("splits", []), m.get("parts", {})))
         labels = png("labels.png") if (d / "labels.png").exists() else None
     return RoomScan(meta["status"], surfaces, labels)
+
+
+def load_labels(room_id: str) -> np.ndarray | None:
+    """Just the scan's label map (None if the room has none), without its alphas."""
+    p = _dir(room_id) / "labels.png"
+    with room_lock(room_id):
+        if not p.exists():
+            return None
+        return cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
 
 
 def scan_block(scan: RoomScan | None) -> dict:
@@ -316,7 +331,8 @@ def scan_block(scan: RoomScan | None) -> dict:
         "surfaces": [
             {"id": s.id, "kind": s.kind, "label": s.label, "quad": s.plane.quad.round(2).tolist(),
              "width_mm": round(s.plane.width_mm, 1), "height_mm": round(s.plane.height_mm, 1),
-             "offset_mm": [round(s.offset_mm[0], 1), round(s.offset_mm[1], 1)]}
+             "offset_mm": [round(s.offset_mm[0], 1), round(s.offset_mm[1], 1)],
+             "splits": [[round(v, 1) for v in ln] for ln in s.splits], "parts": dict(s.parts)}
             for s in scan.surfaces
         ],
     }

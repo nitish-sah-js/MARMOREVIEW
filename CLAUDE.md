@@ -1,12 +1,19 @@
 # CLAUDE.md
 
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 Marble Visualizer: shops upload marble slab photos with real sizes; customers pick a
 product, upload a room photo and see it laid on the automatically found floor / walls /
-countertops in correct perspective and scale (manual click editor as the fix-it path).
+countertops in correct perspective and scale; surfaces can be split into parts with
+their own tiles, and wrong surfaces fixed in the manual editor (loops, points, clicks).
 User-facing docs, setup and API are in README.md – read it first.
 
 ## Commands (Windows, run from repo root)
 - Backend tests: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings`
+- One test: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings tests/test_scan.py::test_name`
+  (or `-k keyword`). No linter is configured; `npm run build` (tsc) is the only static check.
+- Model/behaviour switches are `MARBLE_*` env vars (`SEGMENTER`, `GEOMETRY`, `LABELER`,
+  `LABEL_MODEL`, `INTRINSIC`, `STORAGE`, `SHOP_KEY`, ...); the README lists them all.
 - Server: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
   (serves `frontend/dist` at `/`; without `--reload`, restart it after backend edits)
 - Frontend type-check + build: `cd frontend && npm run build` (the backend serves the
@@ -27,9 +34,23 @@ User-facing docs, setup and API are in README.md – read it first.
   not cleared for commercial use; `MARBLE_INTRINSIC=off` restores the old shading.
   `render._cached_shading_map` caches each surface's lighting in process (keyed by
   `intrinsic.shading_key`, mask, plane, grout blur), so tile switches skip it.
+- `straighten.py` `straighten_alpha` (render time, compose + `/api/render`; `MARBLE_STRAIGHTEN=off`):
+  long near-straight stretches of a surface's outline (Douglas-Peucker edges merged while
+  they fit one line; not bent one way) are redrawn as one straight edge: snapped to an LSD
+  line of the photo when one runs along the whole stretch without the outline straying from
+  it (then `SAFE_PX` inside it, sub-pixel placed on the photo's edge), else a robust fit
+  that may not tile the scan's objects more than before (`forbid` = `main._not_this_surface`).
+  A short straight piece in line with a run across a notch takes its line (`_extend_collinear`:
+  only the on-line part, only if the gap is a bite out of the surface, `_is_notch`).
+  Consecutive runs meet at sharp corners (a short ragged piece between two runs becomes
+  their corner); coverage is exact (4x supersampled fill), only bands around the runs
+  change, and small pieces it cuts off are dropped. Stored alphas stay as computed.
 - `render.py` inverse-maps each masked pixel through `Plane.homography()`; lights the
   tile with the cached shading (`decomposed_shading_map`) or, without it, the blurred
-  photo (`shading_map`).
+  photo (`shading_map`). Pixels of the surface the scan calls OBJECT (`covered`: objects the
+  user tiled over with "add", grown by their rim / cast shadow) take their lighting from the
+  surface around (`_fill_covered`: blur guess + Laplace relaxation on a small grid), so the
+  object does not show through; compose and `/api/render` pass the stored labels.
 
 The contract between estimation and rendering is only the quad + its mm size; the
 render path never sees the camera model. Change `render.py` / `texture.py` without
@@ -55,21 +76,67 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   (`SamRefiner.refine_tiled`, box + object point + surface point) before GrabCut;
   removal is conservative (edge ring or MoGe-proven pixels only).
 - `coverage.py` `surface_alphas`: float alpha per plane; near seams the first-hit plane
-  wins (straight, supersampled seams); objects cut out with `SAFETY_PX`. With the room's
+  wins (straight, supersampled seams); objects cut out with `SAFETY_PX`, on shell
+  surfaces narrowed by edge refine (`refined_object_alpha`: photo-guided, never more
+  than the `SAFETY_PX` cut, OBJECT pixels stay 1) plus `remove_slivers` (thin tile / small
+  islands next to objects → 0); `MARBLE_EDGE_REFINE=off` disables both. With the room's
   points every scanned surface (not the ceiling) is depth-gated (`depth_gate`): tile only
   where the MoGe point is within max(3 %, plane band) of the plane (0 beyond 4 %), the
   residual interpolated bilinearly from grid points the surface owns; clearly removed
   regions get a GrabCut-snapped outline. Before first-hit ownership a shell plane loses
   the pixels whose point fails its gate but lies on another eligible plane (else a plane
   in front takes them and its gate leaves a hole). Hand-added surfaces (`add_scan_surface`) are
-  not gated: the user drew them.
+  not gated again at save: the user drew them (only Redraw loops are gated, when made).
 - `scan.py` `scan_room` → `RoomScan` of `ScanSurface(id, kind, label, plane, offset_mm,
-  alpha)`; `_surfaces` builds quads via `geometry.plane_from_fit` and the installer grid
+  alpha, splits, parts)`; `_surfaces` builds quads via `geometry.plane_from_fit` and the installer grid
   origin `offset_mm` (gravity from floor, else ceiling, else the wall corner line).
   Cached in `storage/scans/{room_id}/` (`scan.json` written last, `labels.png`, alpha PNGs).
-- `POST /api/rooms/{id}/compose` renders layers of scan surfaces with
-  `render_surface(..., alpha, plane, ..., offset_mm)`; `POST .../scan/surfaces` adds or
-  replaces a hand-made surface (alpha cut by the stored labels).
+- `training.py` fine-tuning data log (`MARBLE_TRAINING_LOG`, default on): `save_auto`
+  copies the saved scan to `storage/training/{room_id}/auto/` once (fixes overwrite the
+  scan's own alphas, so this is the only copy of the models' original output);
+  `add_scan_surface` calls `log_fix` (user mask + `meta.json`). Never fails a request.
+  `scripts/export_training.py` → dataset (`labels_fixed.png`: 255 = ignore);
+  `scripts/finetune_labeler.py` trains the label model through the app's own `_load` /
+  `_scores` / `code_scores` (ADE20K head kept, loss on the 6 codes), so its output folder
+  works as `MARBLE_LABEL_MODEL` as long as its name keeps the family (`labeler_class`).
+- `lasso.py` `apply_loop` "Fix a surface" loop edits (`redraw` / `add` / `cut`; `apply_edge`
+  for the Edge tool, below): GrabCut in the
+  loop's box, outside the loop fixed (the selection / not), inside the user's intent as prior
+  (redraw: OBJECT labels probably not, unless they fill most of the loop); SAM 2
+  (`predict_boxes`, box + spread points) as prior and fixed core, its candidate chosen by
+  overlap with the loop minus contact with the loop's line. Objects in add / cut loops
+  (`_objects_in_loop`, SAM `predict_points` instances, else label regions): circled whole =
+  meant (add takes it whole, cut removes it whole), crossed = drawn over (never added);
+  with objects known, cut removes only them (surface beyond `snap_px` of them is kept).
+  With the room's points, what a redraw puts in is depth-gated (`gate_by_depth`: the
+  selection's plane fitted like the scan's floor, adaptive band, then `coverage.depth_gate`);
+  add is never gated (the user's word; MoGe bends at the photo's edges and the gate undid
+  real adds). `snap=False` (LoopIn.snap, the "Snap to edges" switch) applies the shape exactly
+  as drawn, no model; an exact redraw counts as the user's outline at save like add.
+  Loop points within 2 % of the photo's edge are snapped onto it (`snap_to_border`) first.
+  Add with snap blocks OBJECT regions the loop only crosses (`crossed`): a strip the labeller
+  merged into a big object (wall above a window) cannot be added that way, only with Snap off.
+  `apply_edge` (the editor's "Edge" tool, `POST .../segment/edge`, record mode "edge"): a drawn
+  straight line, no model; beside the segment only, the side with more selection kept, trimmed
+  past the line (6 %), gaps filled up to it where the selection returns within 3 %; at save
+  `_edits` treats its fill as added (skips the object cut) and its trim as cut.
+  `POST .../segment/loop` stores each result with a `masks/{id}.json` record (`parent`,
+  mode, snap, polygon); `add_scan_surface` walks that chain (`_edits`): pixels add loops (and
+  exact redraws) put in skip the object cut, and `log_fix` records start / loops / added / cut
+  (`start.png`, `edits.json`, `added.png`, `cut.png`; the export labels added pixels as the
+  surface).
+  `POST .../scan/surfaces/{sid}/selection` turns a scanned surface into the starting selection.
+- `partition.py` split lines (x1, y1, x2, y2, image px, extended across the surface) and parts
+  keyed by side ('+'/'-' per line; `frontend/src/partition.ts` mirrors it). Stored per scan
+  surface (`ScanSurface.splits` / `.parts`: key -> marble id or None) via `PUT .../splits`;
+  compose (`main._parts`) renders each part with `part_alphas` (anti-aliased, sums to the
+  surface alpha) and its tile; unlisted parts take the layer's tile, None = no tile. Fix a
+  surface keeps a replaced surface's splits.
+- `POST /api/rooms/{id}/compose` renders layers of scan surfaces: per surface
+  `straighten_alpha`, then `_parts` (split or whole), each with
+  `render_surface(..., alpha, plane, ..., offset_mm, covered=OBJECT labels)`;
+  `POST .../scan/surfaces` adds or replaces a hand-made surface (alpha cut by the stored
+  labels); `GET /api/rooms/{id}` returns a room with its scan (the room link).
 
 ## Conventions that must not break
 - Camera frame: x right, y down, z forward, millimetres. `Camera.down` is gravity.
@@ -80,7 +147,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `rectangleAspect`/`rectangle_aspect`, `quadIsValid`/`quad_is_valid` incl. the
   `MIN_QUAD_*` constants) and `render.py`'s rotation / `offset_mm` (`offsetMm`) /
   `texture.py`'s staggered offset in `gridSegments`. Change both sides together, or
-  the grid preview stops matching the render.
+  the grid preview stops matching the render. Likewise `frontend/src/partition.ts`
+  mirrors `partition.py`'s part keys (`keyAt` / `key_at`): stored part tiles are keyed by it.
 - Auto quads must pass `quad_is_valid` and stay on screen (`_quad_from_homography`
   shrinks them), because `/api/render` rejects invalid quads with 400.
 - Room focal length: `Room.focal_source` is `exif | moge | vanishing | default`;
@@ -97,6 +165,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   (no tab on the customer page, which never calls `?all=true`). With
   `MARBLE_SHOP_KEY` set, `?all=true`, shop uploads and deletes need `X-Shop-Key`
   (`_require_shop`); customer uploads and `?session_id=` stay open. Unset = open (dev).
+  A room's link (`#room=<id>`) opens it for anyone with the link (ids are random).
 - Scan files (`storage/scans/{room_id}/`) are written atomically (temp + `os.replace`,
   `scan.json` last); hold `scan.room_lock(room_id)` around any load-modify-save.
 
@@ -106,6 +175,29 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   through `/scan/surfaces`. Customer tiles (`OwnTileForm`) carry `session.ts`'s id.
   "Fix a surface" replaces the chip-picked surface or the only one of its kind; with
   several and "All" picked it asks which one (or "Add a missing wall" = append).
+- Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
+  first point / Finish shape). The editor canvas fits the screen height (no scrolling on
+  phones, where its `touch-action: none` would block it).
+- Fix mode starts from the scan outline (`/selection`) with the Add tool; each edit pushes a
+  history entry (Undo pops it, client-side). Add / cut / edge keep the current quad and size;
+  click and redraw adopt the new auto quad. One selection request at a time (`editing` ref):
+  each loop edits the previous result's `mask_id`. The Edge tool (`EditTool` "edge", not a
+  `LoopMode`) is press-drag-release in CanvasEditor (`onEdge`) → `api.segmentEdge`; Circle /
+  Points and Snap apply only to loop tools (`loopTool` in Visualize).
+- RoomView's Split mode (`SplitEditor`): the surface alpha from `/files/scans/{room}/{id}.png`,
+  tap-tap draws a line, parts tinted/numbered client-side (`partMap`); with a part selected
+  the tray sets that part's tile. Adding a line copies each part's tile to both halves
+  (`partsAfterAdd`); removing one merges halves, keeping a tile both had, else the main tile
+  (`partsAfterRemove`). Lines snap to the surface's u / v direction within 6° (`snapLine`,
+  via the quad's homography). Lines are drawn with an end handle each and are draggable (an
+  end, or the whole line near it on the surface; a tap without moving still draws / picks):
+  the moved line keeps its direction (`keepSense`), else its +/- part keys and their tiles
+  would swap; the dropped line shows until the save ends (`dropped`, `busy`). Split Undo /
+  Redo (buttons, Ctrl+Z / Ctrl+Y) is a client-side stack of saved `{lines, parts}` per surface
+  (`splitHistory`, pushed only after the server took the save, reset on another room /
+  surface); one split save at a time (`splitBusy` ref). Drawing stops at `MAX_LINES` (12, the
+  backend's `partition.MAX_LINES`). RoomView keeps `#room=<id>&kind=…&layers=<json>` in the address
+  bar (`roomLink`); App reopens it on load via `GET /api/rooms/{id}` (`parseRoomLink`).
 - `Visualize.tsx` re-renders 250 ms after any change. It switches to the Result tab
   only on the first render and on look changes (marble, layout, grout, rotation),
   not on quad drags or measuring – otherwise users get pulled out of the editor.
@@ -128,8 +220,17 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   spare port (e.g. 8010, `MARBLE_STORAGE` pointed elsewhere) with its log in a file;
   results under `storage/bench/`. `scripts/make_scenes.py` renders
   `samples/rooms/scene_*.jpg` (synthetic, not real photos).
+- `test_lasso.py` (loop edits on `Scene`s; fake SAMs: `_BoxSam` box prompts,
+  `_InstanceSam` point prompts; `apply_edge` on synthetic masks: trim, fill, side, bands),
+  `test_straighten.py` (synthetic wobbly edges, notches, rectangles), `test_partition.py`;
+  API tests that stub `lasso.apply_loop` must accept its full signature (`geo`, `snap`);
+  stubs of `lasso.apply_edge` take `(base, line)`.
+- The split editor's Undo / Redo / line dragging has no unit tests (no frontend test
+  runner); check it in headless Edge (draw, drag an end past the other, Ctrl+Z / Ctrl+Y).
 - For UI checks there is no committed browser driver; headless Edge via
-  `playwright-core` (`channel: "msedge"`) works on this machine.
+  `playwright-core` (`channel: "msedge"`) works on this machine. On portrait photos give it a
+  tall viewport (or scroll the canvas into view) and wait for `.scan-overlay` to go before
+  tapping the canvas; the surface chips are `role="radio"`.
 
 ## Gotchas
 - Python `Path.read_text()` defaults to cp1252 here; pass `encoding="utf-8"` (the

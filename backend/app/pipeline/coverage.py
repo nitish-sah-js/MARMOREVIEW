@@ -19,6 +19,7 @@ snapped to the photo (GrabCut in a band of one point-grid stride).
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 import cv2
@@ -36,6 +37,17 @@ SEAM_BAND_PX = 24  # near a seam the planes decide; elsewhere the labels decide
 SAFETY_PX = 1  # surfaces shrink this far away from (refined) OBJECT outlines...
 EDGE_SIGMA = 0.7  # ...beyond which a 1 px soft edge smooths the outline's pixel steps
 COARSE_SAFETY_PX = 2  # ...and this far away from countertops (label resolution)
+
+# Edge refine (shell surfaces, `MARBLE_EDGE_REFINE`, default on): within the SAFETY_PX
+# cut the object edge follows the photo (guided filter), so the cut only ever shrinks.
+EDGE_RADIUS = 3  # guided filter radius
+EDGE_EPS = 1e-3  # guided filter regulariser (lower follows weaker photo edges)
+EDGE_MIN_COVER = 0.5  # the first ring stays fully object unless the photo clearly shows
+EDGE_CLEAR = 0.1  # surface there (guided object value below this); then it is this much object
+EDGE_FULL = 0.4  # in the ring a guided object value of this or more counts as fully object
+# (in flat photo areas the guided filter falls back to the local mask mean)
+SLIVER_BAND_PX = 4  # tile slivers are removed only this close to an object...
+SLIVER_AREA_FRAC = 2e-4  # ...islands up to this fraction of the image, mostly bordered by it
 
 # Depth gate. A point's residual |normal @ X - distance| / distance is its relative depth
 # error along the ray if it lies on the plane, so the tolerance is a fraction of distance.
@@ -353,9 +365,20 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
                 others = [o for j, o in enumerate(on) if j != i]
                 if others:
                     eligible[i] = eligible[i] & (on[i] | ~np.logical_or.reduce(others))
-        cut = 1.0 - object_alpha(image_bgr, labels, {OBJECT, COUNTERTOP})
+        refine = edge_refine_enabled()
+        if refine:
+            t0 = time.perf_counter()
+            obj = np.maximum(refined_object_alpha(image_bgr, labels),
+                             object_alpha(image_bgr, labels, {COUNTERTOP}))
+        else:
+            obj = object_alpha(image_bgr, labels, {OBJECT, COUNTERTOP})
+        cut = 1.0 - obj
         for p, a in zip(shell, _ownership(shell, eligible, K)):
             out[p.id] = gated(p, a * cut)
+        if refine:
+            for p in shell:
+                out[p.id] = remove_slivers(out[p.id], labels)
+            log.info("edge refine %.2fs", time.perf_counter() - t0)
 
     groups = _counter_groups(planes)
     if groups:
@@ -375,4 +398,63 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
             outline = np.where(rim, soft, region.astype(np.float32))
             for p, a in zip(group, _ownership(group, [region] * len(group), K, farthest=True)):
                 out[p.id] = gated(p, a * outline * cut)
+    return out
+
+
+def edge_refine_enabled() -> bool:
+    """`MARBLE_EDGE_REFINE=off` restores the plain SAFETY_PX object cut on shell surfaces."""
+    return os.environ.get("MARBLE_EDGE_REFINE", "on") != "off"
+
+
+def refined_object_alpha(image_bgr: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """OBJECT cut for shell surfaces whose edge follows the photo (edge refine).
+
+    Never more than `object_alpha`'s SAFETY_PX cut, only less: every OBJECT pixel stays
+    exactly 1 (no tile on objects); around them the cut is the photo-guided filter of the
+    OBJECT mask, so where the photo shows surface right next to the object the halo
+    shrinks and the outline's pixel steps soften along the real edge. The first ring
+    stays 1 (errs towards the object) unless the photo clearly shows surface there
+    (guided value < EDGE_CLEAR), then EDGE_MIN_COVER."""
+    mask = labels == OBJECT
+    base = object_alpha(image_bgr, labels, {OBJECT})
+    if not mask.any():
+        return base
+    soft = np.clip(guided_filter(image_bgr, mask.astype(np.float32), radius=EDGE_RADIUS, eps=EDGE_EPS), 0.0, 1.0)
+    out = np.clip(soft / EDGE_FULL, 0.0, 1.0)
+    ring1 = cv2.dilate(mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & ~mask
+    out[ring1] = np.where(soft[ring1] < EDGE_CLEAR, EDGE_MIN_COVER, 1.0)
+    out = np.minimum(out, base)
+    out[mask] = 1.0
+    return out
+
+
+def remove_slivers(alpha: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """Drops thin tile (narrower than 3 px) and small tile islands next to objects.
+
+    Only pixels within SLIVER_BAND_PX of an OBJECT are touched, and only ever set to 0,
+    so the alphas still partition and unsure strips go to the object."""
+    obj = (labels == OBJECT).astype(np.uint8)
+    on = (alpha >= 0.5).astype(np.uint8)
+    if not obj.any() or not on.any():
+        return alpha
+    k3 = np.ones((3, 3), np.uint8)
+    band = cv2.dilate(obj, np.ones((2 * SLIVER_BAND_PX + 1,) * 2, np.uint8)).astype(bool)
+    drop = on.astype(bool) & ~cv2.morphologyEx(on, cv2.MORPH_OPEN, k3).astype(bool) & band
+    # Small islands of tile mostly bordered by an object (a rim or gap the labels left).
+    n, comp, stats, _ = cv2.connectedComponentsWithStats(on, connectivity=8)
+    max_area = max(16, int(SLIVER_AREA_FRAC * alpha.size))
+    small = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] <= max_area)
+    small = small[small > 0]
+    if small.size:
+        border = on.astype(bool) & ~cv2.erode(on, k3, borderType=cv2.BORDER_REPLICATE).astype(bool)
+        touch = border & cv2.dilate(obj, k3).astype(bool)
+        nb = np.bincount(comp[border], minlength=n)
+        nt = np.bincount(comp[touch], minlength=n)
+        bad = np.zeros(n, bool)
+        bad[small] = nt[small] > 0.5 * np.maximum(nb[small], 1)
+        drop |= bad[comp] & band
+    if not drop.any():
+        return alpha
+    out = alpha.copy()
+    out[drop] = 0.0
     return out

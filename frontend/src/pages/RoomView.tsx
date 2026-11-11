@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ComposeLayer, type Marble, type Room, type Scan, type ScanSurface } from "../api";
 import { AdjustPanel, type Look } from "../components/AdjustPanel";
 import { BeforeAfter } from "../components/BeforeAfter";
+import { SplitEditor, type SplitTool } from "../components/SplitEditor";
 import { SurfaceChips } from "../components/SurfaceChips";
+import { MAX_LINES, partsAfterAdd, partsAfterRemove, snapLine, type PartInfo, type SplitLine } from "../partition";
 import { downscaleImage } from "../image";
 import { KINDS, type Kind } from "./Catalogue";
 
@@ -14,9 +16,43 @@ interface Layer {
 }
 type Layers = Partial<Record<Kind, Layer>>;
 
+/** A surface's split as saved: its lines and part tiles. */
+interface SplitState {
+  lines: SplitLine[];
+  parts: Record<string, string | null>;
+}
+const SPLIT_HISTORY = 50; // undo steps kept
+
+/** A layer as kept in the room's link (#room=…&layers=…). */
+export interface StoredLayer {
+  k: Kind;
+  p: string; // product id
+  t: "all" | string;
+  l: Look;
+}
+
+/** The room's link: the room and its layers, so a reload (or the link) reopens it. */
+export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[]): string {
+  return `#room=${roomId}&kind=${kind}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
+}
+
+export function parseRoomLink(hash: string): { id: string; kind: Kind | null; layers: StoredLayer[] } | null {
+  const m = hash.match(/^#room=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?(?:&layers=(.*))?$/);
+  if (!m) return null;
+  const kind = (m[2] as Kind | undefined) ?? null;
+  try {
+    const layers = m[3] ? (JSON.parse(decodeURIComponent(m[3])) as StoredLayer[]) : [];
+    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [] };
+  } catch {
+    return { id: m[1], kind, layers: [] };
+  }
+}
+
 interface Props {
   products: Marble[];
   initial: { product: Marble; kind: Kind };
+  /** Reopen this room (from its link) instead of asking for a photo. */
+  restore?: { room: Room; layers: StoredLayer[] } | null;
   onFix: (room: Room, surface: ScanSurface | undefined, kind: Kind) => void;
   /** A scan changed by the manual editor; applied to the current room. */
   scanPatch?: { roomId: string; scan: Scan; kind: Kind; n: number } | null;
@@ -48,19 +84,37 @@ function preload(url: string): Promise<void> {
 }
 
 /** Customer result screen: one room photo, the picked tiles laid automatically. */
-export function RoomView({ products, initial, onFix, scanPatch }: Props) {
-  const [photo, setPhoto] = useState<string | null>(null); // local preview while scanning
-  const [room, setRoom] = useState<Room | null>(null);
+export function RoomView({ products, initial, onFix, scanPatch, restore }: Props) {
+  const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
+  const [room, setRoom] = useState<Room | null>(restore?.room ?? null);
   const [scanning, setScanning] = useState(false);
-  const [layers, setLayers] = useState<Layers>(() => ({
-    [initial.kind]: { product: initial.product, look: defaultLook(initial.kind), target: "all" },
-  }));
+  const [layers, setLayers] = useState<Layers>(() => {
+    if (restore) {
+      const out: Layers = {};
+      for (const s of restore.layers) {
+        const product = products.find((p) => p.id === s.p);
+        if (product && ORDER.includes(s.k)) out[s.k] = { product, look: s.l ?? defaultLook(s.k), target: s.t ?? "all" };
+      }
+      if (Object.keys(out).length) return out;
+    }
+    return { [initial.kind]: { product: initial.product, look: defaultLook(initial.kind), target: "all" } };
+  });
   const [kind, setKind] = useState<Kind>(initial.kind);
   const [result, setResult] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   const [error, setError] = useState<string | null>(null); // photo / scan problems
   const [composeError, setComposeError] = useState<string | null>(null);
   const [choosingFix, setChoosingFix] = useState(false); // "Which wall is wrong?"
+  // Split mode: one surface cut by straight lines into parts, each with its own tile.
+  const [splitting, setSplitting] = useState(false);
+  const [splitTool, setSplitTool] = useState<SplitTool>("draw");
+  const [selectedPart, setSelectedPart] = useState<string | null>(null);
+  const [partInfo, setPartInfo] = useState<PartInfo[]>([]);
+  const [savingSplit, setSavingSplit] = useState(false);
+  const [splitError, setSplitError] = useState<string | null>(null);
+  const [splitHistory, setSplitHistory] = useState<{ undo: SplitState[]; redo: SplitState[] }>({ undo: [], redo: [] });
+  const splitBusy = useRef(false); // a split save is on its way
+  const onParts = useCallback((p: PartInfo[]) => setPartInfo(p), []);
   const requestSeq = useRef(0);
   const photoSeq = useRef(0);
 
@@ -88,6 +142,21 @@ export function RoomView({ products, initial, onFix, scanPatch }: Props) {
   useEffect(() => () => {
     if (photo) URL.revokeObjectURL(photo);
   }, [photo]);
+
+  // The room's link in the address bar: a reload (or sending the link) reopens the room.
+  useEffect(() => {
+    const here = window.location.hash;
+    if (room) {
+      const stored: StoredLayer[] = ORDER.flatMap((k) => {
+        const l = layers[k];
+        return l ? [{ k, p: l.product.id, t: l.target, l: l.look }] : [];
+      });
+      const link = roomLink(room.id, kind, stored);
+      if (here !== link && !here.startsWith("#shop")) window.history.replaceState(null, "", link);
+    } else if (here.startsWith("#room=")) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, [room, layers, kind]);
 
   const scanOk = room?.scan.status === "ok";
   const surfacesOf = (k: Kind): ScanSurface[] => (room ? room.scan.surfaces.filter((s) => s.kind === k) : []);
@@ -193,7 +262,107 @@ export function RoomView({ products, initial, onFix, scanPatch }: Props) {
   const fixTarget = kindSurfaces.length === 1 ? kindSurfaces[0] : pickedSurface;
   const mustChooseFix = kindSurfaces.length > 1 && !fixTarget;
   useEffect(() => setChoosingFix(false), [kind, room]);
+  const splitTarget = fixTarget; // the surface being split: the only one of its kind, or the picked one
+  useEffect(() => {
+    if (splitting && !splitTarget) setSplitting(false);
+  }, [splitting, splitTarget]);
+  useEffect(() => setSelectedPart(null), [kind, splitTarget?.id]);
+  // The surface's alpha as stored; a new version whenever the scan changes (a fix).
+  const maskVersion = useMemo(() => Date.now(), [room?.scan]); // eslint-disable-line react-hooks/exhaustive-deps
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+
+  // Lines snap to the surface's own directions (its vertical / horizontal) when close.
+  const snapSplit = useCallback(
+    (line: SplitLine) =>
+      splitTarget ? snapLine(line, splitTarget.quad, splitTarget.width_mm, splitTarget.height_mm) : line,
+    [splitTarget],
+  );
+
+  // Every saved split change (lines added / moved / removed, part tiles) can be undone and
+  // redone; the history belongs to one surface of one room.
+  useEffect(() => setSplitHistory({ undo: [], redo: [] }), [room?.id, splitTarget?.id]);
+
+  /** Saves the surface's lines and part tiles; `how` says what it does to the history
+   * (only a save the server took changes it). One save at a time: others are dropped. */
+  async function saveSplit(lines: SplitLine[], parts: Record<string, string | null>, how: "do" | "undo" | "redo" = "do") {
+    if (!room || !splitTarget || splitBusy.current) return;
+    splitBusy.current = true;
+    const before: SplitState = { lines: splitTarget.splits, parts: splitTarget.parts };
+    const surfaceId = splitTarget.id;
+    setSavingSplit(true);
+    setSplitError(null);
+    try {
+      const scan = await api.saveSplits(room.id, surfaceId, lines, parts);
+      setRoom((r) => (r && r.id === room.id ? { ...r, scan } : r));
+      setSplitHistory((h) => {
+        if (how === "undo") return { undo: h.undo.slice(0, -1), redo: [...h.redo, before] };
+        if (how === "redo") return { undo: [...h.undo, before].slice(-SPLIT_HISTORY), redo: h.redo.slice(0, -1) };
+        return { undo: [...h.undo, before].slice(-SPLIT_HISTORY), redo: [] };
+      });
+    } catch (e) {
+      setSplitError((e as Error).message);
+    } finally {
+      splitBusy.current = false;
+      setSavingSplit(false);
+    }
+  }
+
+  function undoSplit() {
+    const prev = splitHistory.undo[splitHistory.undo.length - 1];
+    if (!prev) return;
+    setSelectedPart(null);
+    saveSplit(prev.lines, prev.parts, "undo");
+  }
+
+  function redoSplit() {
+    const next = splitHistory.redo[splitHistory.redo.length - 1];
+    if (!next) return;
+    setSelectedPart(null);
+    saveSplit(next.lines, next.parts, "redo");
+  }
+
+  // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z, Cmd on a Mac) while splitting.
+  const splitKeys = useRef({ undoSplit, redoSplit });
+  splitKeys.current = { undoSplit, redoSplit };
+  useEffect(() => {
+    if (!splitting) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "z" && !e.shiftKey) splitKeys.current.undoSplit();
+      else if (key === "y" || (key === "z" && e.shiftKey)) splitKeys.current.redoSplit();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [splitting]);
+
+  function setPartTile(key: string, tile: string | null | undefined) {
+    if (!splitTarget) return;
+    const parts = { ...splitTarget.parts };
+    if (tile === undefined) delete parts[key];
+    else parts[key] = tile;
+    saveSplit(splitTarget.splits, parts);
+  }
+
+  function partTileName(key: string): string {
+    const parts = splitTarget?.parts ?? {};
+    if (!(key in parts)) return active ? `${active.product.name} (main)` : "Main tile";
+    const id = parts[key];
+    return id === null ? "No tile" : productById.get(id)?.name ?? "Tile";
+  }
   const status = scanning ? "Scanning your room…" : composing && !result ? "Laying your tiles…" : null;
+  // In split mode with a part picked, the tray shows (and sets) that part's tile.
+  function trayActive(id: string): boolean {
+    if (splitting && selectedPart && splitTarget) {
+      const parts = splitTarget.parts;
+      return selectedPart in parts ? parts[selectedPart] === id : active?.product.id === id;
+    }
+    return active?.product.id === id;
+  }
 
   const photoInputs = (
     <div className="photo-buttons">
@@ -243,7 +412,29 @@ export function RoomView({ products, initial, onFix, scanPatch }: Props) {
     <div className="room-view">
       <section className="room-stage">
         <div className={"stage-frame" + (composeError && result ? " stale" : "")}>
-          {room && result ? (
+          {room && splitting && splitTarget ? (
+            <SplitEditor
+              imageUrl={result ?? room.image_url}
+              maskUrl={`/files/scans/${room.id}/${splitTarget.id}.png?v=${maskVersion}`}
+              width={room.width}
+              height={room.height}
+              lines={splitTarget.splits}
+              selected={selectedPart}
+              tool={splitTool}
+              snap={snapSplit}
+              onAddLine={(line) => {
+                setSelectedPart(null);
+                saveSplit([...splitTarget.splits, line], partsAfterAdd(splitTarget.parts));
+              }}
+              onMoveLine={(index, line) =>
+                // same line, same sides (SplitEditor keeps its direction): the part tiles stay
+                saveSplit(splitTarget.splits.map((l, i) => (i === index ? line : l)), splitTarget.parts)
+              }
+              busy={savingSplit}
+              onPick={(key) => setSelectedPart(key)}
+              onParts={onParts}
+            />
+          ) : room && result ? (
             <BeforeAfter before={room.image_url} after={result} />
           ) : (
             <img className="stage-photo" src={room?.image_url ?? photo} alt="Your room" />
@@ -340,15 +531,118 @@ export function RoomView({ products, initial, onFix, scanPatch }: Props) {
           />
         )}
 
+        {active && room && scanOk && !splitting && (
+          <button
+            className="ghost small"
+            disabled={!splitTarget}
+            title={splitTarget ? "" : `Pick one ${TEXT[kind].noun} above first`}
+            onClick={() => {
+              setSplitting(true);
+              setSplitTool(splitTarget && splitTarget.splits.length ? "pick" : "draw");
+            }}
+          >
+            {splitTarget && splitTarget.splits.length
+              ? `Edit parts of ${splitTarget.label.toLowerCase()}`
+              : `Split ${splitTarget ? splitTarget.label.toLowerCase() : "a " + TEXT[kind].noun} into parts`}
+          </button>
+        )}
+        {active && !splitTarget && kindSurfaces.length > 1 && !splitting && (
+          <p className="hint">To split a {TEXT[kind].noun} into parts, pick it above.</p>
+        )}
+        {splitting && splitTarget && (
+          <div className="split-panel">
+            <div className="row">
+              <button className={"small" + (splitTool === "draw" ? " active" : "")} aria-pressed={splitTool === "draw"}
+                onClick={() => setSplitTool("draw")}>
+                Draw line
+              </button>
+              <button className={"small" + (splitTool === "pick" ? " active" : "")} aria-pressed={splitTool === "pick"}
+                disabled={!splitTarget.splits.length} onClick={() => setSplitTool("pick")}>
+                Pick part
+              </button>
+            </div>
+            <div className="row split-history">
+              <button className="small ghost" disabled={savingSplit || !splitHistory.undo.length}
+                title="Undo (Ctrl+Z)" onClick={undoSplit}>
+                ↶ Undo
+              </button>
+              <button className="small ghost" disabled={savingSplit || !splitHistory.redo.length}
+                title="Redo (Ctrl+Y)" onClick={redoSplit}>
+                Redo ↷
+              </button>
+            </div>
+            <p className="hint">
+              {splitTool === "draw"
+                ? splitTarget.splits.length >= MAX_LINES
+                  ? `That's the most lines a ${TEXT[kind].noun} can have (${MAX_LINES}); remove one to draw another.`
+                  : `Tap two points on the photo: the line through them splits the whole ${TEXT[kind].noun}.`
+                : "Tap a part on the photo (or below), then pick its tile from the tray."}
+              {splitTarget.splits.length > 0 && " Drag a line's dot to turn it, or the line to move it."}
+            </p>
+            {splitTarget.splits.length > 0 && (
+              <div className="split-lines">
+                {splitTarget.splits.map((_, i) => (
+                  <button key={i} className="chip" disabled={savingSplit} title="Remove this line"
+                    onClick={() => {
+                      setSelectedPart(null);
+                      saveSplit(splitTarget.splits.filter((__, j) => j !== i), partsAfterRemove(splitTarget.parts, i));
+                    }}>
+                    Line {i + 1} ×
+                  </button>
+                ))}
+                <button className="chip ghost" disabled={savingSplit}
+                  onClick={() => {
+                    setSelectedPart(null);
+                    saveSplit([], {});
+                  }}>
+                  Remove all
+                </button>
+              </div>
+            )}
+            {splitTarget.splits.length > 0 && partInfo.length > 0 && (
+              <ul className="parts" aria-label="Parts">
+                {partInfo.map((p) => (
+                  <li key={p.key}>
+                    <button className={"part" + (p.key === selectedPart ? " active" : "")}
+                      onClick={() => {
+                        setSelectedPart(p.key);
+                        setSplitTool("pick");
+                      }}>
+                      <span className="part-no">{p.number}</span>
+                      {partTileName(p.key)}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {selectedPart && (
+              <div className="row">
+                <button className="small" disabled={savingSplit} onClick={() => setPartTile(selectedPart, null)}>
+                  No tile here
+                </button>
+                <button className="small ghost" disabled={savingSplit} onClick={() => setPartTile(selectedPart, undefined)}>
+                  Main tile
+                </button>
+              </div>
+            )}
+            {splitError && <p className="error">{splitError}</p>}
+            <button className="primary small" onClick={() => {
+              setSplitting(false);
+              setSelectedPart(null);
+            }}>
+              Done
+            </button>
+          </div>
+        )}
         {!active && tray.length > 0 && <p className="hint">Pick one to add it to your room.</p>}
         {tray.length === 0 && <p className="hint">No products in this category yet.</p>}
         <div className="tray">
           {tray.map((p) => (
             <button
               key={p.id}
-              className={"tray-item" + (active?.product.id === p.id ? " active" : "")}
-              aria-pressed={active?.product.id === p.id}
-              onClick={() => pickProduct(p)}
+              className={"tray-item" + (trayActive(p.id) ? " active" : "")}
+              aria-pressed={trayActive(p.id)}
+              onClick={() => (splitting && selectedPart ? setPartTile(selectedPart, p.id) : pickProduct(p))}
               title={`${p.name} · ${p.width_mm}×${p.height_mm} mm`}
             >
               <img src={p.image_url} alt="" />

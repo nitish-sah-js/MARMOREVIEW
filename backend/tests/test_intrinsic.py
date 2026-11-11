@@ -235,3 +235,60 @@ def test_decomposer_partial_move_does_not_short_circuit():
     assert nets[0].on == "cuda" and dec._on is None
     dec._move("cpu", torch.float32)
     assert [n.on for n in nets] == ["cpu", "cpu"]
+
+
+# ------------------------------------------------------------------ objects tiled over
+
+
+def _board_scene():
+    """The flat scene with a bright board lying on the surface (the user tiled over it):
+    the decomposition takes part of its brightness for light, the photo shows it white."""
+    room, mask, plane, tex = _flat_scene()
+    board = np.zeros((H, W), bool)
+    board[100:200, 120:280] = True
+    room[board] = 245
+    shading = np.ones((H, W), np.float32)
+    shading[board] = 2.0
+    return room, mask, plane, tex, board, shading
+
+
+@pytest.mark.parametrize("decomposed", [True, False])
+def test_object_tiled_over_does_not_show_through(decomposed):
+    room, mask, plane, tex, board, shading = _board_scene()
+    kw = {"shading": shading} if decomposed else {}
+    ghost = _lum(render_surface(room, mask, plane, tex, "matte", **kw))
+    on, around = ghost[130:170, 160:240].mean(), ghost[40:80, 40:360].mean()
+    assert on / around > 1.04  # without telling: the board's brightness lights the tile
+    out = _lum(render_surface(room, mask, plane, tex, "matte", covered=board, **kw))
+    on, around = out[130:170, 160:240].mean(), out[40:80, 40:360].mean()
+    assert on / around == pytest.approx(1.0, abs=0.03)
+    edge = out[100:200, 115:125].mean() / around  # no seam where the board's outline was
+    assert edge == pytest.approx(1.0, abs=0.04)
+
+
+def test_covered_fill_follows_the_light_around():
+    # A shadow on one side of the board continues under it smoothly, a lit side stays lit.
+    room, mask, plane, tex, board, shading = _board_scene()
+    shading[:, :150] *= 0.4
+    out = _lum(render_surface(room, mask, plane, tex, "matte", shading=shading, covered=board))
+    dark, lit = out[40:80, 40:120].mean(), out[40:80, 300:360].mean()
+    under_left, under_right = out[140:160, 125:140].mean(), out[140:160, 260:275].mean()
+    assert under_left < 0.8 * under_right
+    assert abs(under_left - dark) < abs(under_left - lit)
+    assert abs(under_right - lit) < abs(under_right - dark)
+
+
+def test_covered_is_part_of_the_lighting_cache_key():
+    room, mask, plane, tex, board, shading = _board_scene()
+    a = render_surface(room, mask, plane, tex, "matte", shading=shading, shading_key=("b", 1))
+    b = render_surface(room, mask, plane, tex, "matte", shading=shading, shading_key=("b", 1), covered=board)
+    assert not np.array_equal(a, b)
+
+
+def test_covered_object_takes_its_rim_and_cast_shadow_along():
+    # The board's cast shadow lies just outside its label; tiled over, it must not print.
+    room, mask, plane, tex, board, shading = _board_scene()
+    shading[200:203, 120:280] = 0.5
+    out = _lum(render_surface(room, mask, plane, tex, "matte", shading=shading, covered=board))
+    around = out[40:80, 40:360].mean()
+    assert out[200:203, 140:260].mean() / around == pytest.approx(1.0, abs=0.04)

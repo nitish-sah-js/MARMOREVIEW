@@ -3,7 +3,10 @@
 Shopkeepers upload photos of their marble slabs and tiles with the real size;
 customers pick a product, upload or take a photo of their room, and within a few
 seconds see it laid on the right surfaces (floor, walls or countertops) in correct
-perspective and real-world scale, with furniture and rugs left in front.
+perspective and real-world scale, with furniture and rugs left in front and clean,
+straight edges along cabinets and walls. A surface can be split into parts with
+different tiles (or none), and a wrong surface can be corrected with rough loops that
+the model snaps to the real edges.
 
 ## Using it
 **Shop page** (`/#shop`, not linked from the customer page; asks for the shop key
@@ -29,7 +32,22 @@ evenly lit photo of one slab or tile with:
    again; a floor tile and a wall tile (and a countertop slab) can be shown
    together, each removable. *Adjust* holds pattern, direction and joint width /
    colour. *Download* saves the result; *New photo* starts over with another room.
-4. **Fix a surface** opens the manual editor (below) when the scan missed or got
+4. **Split into parts** (below the chips; pick one wall / countertop first when there are
+   several): tap two points on the photo and the straight line through them splits the
+   whole surface; draw as many lines as needed (2, 4, 6… parts). *Pick part* (or tap a part
+   in the list), then pick its tile from the tray, *No tile here* (the photo stays) or
+   *Main tile*. The lines and part tiles are saved with the room's scan; parts share the
+   surface's perspective and tile grid. A line within a few degrees of the surface's own
+   vertical / horizontal (a wall's; a floor's tile rows) snaps onto it. *Line n ×* removes a
+   line (merged parts keep their tile if both halves had the same one, else go back to the
+   main tile), *Remove all* the split. A drawn line has a white dot at each end: drag a dot
+   to move that end (turn the line), or drag the line itself to move it whole; it snaps
+   like a new line and the parts keep their tiles. *Undo* / *Redo* (Ctrl+Z / Ctrl+Y, or
+   Ctrl+Shift+Z) step through every split change – lines drawn, moved or removed, part
+   tiles – for the surface being split (up to 50 steps). A surface takes up to 12 lines.
+   The address bar holds the room's link (`#room=…&kind=…&layers=…`): a reload, or the
+   link sent on, reopens the room with its tiles, splits and part tiles.
+5. **Fix a surface** opens the manual editor (below) when the scan missed or got
    a surface wrong; the corrected surface replaces the one picked in the chips (or
    the only one of its kind) and is kept with the room for later tile switches.
    With several walls / countertops and *All* picked, it first asks *Which wall is
@@ -37,9 +55,43 @@ evenly lit photo of one slab or tile with:
    the chosen product, the page says so and offers the same editor.
 
 **Manual editor** ("Fix a surface"; the only mode when the scan is unavailable)
-1. Pick the surface type.
-2. Click the surface. Right-click or Shift+click excludes furniture or rugs;
-   *Undo point* / *Clear* fix mistakes.
+1. Pick the surface type. Fixing a scanned surface starts from the scan's own
+   outline of it (and its quad); adding a missing one starts empty.
+2. Correct the outline with rough loops; the model draws the exact edge inside each
+   loop (SAM 2 + GrabCut, see `pipeline/lasso.py`):
+   - **Add** – circle a part that is missing (a corner, a strip along the wall); what
+     looks like the surface is added. An object circled whole (a rug, a loose board) is
+     added whole, to tile over it; an object the loop only crosses (the bucket next to
+     the gap) stays out. What you add stays even where the scan called it an object.
+     The tile over such an object is lit like the surface around it, so the object
+     does not show through. When the scan wrongly made part of the surface one piece
+     with a large object (the wall strip above a window, labelled as the window), a loop
+     there only "crosses" that object and Add takes nothing: switch **Snap to edges** off
+     and draw the shape exactly.
+   - **Edge** – press and drag a straight line exactly along an edge (wall meets ceiling,
+     a skirting, a counter's end, a wall meeting a pillar). Beside the drawn line only,
+     the tile then stops exactly on it: what spills over is trimmed (up to 6 % of the
+     photo's short side past the line) and gaps up to it are filled (up to 3 %; farther,
+     e.g. a doorway, is left alone). The side with more of the surface is kept. No model
+     is involved; what it fills is kept at save even over "objects".
+   - **Cut** – circle furniture or anything else that should not be tiled; it comes out
+     along its edges and the surface around it inside the loop stays.
+   - **Redraw** – circle the whole surface, just outside its edges.
+   - **Click** – the old way: click the surface (right-click / Shift+click excludes);
+     starts a new selection.
+
+   Loop shapes (Add / Cut / Redraw) are drawn as a **Circle** (freehand) or with **Points** (tap the corners; the
+   points join into lines; tap the first point or *Finish shape* to close it; on a
+   keyboard Enter / Backspace / Escape). **Snap to edges** (on) lets the model fit the
+   shape to the photo; off, the shape is used exactly as drawn (manual correction: an
+   exact shape is also kept as drawn at save, objects or not). A loop drawn close to the
+   photo's edge counts as reaching it, so no strip is left along it. With the room's 3D
+   points (MoGe), what a Redraw takes must lie on the surface's plane: a window reveal, a
+   niche or furniture coloured like the wall stays out. Add is not depth-checked: it is
+   your word. Fix each wall on its own: one selection is rendered with one perspective,
+   so a selection reaching round a corner gets the wrong perspective on the second wall.
+   *Undo* steps back one edit, *Back to scan* (or *Clear*) starts over. On a phone the
+   editor shrinks the photo to the screen's height, so drawing never needs scrolling.
 3. A yellow quad with white lines appears: the lines are where the tile joints
    will go. If they don't run parallel to real lines in the photo (old joints,
    wall base, ceiling edge), drag the yellow corners. *Reset corners* returns
@@ -94,18 +146,32 @@ by the AI model, checking the grid and measuring once is recommended.
    colour) and diffuse shading (shadows, darker corners, window light). Only the
    shading is kept, for every later render of the room.
 
-Results are cached in `storage/scans/{room}/` (`scan.json`, `labels.png`, one alpha
-PNG per surface, `shading.npy`). A tile switch only re-renders (**compose**): every chosen
-surface is rendered with its layer's product and look into one image (floor, then
-walls, then countertops).
+Results are cached in `storage/scans/{room}/` (`scan.json` with each surface's quad,
+split lines and part tiles, `labels.png`, one alpha PNG per surface, `shading.npy`). A
+tile switch only re-renders (**compose**): every chosen surface is rendered with its
+layer's product and look into one image (floor, then walls, then countertops). Before
+rendering, each surface's outline is **straightened** (`pipeline/straighten.py`): long,
+nearly straight stretches (a cabinet base, a wall line, a window edge) become one clean
+anti-aliased straight edge, on the photo's own line where LSD finds one along the whole
+stretch (kept 1 px inside it), else through the middle of the wobble without tiling more
+of an object than before; a short piece beyond a notch (a cup in front of a cabinet
+base) joins the line on the other side; consecutive edges meet in sharp corners; curves
+stay as they are. A **split** surface is rendered part by part
+(`pipeline/partition.py`): each part's alpha is the surface's times its side of every
+line, anti-aliased, so two tiles meet on a clean straight edge without a seam, and all
+parts share the surface's plane and grid origin.
 
 Without the label model or MoGe-2 (or if the scan fails) the room has no scan and
 the customer gets the manual editor.
 
 ### Manual editor and rendering
 1. **Segmentation** – SAM 2 (`facebook/sam2.1-hiera-small`) turns the clicks
-   into a mask, preferring the whole surface over a single tile. Without the AI
-   packages a flood-fill + GrabCut fallback is used.
+   into a mask, preferring the whole surface over a single tile. Loops
+   (`pipeline/lasso.py`) are decided by GrabCut in the loop's box: outside the loop
+   nothing changes, inside the user's intent is the prior, SAM 2 (box and point prompts)
+   sharpens it; objects in an Add / Cut loop are told apart with SAM point prompts and
+   count as circled whole (meant) or crossed (drawn over). Without the AI packages a
+   flood-fill + GrabCut fallback is used.
 2. **Surface plane** – the surface is built as a real 3D plane in camera
    coordinates, from the best source available:
    - **points** – MoGe-2 runs once per uploaded room and gives a metric 3D point
@@ -132,8 +198,10 @@ the customer gets the manual editor.
    decomposition took for shading), lightly blurred (two grout widths) and
    clipped to 0.3–1.6; so shadows keep their edges and the old pattern stays out.
    Rooms without it (no model, or uploaded before) use the photo's luminance
-   blurred at about one tile size *in real-world mm* instead. Polished marble gets
-   a soft reflection.
+   blurred at about one tile size *in real-world mm* instead. Where the tile covers
+   an object the user added to the surface (a rug or board tiled over), the lighting
+   is filled in from the surface around it, so the object does not show through.
+   Polished marble gets a soft reflection.
 
 ### Accuracy
 On the synthetic sample room (known camera, 600 mm tiles) MoGe-2 gets the focal
@@ -243,6 +311,29 @@ Env vars:
 - `MARBLE_INTRINSIC=off` – skip the intrinsic decomposition (renders light the tile
   from the blurred photo instead); `MARBLE_INTRINSIC_WEIGHTS` – the release passed
   to `intrinsic.pipeline.load_models` (default `v2.1`).
+- `MARBLE_STRAIGHTEN=off` – keep surface outlines as computed (default on: long, nearly
+  straight stretches of an outline are rendered as one clean straight edge, on the photo's
+  own line where it has one; curves stay).
+- `MARBLE_EDGE_REFINE=off` – plain 1 px safety cut around objects on floors / walls
+  (default on: the cut follows the photo's edges and thin tile slivers next to objects
+  are dropped).
+- `MARBLE_TRAINING_LOG=off` – stop collecting fine-tuning data. Default on: each
+  room's automatic scan is copied once to `storage/training/{room_id}/auto/`, and every
+  "Fix a surface" writes `storage/training/{room_id}/fixes/{time}-{surface}-{n}/`
+  (`mask.png` = the user's selection, `start.png` = the scan outline they started
+  from, `edits.json` = their loops, `added.png` / `cut.png` = what their add / cut
+  loops changed, `meta.json` = kind, replaced surface, quad, mm sizes, room image,
+  origin, number of loops). The room photo itself stays in `storage/rooms/`. These are
+  customers' photos: cover them in your privacy / consent wording.
+  `backend/scripts/export_training.py` turns the log into a dataset (photo, user mask,
+  the scan's replaced alpha, scanned and corrected label maps (pixels the user circled
+  in with *Add* count as the surface even where the scan said object), the loops and
+  their masks for a later SAM fine-tune, `manifest.jsonl`;
+  `--kind`, `--since`, `--out`). `backend/scripts/finetune_labeler.py <dataset>`
+  fine-tunes the label model on it (backbone frozen by default, fits a 6 GB GPU; loss on
+  the app's 6 codes, edges weighted up; held-out rooms scored before and after, in
+  `report.json`) and saves to `storage/models/<family>-finetuned-<time>/`; point
+  `MARBLE_LABEL_MODEL` at that folder to use it. Needs ≥ 100 fixes by default.
 
 The models run on CUDA when available (the label and intrinsic models in fp16) and
 on the CPU otherwise (slow, no 10 s promise); when the GPU runs out of memory the
@@ -255,6 +346,9 @@ backend/app/main.py              FastAPI endpoints, serves /files and frontend/d
 backend/app/models.py            SQLModel tables (Marble, Room) + tiny SQLite migration
 backend/app/storage.py           local file storage under backend/storage
 backend/app/pipeline/segment.py  SAM 2 / classical click segmentation
+backend/app/pipeline/lasso.py    loop edits of a selection (redraw / add / cut): SAM 2 + GrabCut inside the loop
+backend/app/pipeline/partition.py  split lines -> parts of a surface, anti-aliased part alphas
+backend/app/pipeline/straighten.py straight, clean surface edges at render time (snapped to the photo's lines)
 backend/app/pipeline/depth.py    MoGe-2 metric point map per room (optional)
 backend/app/pipeline/labels.py   OneFormer / Mask2Former / SegFormer labels -> floor/wall/ceiling/countertop/object (optional)
 backend/app/pipeline/intrinsic.py intrinsic decomposition -> room shading map, cached per room (optional)
@@ -267,9 +361,10 @@ backend/app/pipeline/texture.py  slab photo -> tiled texture at real scale
 backend/app/pipeline/render.py   texture onto the masked surface with lighting
 backend/scripts/bench_scan.py    timing benchmark through the API (see above)
 backend/scripts/make_scenes.py   renders samples/rooms/scene_*.jpg
-frontend/src/pages/              Catalogue, RoomView (result), Visualize (manual editor), ShopUpload
-frontend/src/components/         CanvasEditor, BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm
+frontend/src/pages/              Catalogue, RoomView (result, split mode, room link), Visualize (manual editor), ShopUpload
+frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm
 frontend/src/homography.ts       browser twin of geometry.py for the live grid
+frontend/src/partition.ts        browser twin of partition.py: part keys, part map, line snapping
 samples/                         synthetic marbles and rooms (scene_*.jpg: ray-cast, not real photos)
 ```
 
@@ -280,10 +375,15 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 | GET | `/api/marbles` | shop products; `?session_id=` adds that session's own tiles; `?all=true` everything (shop view; shop key) |
 | DELETE | `/api/marbles/{id}` | remove a product (shop key) |
 | POST | `/api/rooms` | multipart: image → `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the intrinsic shading when installed) |
-| GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`…, `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`}] |
+| GET | `/api/rooms/{id}` | the room (photo, size) with its current scan: reopening a room from its link |
+| GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`…, `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
 | POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?}]}` (1–3 layers, each surface in one layer; a countertop brings its front edge) → `image_url`; 409 without a scan, 400 if the product is not offered for a surface |
 | POST | `/api/rooms/{id}/scan/surfaces` | `{kind, mask_id, quad, quad_width_mm, quad_height_mm?, replaces?}`: add a hand-selected surface (from `/segment`) to the scan, or replace one of the same kind; cut against the scan's objects → the new scan |
-| POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` → mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback`), `focal_px` |
+| POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` → mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback` / `manual`), `focal_px` |
+| POST | `/api/rooms/{id}/segment/loop` | `{polygon, mode: redraw/add/cut, base_mask_id?, surface, snap?}` (`snap: false` = apply the shape exactly): edit a selection with a rough loop (add / cut need `base_mask_id`) → the same answer as `/segment`; the new mask records its parent, so the save knows what was added / cut |
+| POST | `/api/rooms/{id}/segment/edge` | `{line: [x1, y1, x2, y2], base_mask_id, surface}`: the Edge tool – beside the drawn segment the selection's edge is made exactly straight (past the line trimmed up to 6 % of the photo's short side, gaps up to it filled up to 3 %, the side with more of the selection kept) → the same answer as `/segment`; 400 for a line too short or far from the selection, 422 if nothing changed. What it fills is kept at save like an add |
+| PUT | `/api/rooms/{id}/scan/surfaces/{surface_id}/splits` | `{lines: [[x1, y1, x2, y2]…] (≤ 12), parts: {key: marble_id \| null}}`: split a surface with straight lines into parts (key: one `+`/`-` per line, the side of each line) and set each part's tile (null = none; unlisted = the layer's) → the new scan |
+| POST | `/api/rooms/{id}/scan/surfaces/{surface_id}/selection` | a scanned surface as an editable selection: its outline as a mask, its own quad and size (the start of "Fix a surface") |
 | POST | `/api/render` | room, mask, marble, quad, `quad_width_mm` (+ optional `quad_height_mm`), layout, grout, rotation → result image URL; 400 for a crossed or degenerate quad |
 
 ## Known limits
@@ -304,8 +404,14 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
   an object's foot stays tiled, and where MoGe itself blurs an object into the floor
   (seen on a synthetic cabinet foot) the gate cannot help. Patches without valid
   MoGe points get no tile.
-- Thin label spurs (labeller noise along an object) can leave small slivers of
-  tile or of old surface next to objects.
+- Thin label spurs (labeller noise along an object) can leave small slivers of old
+  surface next to objects; tile slivers under 3 px wide are removed. Render-time
+  straightening only redraws long, nearly straight stretches (about 8 % of the photo's
+  short side, or a shorter piece in line with one across a notch): shorter ragged
+  stretches stay, and where two straight edges now meet in one corner a very thin
+  sliver between them (e.g. floor behind a board lying against a cabinet) is left
+  untiled. An edge snapped to a line of the photo may tile a few pixels the labels call
+  an object (the photo is trusted there).
 - A chimney breast or pilaster is tiled (it reaches as high as the wall behind
   it), but low built-ins labelled wall are not; a wall seen only in a low gap
   under furniture, apart from its main part, is left untiled.
@@ -314,7 +420,14 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 - Without MoGe-2 the floor scale assumes the photo was taken from ~1.4 m; the
   measure tool corrects it.
 - Each selected surface is one flat plane (no L-shaped rooms, stairs or
-  countertop front edges in one selection).
+  countertop front edges in one selection); a hand selection reaching round a corner
+  renders the second wall with the first wall's perspective.
+- Split lines are straight lines in the photo (so on the plane); parts are picked by
+  tapping a spot of the surface itself (tapping an object in front picks nothing; the
+  part list always works). Many lines slow composing (8 lines, up to 25 parts: ~2.5 s).
+- A room's link (`#room=…`) opens the room, its photo and tiles for anyone who has the
+  link (room ids are random, not guessable); a customer's own tile is not shown as the
+  main tile in another browser (parts already set to it still render).
 - Reflections only mirror what stands on the surface's far edge.
 - **Licence:** the intrinsic decomposition (on by default when installed) is for
   academic use only and may be patented – not cleared for commercial use. Set

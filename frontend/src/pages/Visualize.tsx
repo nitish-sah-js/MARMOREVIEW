@@ -1,13 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Layout, type Marble, type Pt, type Room, type Scan, type Segmentation, type Surface } from "../api";
 import { BeforeAfter } from "../components/BeforeAfter";
-import { CanvasEditor, type ClickPoint, type TileGrid } from "../components/CanvasEditor";
+import { CanvasEditor, type ClickPoint, type EditTool, type LoopShape, type TileGrid } from "../components/CanvasEditor";
 import { planeDistance, rectangleAspect } from "../homography";
 
 interface Measure {
   line: [Pt, Pt];
   lengthMm: number | null; // null until the user types the real length
 }
+
+/** One state of the selection; Undo steps back through them. */
+interface Entry {
+  seg: Segmentation;
+  /** the clicks that made it (a click selection), else [] */
+  points: ClickPoint[];
+}
+
+const TOOLS: { id: EditTool; label: string; title: string }[] = [
+  { id: "add", label: "Add", title: "Circle a part that is missing" },
+  { id: "cut", label: "Cut", title: "Circle furniture or anything that is not the surface" },
+  { id: "edge", label: "Edge", title: "Draw a straight line along an edge to make it clean and straight" },
+  { id: "redraw", label: "Redraw", title: "Circle the whole surface" },
+  { id: "click", label: "Click", title: "Select the surface by clicking" },
+];
+
+const SHAPE_HINTS: Record<LoopShape, string> = {
+  freehand: "",
+  points: "Tap the corners of the area one by one; the points join into lines. Tap the first point (or Finish shape) to close it.",
+};
+
+const TOOL_HINTS: Record<EditTool, string> = {
+  add: "Draw a loop around a part that is missing (a corner, a strip along the wall, the floor between chair legs). The part that looks like the surface is added, snapped to its edges.",
+  cut: "Draw a loop around furniture, a rug or anything else that should not be tiled. It is cut out along its edges.",
+  edge: "Press and drag a straight line exactly along an edge (where the wall meets the ceiling, a skirting, a counter's end). Next to the line the tile stops exactly on it: what spills over is trimmed and small gaps up to it are filled.",
+  redraw: "Draw a rough loop around the whole surface, just outside its edges. The selection snaps to the real edges inside the loop.",
+  click: "Click the surface to select it (this starts a new selection). Right-click (or Shift+click) to exclude furniture or rugs.",
+};
 
 interface Props {
   marbles: Marble[];
@@ -24,8 +52,17 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
   const fixMode = !!givenRoom;
   const [room, setRoom] = useState<Room | null>(givenRoom ?? null);
   const [surface, setSurface] = useState<Surface>(kind ?? "floor");
-  const [points, setPoints] = useState<ClickPoint[]>([]);
-  const [seg, setSeg] = useState<Segmentation | null>(null);
+  const [tool, setTool] = useState<EditTool>(fixMode ? (replaces ? "add" : "redraw") : "click");
+  const [history, setHistory] = useState<Entry[]>([]);
+  // Fix mode with a surface to replace: its scanned outline, where editing starts.
+  const [start, setStart] = useState<Entry | null>(null);
+  const current = history.length ? history[history.length - 1] : null;
+  const seg = current?.seg ?? null;
+  const points = current?.points ?? [];
+  const editing = useRef(false); // one selection request at a time: each edits the last result
+  const [shape, setShape] = useState<LoopShape>("freehand");
+  const [snap, setSnap] = useState(true); // false: shapes are used exactly as drawn
+  const [draft, setDraft] = useState<Pt[]>([]); // the points shape being drawn
   const [quad, setQuad] = useState<Pt[] | null>(null);
   const [quadEdited, setQuadEdited] = useState(false);
   const [refWidthM, setRefWidthM] = useState(3);
@@ -85,8 +122,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
   }
 
   function resetSelection() {
-    setPoints([]);
-    setSeg(null);
+    setHistory([]);
     setQuad(null);
     setResult(null);
     setView("edit");
@@ -128,8 +164,59 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
     [marble, layout, rotation],
   );
 
+  // Take over a selection's plane: its quad and (rounded) width. A scanned surface keeps
+  // its width to the cm, so an unchanged surface saves with its own scale.
+  function adoptGeometry(s: Segmentation, exact = false) {
+    setQuad(s.quad);
+    setQuadEdited(false);
+    setRefWidthM(exact ? Math.round(s.quad_width_mm / 10) / 100 : Math.round(s.quad_width_mm / 100) / 10);
+    setMeasure(null);
+  }
+
+  /** A new selection state. Add / cut keep the plane (and any corner edits): the surface is the same. */
+  function pushSelection(s: Segmentation, pts: ClickPoint[], keepPlane: boolean) {
+    const prev = current?.seg;
+    const next =
+      keepPlane && prev
+        ? { ...s, quad: prev.quad, quad_width_mm: prev.quad_width_mm, quad_height_mm: prev.quad_height_mm,
+            geometry_source: prev.geometry_source, focal_px: prev.focal_px }
+        : s;
+    setHistory((h) => [...h, { seg: next, points: pts }]);
+    if (!(keepPlane && prev)) adoptGeometry(next);
+  }
+
+  // Fix mode: start from the scan's own outline of the surface being fixed.
+  useEffect(() => {
+    if (!givenRoom || !replaces) return;
+    let alive = true;
+    editing.current = true;
+    setBusy("Loading the surface…");
+    api
+      .surfaceSelection(givenRoom.id, replaces)
+      .then((s) => {
+        if (!alive) return;
+        const e = { seg: s, points: [] };
+        setStart(e);
+        setHistory([e]);
+        adoptGeometry(s, true);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setError(`Could not load the surface (${(e as Error).message}). Draw a loop around it with Redraw.`);
+        setTool("redraw");
+      })
+      .finally(() => {
+        editing.current = false;
+        if (alive) setBusy(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [givenRoom, replaces]);
+
   async function runSegment(next: ClickPoint[], surf: Surface = surface) {
-    if (!room || !next.some((p) => p.label === 1)) return;
+    if (!room || !next.some((p) => p.label === 1) || editing.current) return;
+    editing.current = true;
     setBusy("Finding the surface…");
     setError(null);
     try {
@@ -139,21 +226,118 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
         next.map((p) => p.label),
         surf,
       );
-      setSeg(s);
-      setQuad(s.quad);
-      setQuadEdited(false);
-      setRefWidthM(Math.round(s.quad_width_mm / 100) / 10);
+      pushSelection(s, next, false);
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      editing.current = false;
       setBusy(null);
     }
   }
 
   function addPoint(p: ClickPoint) {
+    // Clicks extend a click selection; on any other selection they start a new one.
     const next = [...points, p];
-    setPoints(next);
+    if (!next.some((q) => q.label === 1)) {
+      setError("Click on the surface first; right-click marks what to leave out.");
+      return;
+    }
     runSegment(next);
+  }
+
+  async function runEdge([[x1, y1], [x2, y2]]: [Pt, Pt]) {
+    if (!room || editing.current) return;
+    if (!seg) {
+      setError("There is no selection yet: draw a loop around the whole surface with Redraw.");
+      return;
+    }
+    editing.current = true;
+    setBusy("Straightening the edge…");
+    setError(null);
+    try {
+      const r1 = (v: number) => Math.round(v * 10) / 10;
+      const s = await api.segmentEdge(room.id, {
+        line: [r1(x1), r1(y1), r1(x2), r1(y2)],
+        base_mask_id: seg.mask_id,
+        surface,
+      });
+      pushSelection(s, [], true); // the same surface: keep its corners and size
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      editing.current = false;
+      setBusy(null);
+    }
+  }
+
+  async function runLoop(polygon: Pt[]) {
+    if (!room || tool === "click" || tool === "edge" || editing.current) return;
+    const mode = tool;
+    if (mode !== "redraw" && !seg) {
+      setError("There is no selection yet: draw a loop around the whole surface with Redraw.");
+      return;
+    }
+    editing.current = true;
+    setBusy(mode === "cut" ? "Cutting along the edges…" : "Fitting to the edges…");
+    setError(null);
+    try {
+      const s = await api.segmentLoop(room.id, {
+        polygon: polygon.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10] as Pt),
+        mode,
+        base_mask_id: seg?.mask_id,
+        surface,
+        snap,
+      });
+      pushSelection(s, [], mode !== "redraw");
+      setDraft([]);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      editing.current = false;
+      setBusy(null);
+    }
+  }
+
+  function finishDraft() {
+    if (draft.length < 3) return;
+    runLoop(draft);
+  }
+
+  // Keyboard for the points shape: Enter closes it, Backspace removes the last point, Escape drops it.
+  useEffect(() => {
+    if (!draft.length) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      if (e.key === "Enter") finishDraft();
+      else if (e.key === "Backspace") setDraft((d) => d.slice(0, -1));
+      else if (e.key === "Escape") setDraft([]);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const loopTool = tool !== "click" && tool !== "edge"; // the tools that draw a loop (shape, snap)
+  const canUndo = history.length > (start ? 1 : 0);
+  function undo() {
+    const next = history.slice(0, -1);
+    if (!next.length) {
+      resetSelection();
+      return;
+    }
+    const prev = next[next.length - 1].seg;
+    setHistory(next);
+    if (current && prev.quad !== current.seg.quad && !quadEdited) adoptGeometry(prev, next.length === 1 && !!start);
+  }
+
+  function clearSelection() {
+    if (!start) {
+      resetSelection();
+      return;
+    }
+    setHistory([start]);
+    adoptGeometry(start.seg, true);
   }
 
   function changeSurface(s: Surface) {
@@ -250,7 +434,14 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
                 grid={seg ? grid : null}
                 measuring={measuring}
                 measure={measure?.line ?? null}
+                tool={tool}
+                shape={shape}
+                draft={draft}
+                onDraftPoint={(p) => setDraft((d) => [...d, p])}
+                onDraftClose={finishDraft}
                 onAddPoint={addPoint}
+                onLoop={runLoop}
+                onEdge={runEdge}
                 onQuadChange={(q) => {
                   setQuad(q);
                   setQuadEdited(true);
@@ -266,7 +457,12 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
                 ? "Drag the slider to compare. Switch to “Select area” to adjust."
                 : measuring
                   ? "Drag a line along something on the surface whose real length you know (a tile edge, a door width)."
-                  : "Click the surface to select it. Right-click (or Shift+click) to exclude furniture or rugs. The white lines show where the tile joints will go: drag the yellow corners until they run parallel to real lines (old joints, wall base)."}
+                  : [
+                      TOOL_HINTS[tool],
+                      loopTool ? SHAPE_HINTS[shape] : "",
+                      loopTool && !snap ? "Snap to edges is off: the shape is used exactly as you draw it." : "",
+                      "The white lines show where the tile joints will go: drag the yellow corners until they run parallel to real lines (old joints, wall base).",
+                    ].filter(Boolean).join(" ")}
             </p>
             {error && <p className="error">{error}</p>}
           </>
@@ -282,20 +478,69 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
             </button>
           ))}
         </div>
+        <div className="tool-buttons" role="group" aria-label="Selection tool">
+          {TOOLS.map((t) => (
+            <button
+              key={t.id}
+              className={"small" + (tool === t.id ? " active" : "")}
+              aria-pressed={tool === t.id}
+              disabled={(t.id === "add" || t.id === "cut" || t.id === "edge") && !seg}
+              title={t.title}
+              onClick={() => {
+                setTool(t.id);
+                setMeasuring(false);
+                setDraft([]);
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        {loopTool && (
+          <div className="shape-options">
+            <div className="shape-buttons" role="group" aria-label="Shape">
+              {(["freehand", "points"] as LoopShape[]).map((s) => (
+                <button
+                  key={s}
+                  className={"small" + (shape === s ? " active" : "")}
+                  aria-pressed={shape === s}
+                  onClick={() => {
+                    setShape(s);
+                    setDraft([]);
+                  }}
+                >
+                  {s === "freehand" ? "Circle" : "Points"}
+                </button>
+              ))}
+            </div>
+            <label className="check snap">
+              <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
+              Snap to edges
+            </label>
+          </div>
+        )}
+        {loopTool && shape === "points" && draft.length > 0 && (
+          <div className="row">
+            <button className="small" disabled={draft.length < 3 || !!busy} onClick={finishDraft}>
+              Finish shape
+            </button>
+            <button className="ghost small" onClick={() => setDraft((d) => d.slice(0, -1))}>
+              Remove point
+            </button>
+            <button className="ghost small" onClick={() => setDraft([])}>
+              Discard
+            </button>
+          </div>
+        )}
         <div className="row">
-          <button className="ghost small" disabled={!points.length} onClick={() => {
-            const next = points.slice(0, -1);
-            setPoints(next);
-            if (next.some((p) => p.label === 1)) runSegment(next);
-            else resetSelection();
-          }}>
-            Undo point
+          <button className="ghost small" disabled={!canUndo || !!busy} onClick={undo}>
+            Undo
           </button>
-          <button className="ghost small" disabled={!points.length} onClick={resetSelection}>
-            Clear
+          <button className="ghost small" disabled={!canUndo || !!busy} onClick={clearSelection}>
+            {start ? "Back to scan" : "Clear"}
           </button>
         </div>
-        {seg && seg.geometry_source !== "points" && view === "edit" && (
+        {seg && (seg.geometry_source === "vanishing" || seg.geometry_source === "fallback") && view === "edit" && (
           <p className="hint small warn">
             {seg.geometry_source === "vanishing"
               ? "Perspective estimated from straight lines in the photo, and the size is a guess. Check the white grid, and measure something for the exact tile size."

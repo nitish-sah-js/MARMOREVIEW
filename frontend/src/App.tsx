@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Marble, type Room, type Scan, type ScanSurface } from "./api";
 import { OwnTileForm } from "./components/OwnTileForm";
 import { Catalogue, type Kind } from "./pages/Catalogue";
-import { RoomView } from "./pages/RoomView";
+import { parseRoomLink, RoomView, type StoredLayer } from "./pages/RoomView";
 import { ShopUpload } from "./pages/ShopUpload";
 import { Visualize } from "./pages/Visualize";
 import { sessionId } from "./session";
@@ -23,6 +23,8 @@ export function App() {
   const [fixing, setFixing] = useState<{ room: Room; surface?: ScanSurface; kind: Kind } | null>(null);
   const [scanPatch, setScanPatch] = useState<{ roomId: string; scan: Scan; kind: Kind; n: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A room reopened from its link (#room=…): RoomView starts with it.
+  const [restore, setRestore] = useState<{ room: Room; layers: StoredLayer[] } | null>(null);
 
   const refresh = useCallback(() => {
     api.listMarbles(sessionId()).then(
@@ -38,6 +40,26 @@ export function App() {
     const onHash = () => setShop(isShopUrl());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  useEffect(() => {
+    const link = parseRoomLink(window.location.hash);
+    if (!link) return;
+    Promise.all([api.getRoom(link.id), api.listMarbles(sessionId())]).then(
+      ([room, mine]) => {
+        setProducts(mine);
+        const first = link.layers.map((l) => ({ l, p: mine.find((m) => m.id === l.p) })).find((x) => x.p);
+        const product = first?.p ?? mine[0];
+        if (!product) return;
+        setRestore({ room, layers: link.layers });
+        setPicked({ product, kind: link.kind ?? (first ? first.l.k : (product.surfaces[0] as Kind)) });
+        setBrowsing(false);
+      },
+      () => {
+        setError("This room link no longer works. Pick a tile and upload the photo again.");
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      },
+    );
   }, []);
 
   function pick(product: Marble, kind: Kind) {
@@ -70,6 +92,7 @@ export function App() {
               <RoomView
                 products={products}
                 initial={picked}
+                restore={restore}
                 scanPatch={scanPatch}
                 onFix={(room, surface, kind) => setFixing({ room, surface, kind })}
               />

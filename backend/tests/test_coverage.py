@@ -392,3 +392,78 @@ def test_pixel_off_a_front_plane_goes_to_the_plane_it_is_on():
     assert (alphas["wall-2"][off_front] > 0.99).mean() > 0.98
     assert ((alphas["wall-2"] + alphas["wall-3"])[inner] > 0.9).mean() > 0.95  # no hole
 
+
+
+# Edge refine (MARBLE_EDGE_REFINE): object edges follow the photo, slivers go.
+EDGE_OBJ = (-1200.0, -400.0, 3000.0, 3600.0, 600.0)
+
+
+def _ring(mask: np.ndarray, r: int) -> np.ndarray:
+    return cv2.dilate(mask.astype(np.uint8), np.ones((2 * r + 1,) * 2, np.uint8)).astype(bool) & ~mask
+
+
+def _shell_total(alphas) -> np.ndarray:
+    return alphas["floor"] + alphas["wall-1"]
+
+
+def test_edge_refine_shrinks_halo(monkeypatch):
+    s = Scene(obj=EDGE_OBJ)
+    planes = _truth_planes(s)
+    obj = s.labels == OBJECT
+    monkeypatch.setenv("MARBLE_EDGE_REFINE", "off")
+    old = _shell_total(coverage.surface_alphas(s.image, s.labels, planes, s.f))
+    monkeypatch.setenv("MARBLE_EDGE_REFINE", "on")
+    alphas = coverage.surface_alphas(s.image, s.labels, planes, s.f)
+    new = _shell_total(alphas)
+    for a in alphas.values():
+        assert a[obj].max() == 0  # still no tile on the object
+    ring = _ring(obj, 2)
+    lost_old, lost_new = float((1 - old[ring]).sum()), float((1 - new[ring]).sum())
+    assert lost_old > 0
+    # Low-contrast stretches of the outline stay object (the filter cannot tell there).
+    assert lost_new < 0.9 * lost_old, (lost_old, lost_new)
+    # Away from the object nothing changes.
+    far = ~cv2.dilate(obj.astype(np.uint8), np.ones((15, 15), np.uint8)).astype(bool)
+    assert np.array_equal(old[far], new[far])
+
+
+def test_edge_refine_off_keeps_safety_margin(monkeypatch):
+    monkeypatch.setenv("MARBLE_EDGE_REFINE", "off")
+    s = Scene(obj=EDGE_OBJ)
+    total = _shell_total(coverage.surface_alphas(s.image, s.labels, _truth_planes(s), s.f))
+    assert total[_ring(s.labels == OBJECT, coverage.SAFETY_PX)].max() == 0
+
+
+def test_edge_refine_covers_label_slit(monkeypatch):
+    # The labeller leaves a 4 px WALL slit into the object; the photo shows object there.
+    s = Scene(obj=EDGE_OBJ)
+    ys, xs = np.nonzero(s.labels == OBJECT)
+    cx, y0 = int(np.median(xs)), int(ys.min())
+    labels = s.labels.copy()
+    slit = np.zeros_like(labels, bool)
+    slit[y0:y0 + 40, cx - 2:cx + 2] = True
+    slit &= s.labels == OBJECT
+    labels[slit] = WALL
+    planes = _truth_planes(s)
+    monkeypatch.setenv("MARBLE_EDGE_REFINE", "off")
+    old = _shell_total(coverage.surface_alphas(s.image, labels, planes, s.f))
+    monkeypatch.setenv("MARBLE_EDGE_REFINE", "on")
+    new = _shell_total(coverage.surface_alphas(s.image, labels, planes, s.f))
+    inside = slit.copy()
+    inside[: y0 + 3] = False  # its mouth is on the real outline: a soft edge there is right
+    assert old[inside].max() > 0.2  # the old cut leaves tile in the slit
+    assert new[inside].max() < 0.05
+
+
+def test_remove_slivers():
+    labels = np.full((120, 160), WALL, np.uint8)
+    labels[40:80, 40:120] = OBJECT
+    labels[40:70, 79:81] = WALL  # a 2 px notch into the object
+    labels[50:53, 100:103] = WALL  # a 3x3 hole inside it
+    alpha = (labels == WALL).astype(np.float32)
+    out = coverage.remove_slivers(alpha, labels)
+    assert out[40:70, 79:81].max() == 0
+    assert out[50:53, 100:103].max() == 0
+    far = ~cv2.dilate((labels == OBJECT).astype(np.uint8), np.ones((11, 11), np.uint8)).astype(bool)
+    assert np.array_equal(out[far], alpha[far])
+    assert (out <= alpha).all()
