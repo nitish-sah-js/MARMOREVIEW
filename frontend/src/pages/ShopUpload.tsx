@@ -1,15 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, setShopKey, type Finish, type Marble, type SavedTile, type ShopEvent, type Surface, type TileDetails } from "../api";
+import {
+  api,
+  ApiError,
+  setShopKey,
+  type Finish,
+  type Kind,
+  type Marble,
+  type SavedTile,
+  type ShopEvent,
+  type Surface,
+  type TileDetails,
+} from "../api";
+import { tileLink } from "../restore";
 
 const SURFACES: Surface[] = ["floor", "wall", "countertop"];
+
+/** The sections the shop can filter by ("all" = every section). */
+const FILTERS: { key: Kind | "all"; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "floor", label: "Floor" },
+  { key: "wall", label: "Wall" },
+  { key: "countertop", label: "Countertop" },
+];
 
 interface Props {
   /** The catalogue changed (the customer side reloads its products). */
   onChange: () => void;
 }
 
-/** What the form is for: a new tile, a saved one being edited, or one being published. */
-type Mode = "add" | "edit" | "publish";
+/** What the form is for: a new tile, a saved one being edited, one being published,
+ *  or a product in the catalogue being changed. */
+type Mode = "add" | "edit" | "publish" | "product";
 
 /** Shopkeeper side (at #shop): add marble slabs to the catalog with their real size,
  *  and keep tiles in the shop's own library to use another time. */
@@ -26,7 +47,8 @@ export function ShopUpload({ onChange }: Props) {
   const [finish, setFinish] = useState<Finish>("polished");
   const [surfaces, setSurfaces] = useState<Surface[]>(["floor", "wall"]);
   const [mode, setMode] = useState<Mode>("add");
-  const [target, setTarget] = useState<SavedTile | null>(null);
+  const [target, setTarget] = useState<SavedTile | Marble | null>(null);
+  const [filter, setFilter] = useState<Kind | "all">("all");
   const [history, setHistory] = useState<ShopEvent[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -104,6 +126,11 @@ export function ShopUpload({ onChange }: Props) {
     setTarget(null);
   }
 
+  /** The sections a tile is offered for: one or more. */
+  function toggleSurface(s: Surface) {
+    setSurfaces((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
+  }
+
   /** Add the chosen photo to the customers' catalogue. */
   async function publish(e: React.FormEvent) {
     e.preventDefault();
@@ -148,12 +175,12 @@ export function ShopUpload({ onChange }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const updated = await guarded(() => api.updateSavedTile(target.id, details()));
+      const updated = await guarded(() => api.updateSavedTile((target as SavedTile).id, details()));
       if (updated && file) {
-        const withPhoto = await guarded(() => api.replaceSavedTilePhoto(target.id, file));
-        if (withPhoto) setTiles((ts) => ts.map((t) => (t.id === target.id ? withPhoto : t)));
+        const withPhoto = await guarded(() => api.replaceSavedTilePhoto((target as SavedTile).id, file));
+        if (withPhoto) setTiles((ts) => ts.map((t) => (t.id === withPhoto.id ? withPhoto : t)));
       } else if (updated) {
-        setTiles((ts) => ts.map((t) => (t.id === target.id ? updated : t)));
+        setTiles((ts) => ts.map((t) => (t.id === updated.id ? updated : t)));
       }
       if (updated) resetForm();
       load();
@@ -171,7 +198,7 @@ export function ShopUpload({ onChange }: Props) {
     setBusy(true);
     setError(null);
     try {
-      if (await guarded(() => api.publishSavedTile(target.id, details()))) {
+      if (await guarded(() => api.publishSavedTile((target as SavedTile).id, details()))) {
         resetForm();
         load();
         onChange();
@@ -183,16 +210,27 @@ export function ShopUpload({ onChange }: Props) {
     }
   }
 
-  /** The shop's history: what it changed on its photos. */
-  async function toggleHistory() {
-    const next = !showHistory;
-    setShowHistory(next);
-    if (!next) return;
+  /** Change a product in the catalogue (its details, and with a new photo its picture). */
+  async function saveProduct(e: React.FormEvent) {
+    e.preventDefault();
+    if (!target) return;
+    setBusy(true);
+    setError(null);
     try {
-      const h = await guarded(api.listShopHistory);
-      if (h) setHistory(h);
+      const updated = await guarded(() => api.updateShopMarble((target as Marble).id, details()));
+      if (updated && file) {
+        const withPhoto = await guarded(() => api.replaceShopMarblePhoto((target as Marble).id, file));
+        if (withPhoto) setMarbles((ms) => ms.map((m) => (m.id === withPhoto.id ? withPhoto : m)));
+      } else if (updated) {
+        setMarbles((ms) => ms.map((m) => (m.id === updated.id ? updated : m)));
+      }
+      if (updated) resetForm();
+      load();
+      onChange();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -222,6 +260,32 @@ export function ShopUpload({ onChange }: Props) {
     setError(null);
   }
 
+  /** Change a product in the catalogue: its details in the form. */
+  function startEditProduct(m: Marble) {
+    setFile(null);
+    setName(m.name);
+    setWidth(m.width_mm);
+    setHeight(m.height_mm);
+    setFinish(m.finish);
+    setSurfaces(m.surfaces);
+    setTarget(m);
+    setMode("product");
+    setError(null);
+  }
+
+  /** The shop's history: what it changed on its photos. */
+  async function toggleHistory() {
+    const next = !showHistory;
+    setShowHistory(next);
+    if (!next) return;
+    try {
+      const h = await guarded(api.listShopHistory);
+      if (h) setHistory(h);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
   async function removeTile(t: SavedTile) {
     if (!window.confirm(`Forget the saved tile "${t.name}"? The catalog keeps its own copy.`)) return;
     try {
@@ -238,6 +302,7 @@ export function ShopUpload({ onChange }: Props) {
     if (!window.confirm(`Delete "${m.name}" from the catalog?`)) return;
     try {
       if (await guarded(() => api.deleteMarble(m.id))) {
+        if (target?.id === m.id) resetForm();
         load();
         onChange();
       }
@@ -263,25 +328,38 @@ export function ShopUpload({ onChange }: Props) {
     );
   }
 
-  const editing = mode === "edit" || mode === "publish";
-  const title = mode === "edit" ? "Edit the saved tile" : mode === "publish" ? "Add to the catalog" : "Add a marble";
+  const editing = mode !== "add";
+  const title =
+    mode === "edit" ? "Edit the saved tile" : mode === "publish" ? "Add to the catalog" : mode === "product" ? "Edit the product" : "Add a marble";
   const hint =
     mode === "edit"
       ? "Change what is stored. A new photo replaces the old one."
       : mode === "publish"
         ? "The saved tile keeps its own details; the catalog gets this one."
-        : "Upload a straight, evenly lit photo of one slab or tile. The size sets how big the pattern appears in rooms.";
+        : mode === "product"
+          ? "Change the product in the catalog. A new photo replaces the old one."
+          : "Upload a straight, evenly lit photo of one slab or tile. The size sets how big the pattern appears in rooms.";
+  // The photo the form shows: the one just picked, or the tile's own.
+  const shownImage = preview ?? (editing && target ? target.image_url : null);
+  const canSave = surfaces.length > 0 && (mode === "add" ? !!file : true);
+
+  /** The tiles of a section (the filter). */
+  const inSection = <T extends { surfaces: Surface[] }>(list: T[]) =>
+    filter === "all" ? list : list.filter((t) => t.surfaces.includes(filter));
+  const shownTiles = inSection(tiles);
+  const shownMarbles = inSection(marbles);
 
   return (
     <div className="shop">
-      <form className="panel shop-form" onSubmit={mode === "edit" ? saveEdit : mode === "publish" ? publishSaved : publish}>
+      <form
+        className="panel shop-form"
+        onSubmit={mode === "edit" ? saveEdit : mode === "publish" ? publishSaved : mode === "product" ? saveProduct : publish}
+      >
         <h2>{title}</h2>
         <p className="hint">{hint}</p>
         <label className="drop">
-          {preview ? (
-            <img src={preview} alt="Selected marble" />
-          ) : editing && target ? (
-            <img src={target.image_url} alt={target.name} />
+          {shownImage ? (
+            <img src={shownImage} alt="Selected marble" />
           ) : (
             <span>Choose slab photo</span>
           )}
@@ -320,33 +398,36 @@ export function ShopUpload({ onChange }: Props) {
             <option value="matte">Matte</option>
           </select>
         </label>
-        <fieldset className="surfaces">
-          <legend>Suitable for</legend>
-          {SURFACES.map((k) => (
-            <label key={k} className="check">
-              <input
-                type="checkbox"
-                checked={surfaces.includes(k)}
-                onChange={(e) => setSurfaces(e.target.checked ? [...surfaces, k] : surfaces.filter((x) => x !== k))}
-              />
-              {k}
-            </label>
-          ))}
-        </fieldset>
+        <div className="section-picker">
+          <span className="hint">Offered for (one or more)</span>
+          <div className="seg-buttons">
+            {SURFACES.map((s) => (
+              <button
+                type="button"
+                key={s}
+                className={surfaces.includes(s) ? "active" : ""}
+                onClick={() => toggleSurface(s)}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        </div>
+        {surfaces.length === 0 && <p className="hint warn">A tile must be offered for at least one section.</p>}
         {error && <p className="error">{error}</p>}
         {mode === "add" ? (
           <div className="shop-actions">
-            <button className="primary" disabled={!file || busy || surfaces.length === 0}>
+            <button className="primary" disabled={!canSave || busy}>
               {busy ? "Saving…" : "Add to catalog"}
             </button>
-            <button className="ghost" type="button" disabled={!file || busy || surfaces.length === 0} onClick={saveToLibrary}>
+            <button className="ghost" type="button" disabled={!canSave || busy} onClick={saveToLibrary}>
               Save to my tiles
             </button>
           </div>
         ) : (
           <div className="shop-actions">
-            <button className="primary" disabled={busy || surfaces.length === 0}>
-              {busy ? "Saving…" : mode === "edit" ? "Save changes" : "Add to catalog"}
+            <button className="primary" disabled={!canSave || busy}>
+              {busy ? "Saving…" : mode === "edit" ? "Save changes" : mode === "product" ? "Save changes" : "Add to catalog"}
             </button>
             <button className="ghost" type="button" disabled={busy} onClick={resetForm}>
               Cancel
@@ -356,6 +437,20 @@ export function ShopUpload({ onChange }: Props) {
       </form>
 
       <div className="shop-side">
+        <section className="panel">
+          <div className="section-head">
+            <h2>Section</h2>
+          </div>
+          <div className="kind-tabs" aria-label="Filter by section">
+            {FILTERS.map((f) => (
+              <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <p className="hint">A tile can be in more than one section; it is listed under each of them.</p>
+        </section>
+
         <section className="panel">
           <div className="section-head">
             <h2>History</h2>
@@ -387,11 +482,11 @@ export function ShopUpload({ onChange }: Props) {
         </section>
 
         <section className="panel">
-          <h2>My tiles ({tiles.length})</h2>
+          <h2>My tiles ({filter === "all" ? tiles.length : `${shownTiles.length} of ${tiles.length}`})</h2>
           <p className="hint">Kept here for the shop: publish one to the catalog when you want the customers to see it.</p>
-          {tiles.length === 0 && <p className="hint">No saved tiles yet.</p>}
+          {shownTiles.length === 0 && <p className="hint">No saved tiles here.</p>}
           <div className="catalog">
-            {tiles.map((t) => (
+            {shownTiles.map((t) => (
               <figure key={t.id} className="card">
                 <img src={t.image_url} alt={t.name} />
                 <figcaption>
@@ -399,16 +494,16 @@ export function ShopUpload({ onChange }: Props) {
                   <span>
                     {t.width_mm}×{t.height_mm} mm · {t.finish}
                   </span>
-                  <span>{t.surfaces.join(", ")}</span>
+                  <span className="tags">{t.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
                 </figcaption>
                 <div className="card-actions">
-                  <button className="small" onClick={() => startPublish(t)}>
+                  <button className="small" aria-label={`Add ${t.name} to the catalog`} onClick={() => startPublish(t)}>
                     Add to catalog…
                   </button>
-                  <button className="ghost small" onClick={() => startEdit(t)}>
+                  <button className="ghost small" aria-label={`Edit ${t.name}`} onClick={() => startEdit(t)}>
                     Edit
                   </button>
-                  <button className="ghost small" onClick={() => removeTile(t)}>
+                  <button className="ghost small" aria-label={`Forget ${t.name}`} onClick={() => removeTile(t)}>
                     Forget
                   </button>
                 </div>
@@ -418,10 +513,10 @@ export function ShopUpload({ onChange }: Props) {
         </section>
 
         <section className="panel">
-          <h2>Catalog ({marbles.length})</h2>
-          {marbles.length === 0 && <p className="hint">No marbles yet.</p>}
+          <h2>Catalog ({filter === "all" ? marbles.length : `${shownMarbles.length} of ${marbles.length}`})</h2>
+          {shownMarbles.length === 0 && <p className="hint">No marbles here.</p>}
           <div className="catalog">
-            {marbles.map((m) => (
+            {shownMarbles.map((m) => (
               <figure key={m.id} className="card">
                 <img src={m.image_url} alt={m.name} />
                 <figcaption>
@@ -429,11 +524,23 @@ export function ShopUpload({ onChange }: Props) {
                   <span>
                     {m.width_mm}×{m.height_mm} mm · {m.finish}
                   </span>
+                  <span className="tags">{m.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
                   {m.source === "customer" && <span className="badge">Customer upload</span>}
                 </figcaption>
-                <button className="ghost small" onClick={() => remove(m)}>
-                  Delete
-                </button>
+                <div className="card-actions">
+                  {m.source === "shop" && (
+                    <button className="small" aria-label={`Edit ${m.name}`} onClick={() => startEditProduct(m)}>
+                      Edit
+                    </button>
+                  )}
+                  <a className="button small" href={tileLink(m.id)} aria-label={`See ${m.name} in a room`}
+                     title="See this tile in a room photo">
+                    See it in a room
+                  </a>
+                  <button className="ghost small" aria-label={`Delete ${m.name}`} onClick={() => remove(m)}>
+                    Delete
+                  </button>
+                </div>
               </figure>
             ))}
           </div>

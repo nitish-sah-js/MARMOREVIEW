@@ -200,10 +200,15 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   shop's own list: it is never in `/api/marbles`, so the customers do not see it.
   Publishing copies the photo into `storage/marbles`, so a saved tile and a
   catalogue product stay independent (deleting one keeps the other).
+- A catalogue product can be changed (`PUT /api/marbles/{id}`, shop key): the
+  shop's own products only - a customer's upload is shown, not changed. The
+  texture cache is cleared after a change (`_texture.cache_clear()`), or the
+  render would keep the old tile.
 - The shop's history (`Event`, `/api/shop/history`, shop key) is written by
   `_log_event` on every change to a tile (saved, changed, new photo, published,
-  forgotten). It never fails the request it belongs to. The times are UTC
-  (SQLite keeps no time zone: `r.at.replace(tzinfo=timezone.utc)` on the way out).
+  forgotten) and to a catalogue product (changed, new photo, deleted). It never
+  fails the request it belongs to. The times are UTC (SQLite keeps no time
+  zone: `r.at.replace(tzinfo=timezone.utc)` on the way out).
 - A chosen photo is taken out of the file input (`e.target.value = ""`): the
   browser would otherwise put it back on a reload, and the preview comes from the
   state anyway. The shop form empties itself after adding (`resetForm`).
@@ -216,12 +221,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   through `/scan/surfaces`. Customer tiles (`OwnTileForm`) carry `session.ts`'s id.
   "Fix a surface" replaces the chip-picked surface or the only one of its kind; with
   several and "All" picked it asks which one (or "Add a missing wall" = append).
-- Shop flow (`ShopUpload`): one form for three jobs - a new tile (*Add to catalog* /
-  *Save to my tiles*), a saved tile being edited, and a saved tile being published
-  (its details come up first, so the same slab can go out in another size). The
-  library is the shop's own list; publishing copies the photo, so the saved tile and
-  the catalogue product are independent. The *History* panel (the same page) lists
-  what the shop changed on its photos.
+- Shop flow (`ShopUpload`): one form for four jobs - a new tile (*Add to catalog* /
+  *Save to my tiles*), a saved tile being edited, a saved tile being published
+  (its details come up first, so the same slab can go out in another size), and a
+  product of the catalogue being changed (*Edit* on its card). The library is the
+  shop's own list; publishing copies the photo, so the saved tile and the
+  catalogue product are independent. The *Section* filter (All / Floor / Wall /
+  Countertop) filters both lists; a tile in more than one section is listed under
+  each. The *History* panel (the same page) lists what the shop changed on its
+  photos. *See it in a room* on a catalogue card links `#tile=<id>`, which the
+  App opens in the room view (`restore.ts`'s `tileLink` / `parseTileLink`).
 - Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
   first point / Finish shape). The editor canvas fits the screen height (no scrolling on
   phones, where its `touch-action: none` would block it).

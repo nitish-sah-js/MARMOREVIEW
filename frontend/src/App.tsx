@@ -5,7 +5,7 @@ import { Catalogue } from "./pages/Catalogue";
 import { RoomView } from "./pages/RoomView";
 import { ShopUpload } from "./pages/ShopUpload";
 import { Visualize } from "./pages/Visualize";
-import { parseRoomLink, pickRestore, type RoomLink, type StoredLayer } from "./restore";
+import { parseRoomLink, parseTileLink, pickRestore, type RoomLink, type StoredLayer } from "./restore";
 import { sessionId } from "./session";
 
 /** The shop's catalogue page lives at #shop; customers never see it (or other customers' tiles). */
@@ -58,21 +58,45 @@ export function App() {
     );
   }, []);
 
+  /** Open a tile in the room view ("#tile=…"): the shop's "see it in a room". */
+  const openTile = useCallback((id: string, kind: Kind | null) => {
+    api.getMarble(id).then(
+      (m) => {
+        setProducts((ps) => (ps.some((p) => p.id === m.id) ? ps : [...ps, m]));
+        setFixing(null);
+        setOwnTile(false);
+        setPicked({ product: m, kind: kind && m.surfaces.includes(kind) ? kind : (m.surfaces[0] as Kind) });
+        setBrowsing(false);
+      },
+      () => setError("That tile is not in the catalog any more."),
+    );
+  }, []);
+
   useEffect(() => {
     const link = parseRoomLink(window.location.hash);
-    if (link) restoreRoom(link);
-  }, [restoreRoom]);
+    if (link) {
+      restoreRoom(link);
+      return;
+    }
+    const tile = parseTileLink(window.location.hash);
+    if (tile) openTile(tile.id, tile.kind);
+  }, [restoreRoom, openTile]);
 
   useEffect(() => {
     const onHash = () => {
       setShop(isShopUrl());
       // A pasted room link opens its room, not only the shop page.
       const link = parseRoomLink(window.location.hash);
-      if (link) restoreRoom(link);
+      if (link) {
+        restoreRoom(link);
+        return;
+      }
+      const tile = parseTileLink(window.location.hash);
+      if (tile) openTile(tile.id, tile.kind);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [restoreRoom]);
+  }, [restoreRoom, openTile]);
 
   function pick(product: Marble, kind: Kind) {
     setFixing(null);

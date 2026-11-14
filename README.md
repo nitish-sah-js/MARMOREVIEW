@@ -14,8 +14,8 @@ you there; asks for the shop key when `MARBLE_SHOP_KEY` is set and keeps it in t
 browser) – upload a straight, evenly lit photo of one slab or tile with:
 - its real size in mm (this sets how big the pattern appears in rooms),
 - its finish (polished / honed / matte),
-- where it is offered: any of **floor**, **wall**, **countertop** (the catalogue
-  tabs it appears in). Customer tiles show up here too, marked as customer uploads.
+- **the sections it is offered for** – floor, wall and/or countertop (one tile can
+  be in more than one; the customers see it under each of them).
 
 Two ways to add it:
 - **Add to catalog** – the tile goes straight to the catalogue the customers see.
@@ -26,8 +26,18 @@ Two ways to add it:
 - **Add to catalog…** puts a saved tile into the catalogue (its details come up
   first, so the same slab can be offered in another size); the catalogue gets its
   own copy of the photo, so the saved tile stays as it is;
-- **Edit** changes what is stored (name, size, finish, surfaces, and the photo);
+- **Edit** changes what is stored (name, size, finish, sections, and the photo);
 - **Forget** removes it from the library (the catalogue keeps its own copy).
+
+**Catalog** (the products the customers see) has the same buttons:
+- **Edit** changes a product of the shop's own (name, size, finish, sections, and
+  the photo) – a customer's upload is shown too, but not changed;
+- **See it in a room** opens the customer view with that tile picked, so the shop
+  can put it in a room photo right away;
+- **Delete** removes it from the catalogue.
+
+**Section** (above the two lists) filters them: *All / Floor / Wall /
+Countertop*. A tile that is in more than one section is listed under each of them.
 
 **History** (the same page) says what the shop changed on its photos, newest first:
 a tile saved, changed, given a new photo, published to the catalogue or forgotten
@@ -43,6 +53,8 @@ browser would otherwise put the chosen file back into the input).
    customer's tile plus its size (presets 300×600, 600×600, 600×1200, 800×800 or
    custom mm) and floor, wall or countertop; it is visible only in that browser session and to
    the shop, never to other customers, and is not kept across visits.
+   A tile of the shop's can also be opened straight from the shop page (*See it
+   in a room*): the link `#tile=<id>` opens it in the room view.
 2. **Photo**: take one (phones open the camera) or upload one. The browser
    shrinks it to 1600 px on the long side; *Scanning your room…* finds the floor,
    walls, ceiling, countertops and everything standing in front of them.
@@ -418,6 +430,9 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 |---|---|---|
 | POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop; default all three), `source` (`shop` / `customer`), `session_id` (required for customer tiles); `source=shop` needs the shop key (`X-Shop-Key`, when `MARBLE_SHOP_KEY` is set) |
 | GET | `/api/marbles` | shop products; `?session_id=` adds that session's own tiles; `?all=true` everything (shop view; shop key) |
+| GET | `/api/marbles/{id}` | one product, by its id (the ids are random: the way a photo's URL works) |
+| PUT | `/api/marbles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?}` → change a product of the shop's own (shop key) |
+| POST | `/api/marbles/{id}/photo` | multipart: image → a new photo for a product (the old one goes; shop key) |
 | DELETE | `/api/marbles/{id}` | remove a product (shop key) |
 | GET | `/api/shop/tiles` | the shop's own tiles (its library, not the customers' catalogue; shop key) |
 | POST | `/api/shop/tiles` | multipart: image, name, width_mm, height_mm, finish, surfaces → a saved tile (shop key) |

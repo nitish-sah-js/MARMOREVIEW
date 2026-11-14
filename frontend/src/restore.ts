@@ -40,6 +40,20 @@ export function parseRoomLink(hash: string): RoomLink | null {
   }
 }
 
+/**
+ * A tile to open in the room view (#tile=<id>): the shopkeeper's way from the
+ * catalogue to see a tile in a room photo.
+ */
+export function tileLink(id: string, kind?: Kind): string {
+  return kind ? `#tile=${id}&kind=${kind}` : `#tile=${id}`;
+}
+
+export function parseTileLink(hash: string): { id: string; kind: Kind | null } | null {
+  const m = hash.match(/^#tile=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?$/);
+  if (!m) return null;
+  return { id: m[1], kind: (m[2] as Kind | undefined) ?? null };
+}
+
 /** The product and kind a link reopens with, or nothing if no tile fits. */
 export interface RestoreChoice {
   product: Marble | null;

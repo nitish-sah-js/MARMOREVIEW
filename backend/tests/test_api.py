@@ -301,6 +301,57 @@ def test_the_shop_tile_library_needs_the_shop_key(client, monkeypatch):
     assert client.delete(f"/api/shop/tiles/{tile['id']}", headers=key).status_code == 200
 
 
+def test_the_shop_can_change_a_product_in_the_catalogue(client):
+    """The catalogue's products are editable: their details and their photo."""
+    from app import storage
+
+    product = _post_marble(client, name="Statuario", surfaces="floor").json()
+    r = client.put(f"/api/marbles/{product['id']}",
+                   json={"name": "Statuario White", "width_mm": 600, "height_mm": 600,
+                         "finish": "honed", "surfaces": "floor,wall,countertop"})
+    assert r.status_code == 200, r.text
+    changed = r.json()
+    assert changed["name"] == "Statuario White"
+    assert (changed["width_mm"], changed["height_mm"]) == (600, 600)
+    assert changed["finish"] == "honed"
+    assert changed["surfaces"] == ["floor", "wall", "countertop"]
+    assert client.get(f"/api/marbles/{product['id']}").json()["name"] == "Statuario White"
+
+    # a new photo
+    r = client.post(f"/api/marbles/{product['id']}/photo",
+                    files={"image": ("m.jpg", _jpg(syn.make_marble(seed=2)), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    assert r.json()["image_url"] != product["image_url"]
+    assert (storage.root() / "marbles" / f"{product['id']}.jpg").exists() is False  # the old one went
+
+    # a customer's tile is not the shop's to change
+    own = _post_marble(client, source="customer", session_id="s1").json()
+    assert client.put(f"/api/marbles/{own['id']}", json={"name": "x"}).status_code == 400
+    assert client.post(f"/api/marbles/{own['id']}/photo",
+                       files={"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}).status_code == 400
+    assert client.put("/api/marbles/0123456789abcdef", json={"name": "x"}).status_code == 404
+    assert client.put(f"/api/marbles/{product['id']}", json={"surfaces": "roof"}).status_code == 400
+
+
+def test_one_product_by_its_id(client):
+    product = _post_marble(client).json()
+    assert client.get(f"/api/marbles/{product['id']}").json()["id"] == product["id"]
+    assert client.get("/api/marbles/0123456789abcdef").status_code == 404
+
+
+def test_the_shop_key_guards_the_catalogue_changes(client, monkeypatch):
+    product = _post_marble(client).json()
+    monkeypatch.setenv("MARBLE_SHOP_KEY", "s3cret")
+    key, wrong = {"X-Shop-Key": "s3cret"}, {"X-Shop-Key": "nope"}
+    files = {"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}
+    assert client.put(f"/api/marbles/{product['id']}", json={"name": "x"}).status_code == 403
+    assert client.put(f"/api/marbles/{product['id']}", json={"name": "x"}, headers=wrong).status_code == 403
+    assert client.post(f"/api/marbles/{product['id']}/photo", files=files).status_code == 403
+    r = client.put(f"/api/marbles/{product['id']}", json={"name": "x"}, headers=key)
+    assert r.status_code == 200, r.text
+    assert client.post(f"/api/marbles/{product['id']}/photo", files=files, headers=key).status_code == 200
+
+
 def test_the_shop_history_says_what_it_changed(client):
     """The shop's history: what it did to its photos, newest first."""
     tile = _saved_tile(client, name="Statuario").json()

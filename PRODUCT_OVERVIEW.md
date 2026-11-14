@@ -11,7 +11,8 @@ why, how they work together, and how we plan to keep improving them.
 room* before buying it.
 
 - **The shop** uploads a photo of each slab or tile together with its **real size in mm**,
-  its finish (polished / honed / matte) and where it is sold (floor, wall, countertop).
+  its finish (polished / honed / matte) and the **sections it is sold for** - floor,
+  wall and/or countertop. One tile can be sold for more than one.
 - **The customer** opens the catalogue, picks a product, and takes or uploads **one photo
   of their room**. Within a few seconds they see the product laid on the right surfaces:
   - in **correct perspective** (the tile lines converge like the real room's lines),
@@ -33,7 +34,9 @@ customer and the shop, never to other customers.
 The shop keeps its own **tile library**: a slab is added once and stays there, out of
 the customers' catalogue, until the shop publishes it - with another size or finish if
 it wants to offer it that way. The library and the catalogue keep their own copy of
-each photo, so forgetting a tile never takes the published one with it.
+each photo, so forgetting a tile never takes the published one with it. The shop can
+change a published product (its size, its sections, its photo), look at what it
+changed and when, and put any tile straight into a room photo to show a customer.
 
 ## 2. Why this is hard (design goals)
 

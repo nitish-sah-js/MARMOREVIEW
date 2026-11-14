@@ -110,6 +110,93 @@ def list_marbles(all: bool = False, session_id: str | None = None, x_shop_key: s
     return [_marble_out(m) for m in rows]
 
 
+@app.get("/api/marbles/{marble_id}")
+def get_marble(marble_id: str):
+    """One product, by its id (the ids are random: the same way a photo's URL works)."""
+    with session() as s:
+        m = s.get(Marble, marble_id)
+    if not m:
+        raise HTTPException(404, "marble not found")
+    return _marble_out(m)
+
+
+class MarbleIn(BaseModel):
+    """What may be changed about a product in the catalogue."""
+
+    name: str | None = None
+    width_mm: float | None = Field(default=None, gt=0, le=5000)
+    height_mm: float | None = Field(default=None, gt=0, le=5000)
+    finish: Finish | None = None
+    surfaces: str | None = None
+
+
+@app.put("/api/marbles/{marble_id}")
+def update_marble(marble_id: str, body: MarbleIn, x_shop_key: str | None = Header(None)):
+    """Change a product in the catalogue (the shop's own products only)."""
+    _require_shop(x_shop_key)
+    with session() as s:
+        m = s.get(Marble, marble_id)
+        if not m:
+            raise HTTPException(404, "marble not found")
+        if m.source != "shop":
+            raise HTTPException(400, "only the shop's own products can be changed")
+        changed = []
+        if body.name is not None and body.name.strip() and body.name.strip() != m.name:
+            m.name = body.name.strip()
+            changed.append("name")
+        if body.width_mm is not None and body.width_mm != m.width_mm:
+            m.width_mm = body.width_mm
+            changed.append("width")
+        if body.height_mm is not None and body.height_mm != m.height_mm:
+            m.height_mm = body.height_mm
+            changed.append("height")
+        if body.finish is not None and body.finish != m.finish:
+            m.finish = body.finish
+            changed.append("finish")
+        if body.surfaces is not None:
+            surfaces = ",".join(_parse_surfaces(body.surfaces))
+            if surfaces != m.surfaces:
+                m.surfaces = surfaces
+                changed.append("surfaces")
+        s.add(m)
+        s.commit()
+        s.refresh(m)
+    _texture.cache_clear()  # the tile's look changed
+    if changed:
+        _log_event("product_edited", f'Changed "{m.name}" in the catalog',
+                   image_url=storage.url("marbles", m.image), details={"changed": changed})
+    return _marble_out(m)
+
+
+@app.post("/api/marbles/{marble_id}/photo")
+async def replace_marble_photo(marble_id: str, image: UploadFile = File(...),
+                                x_shop_key: str | None = Header(None)):
+    """A better photo for a product in the catalogue (the old one goes)."""
+    _require_shop(x_shop_key)
+    try:
+        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    with session() as s:
+        m = s.get(Marble, marble_id)
+        if not m:
+            raise HTTPException(404, "marble not found")
+        if m.source != "shop":
+            raise HTTPException(400, "only the shop's own products can be changed")
+        old = m.image
+        fname = f"{storage.new_id()}.jpg"
+        storage.save_image("marbles", fname, img, quality=95)
+        m.image = fname
+        s.add(m)
+        s.commit()
+        s.refresh(m)
+    storage.path("marbles", old).unlink(missing_ok=True)
+    _texture.cache_clear()
+    _log_event("product_photo", f'New photo for "{m.name}" in the catalog',
+               image_url=storage.url("marbles", m.image))
+    return _marble_out(m)
+
+
 @app.delete("/api/marbles/{marble_id}")
 def delete_marble(marble_id: str, x_shop_key: str | None = Header(None)):
     _require_shop(x_shop_key)
@@ -121,6 +208,7 @@ def delete_marble(marble_id: str, x_shop_key: str | None = Header(None)):
         s.commit()
     storage.path("marbles", m.image).unlink(missing_ok=True)
     _texture.cache_clear()
+    _log_event("product_deleted", f'Deleted "{m.name}" from the catalog')
     return {"ok": True}
 
 

@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Marble } from "../api";
-import { parseRoomLink, pickRestore, restoreLayers, roomLink, type StoredLayer } from "../restore";
+import { parseRoomLink, parseTileLink, pickRestore, restoreLayers, roomLink, tileLink, type StoredLayer } from "../restore";
 
 const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => ({
   id,
@@ -111,5 +111,27 @@ describe("the room link", () => {
   it("is not a room link", () => {
     expect(parseRoomLink("#shop")).toBeNull();
     expect(parseRoomLink("")).toBeNull();
+  });
+});
+
+describe("the tile link", () => {
+  it("names the tile and the section", () => {
+    const link = tileLink("0123456789abcdef", "wall");
+    expect(link).toBe("#tile=0123456789abcdef&kind=wall");
+    const parsed = parseTileLink(link);
+    expect(parsed?.id).toBe("0123456789abcdef");
+    expect(parsed?.kind).toBe("wall");
+  });
+
+  it("works without a section", () => {
+    const parsed = parseTileLink(tileLink("0123456789abcdef"));
+    expect(parsed?.id).toBe("0123456789abcdef");
+    expect(parsed?.kind).toBeNull();
+  });
+
+  it("is not a tile link", () => {
+    expect(parseTileLink("#shop")).toBeNull();
+    expect(parseTileLink("#room=0123456789abcdef")).toBeNull();
+    expect(parseTileLink("")).toBeNull();
   });
 });

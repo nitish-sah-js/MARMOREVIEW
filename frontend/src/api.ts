@@ -41,7 +41,15 @@ export interface SavedTile {
 export interface ShopEvent {
   id: string;
   at: string;
-  kind: "tile_saved" | "tile_edited" | "tile_photo" | "tile_published" | "tile_forgotten";
+  kind:
+    | "tile_saved"
+    | "tile_edited"
+    | "tile_photo"
+    | "tile_published"
+    | "tile_forgotten"
+    | "product_edited"
+    | "product_photo"
+    | "product_deleted";
   what: string;
   tile_id: string | null;
   image_url: string | null;
@@ -199,12 +207,31 @@ const json = (body: unknown): RequestInit => ({
 export const api = {
   listMarbles: (sessionId: string) =>
     call<Marble[]>(`/api/marbles?session_id=${encodeURIComponent(sessionId)}`),
+  /** One product, by its id. */
+  getMarble: (id: string) => call<Marble>(`/api/marbles/${id}`),
   /** A customer's own tile (form has source=customer and session_id). */
   createMarble: (form: FormData) => call<Marble>("/api/marbles", { method: "POST", body: form }),
   // Shop only: these send the shop key.
   listAllMarbles: () => call<Marble[]>("/api/marbles?all=true", { headers: shopHeaders() }),
   createShopMarble: (form: FormData) =>
     call<Marble>("/api/marbles", { method: "POST", body: form, headers: shopHeaders() }),
+  /** Change a product in the catalogue (the shop's own products). */
+  updateShopMarble: (id: string, p: TileDetails) =>
+    call<Marble>(`/api/marbles/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(p),
+    }),
+  /** A better photo for a product in the catalogue. */
+  replaceShopMarblePhoto: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("image", file);
+    return call<Marble>(`/api/marbles/${id}/photo`, {
+      method: "POST",
+      body: form,
+      headers: shopHeaders(),
+    });
+  },
   deleteMarble: (id: string) => call(`/api/marbles/${id}`, { method: "DELETE", headers: shopHeaders() }),
   // Shop only: the shop's own tiles, kept out of the customers' catalogue.
   listSavedTiles: () => call<SavedTile[]>("/api/shop/tiles", { headers: shopHeaders() }),

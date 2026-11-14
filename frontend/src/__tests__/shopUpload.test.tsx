@@ -21,6 +21,28 @@ const saved = {
   image_url: "/files/tiles/t1.jpg",
 };
 
+/** Two products in the catalogue: one for the floor and the wall, one for a counter. */
+const product = {
+  id: "m1",
+  name: "Nero Marquina",
+  width_mm: 600,
+  height_mm: 600,
+  finish: "polished",
+  surfaces: ["floor", "wall"],
+  image_url: "/files/marbles/m1.jpg",
+  source: "shop" as const,
+};
+const counter = {
+  id: "m2",
+  name: "Calacatta Gold",
+  width_mm: 1200,
+  height_mm: 600,
+  finish: "honed",
+  surfaces: ["countertop"],
+  image_url: "/files/marbles/m2.jpg",
+  source: "shop" as const,
+};
+
 const history = [
   {
     id: "e1",
@@ -59,7 +81,12 @@ beforeEach(() => {
     vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
       calls.push({ url, method, body: (init?.body as string) ?? "" });
-      if (url.startsWith("/api/marbles?all=true")) return reply([]);
+      if (url.startsWith("/api/marbles?all=true")) return reply([product, counter]);
+      if (url.startsWith("/api/marbles/") && method === "PUT") {
+        // the API takes the surfaces as a comma list and answers with a list
+        const body = JSON.parse(init?.body as string);
+        return reply({ ...product, ...body, surfaces: String(body.surfaces).split(",") });
+      }
       if (url === "/api/shop/tiles" && method === "GET") return reply([saved]);
       if (url === "/api/shop/tiles" && method === "POST") return reply(saved);
       if (url === "/api/shop/history") return reply(history);
@@ -90,7 +117,7 @@ describe("ShopUpload", () => {
     await screen.findByText("My tiles (1)");
 
     // the tile's details come up in the form, where they can be changed
-    await user.click(screen.getByRole("button", { name: "Add to catalog…" }));
+    await user.click(screen.getByRole("button", { name: "Add Statuario to the catalog" }));
     expect(screen.getByDisplayValue("Statuario")).toBeInTheDocument();
     const width = screen.getByLabelText("Width (mm)") as HTMLInputElement;
     await user.clear(width);
@@ -101,6 +128,51 @@ describe("ShopUpload", () => {
     const publish = calls.find((c) => c.url.endsWith("/publish")) as Call;
     expect(JSON.parse(publish.body)).toMatchObject({ name: "Statuario", width_mm: 600, height_mm: 600 });
     expect(changed).toHaveBeenCalled();
+  });
+
+  it("filters the tiles by section", async () => {
+    const user = userEvent.setup();
+    render(<ShopUpload onChange={() => {}} />);
+    await screen.findByText("My tiles (1)");
+
+    // every section to begin with
+    expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
+    expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Countertop" }));
+    expect(screen.queryByText("Nero Marquina")).not.toBeInTheDocument();
+    expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Wall" }));
+    expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
+    expect(screen.queryByText("Calacatta Gold")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
+  });
+
+  it("changes a product in the catalogue", async () => {
+    const user = userEvent.setup();
+    render(<ShopUpload onChange={() => {}} />);
+    await screen.findByText("Nero Marquina");
+
+    await user.click(screen.getByRole("button", { name: "Edit Nero Marquina" }));
+    const name = screen.getByDisplayValue("Nero Marquina") as HTMLInputElement;
+    await user.clear(name);
+    await user.type(name, "Nero Marquina Extra");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    const put = calls.find((c) => c.method === "PUT") as Call;
+    expect(put.url).toContain("/api/marbles/m1");
+    expect(JSON.parse(put.body).name).toBe("Nero Marquina Extra");
+  });
+
+  it("sends a catalogue tile to the room view", async () => {
+    render(<ShopUpload onChange={() => {}} />);
+    await screen.findByText("Nero Marquina");
+    const link = screen.getByRole("link", { name: "See Nero Marquina in a room" });
+    expect(link).toHaveAttribute("href", "#tile=m1");
   });
 
   it("shows what the shop changed on its photos", async () => {
