@@ -37,6 +37,17 @@ export interface SavedTile {
   surfaces: Surface[];
 }
 
+/** A line of the shop's history: what it changed on its photos. */
+export interface ShopEvent {
+  id: string;
+  at: string;
+  kind: "tile_saved" | "tile_edited" | "tile_photo" | "tile_published" | "tile_forgotten";
+  what: string;
+  tile_id: string | null;
+  image_url: string | null;
+  details: Record<string, unknown>;
+}
+
 /** What a tile's details are set to (the surfaces as the API takes them: a comma list). */
 export interface TileDetails {
   name?: string;
@@ -223,6 +234,8 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(p),
     }),
+  /** What the shop changed on its photos (newest first). */
+  listShopHistory: () => call<ShopEvent[]>("/api/shop/history", { headers: shopHeaders() }),
   createRoom: (form: FormData) => call<Room>("/api/rooms", { method: "POST", body: form }),
   /** A room with its current scan (reopened from its link). */
   getRoom: (roomId: string) => call<Room>(`/api/rooms/${roomId}`),

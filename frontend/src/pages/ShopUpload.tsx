@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, setShopKey, type Finish, type Marble, type SavedTile, type Surface, type TileDetails } from "../api";
+import { api, ApiError, setShopKey, type Finish, type Marble, type SavedTile, type ShopEvent, type Surface, type TileDetails } from "../api";
 
 const SURFACES: Surface[] = ["floor", "wall", "countertop"];
 
@@ -27,6 +27,8 @@ export function ShopUpload({ onChange }: Props) {
   const [surfaces, setSurfaces] = useState<Surface[]>(["floor", "wall"]);
   const [mode, setMode] = useState<Mode>("add");
   const [target, setTarget] = useState<SavedTile | null>(null);
+  const [history, setHistory] = useState<ShopEvent[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
@@ -181,6 +183,19 @@ export function ShopUpload({ onChange }: Props) {
     }
   }
 
+  /** The shop's history: what it changed on its photos. */
+  async function toggleHistory() {
+    const next = !showHistory;
+    setShowHistory(next);
+    if (!next) return;
+    try {
+      const h = await guarded(api.listShopHistory);
+      if (h) setHistory(h);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
   /** Edit a saved tile: its details in the form. */
   function startEdit(t: SavedTile) {
     setFile(null);
@@ -273,7 +288,13 @@ export function ShopUpload({ onChange }: Props) {
           <input
             type="file"
             accept="image/*"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              const chosen = e.target.files?.[0] ?? null;
+              // The browser would put the file back into the input on a reload;
+              // the preview comes from the state, so the input can be emptied.
+              e.target.value = "";
+              setFile(chosen);
+            }}
             disabled={mode === "publish"}
           />
         </label>
@@ -335,6 +356,36 @@ export function ShopUpload({ onChange }: Props) {
       </form>
 
       <div className="shop-side">
+        <section className="panel">
+          <div className="section-head">
+            <h2>History</h2>
+            <button className="ghost small" onClick={toggleHistory}>
+              {showHistory ? "Hide history" : "Show history"}
+            </button>
+          </div>
+          <p className="hint">What the shop changed on its photos, newest first.</p>
+          {showHistory && (
+            <>
+              {history.length === 0 && <p className="hint">Nothing yet.</p>}
+              <ul className="history">
+                {history.map((h) => (
+                  <li key={h.id}>
+                    {h.image_url ? (
+                      <img src={h.image_url} alt="" />
+                    ) : (
+                      <span className="history-mark" aria-hidden="true" />
+                    )}
+                    <div>
+                      <strong>{h.what}</strong>
+                      <span className="hint">{new Date(h.at).toLocaleString()}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
+
         <section className="panel">
           <h2>My tiles ({tiles.length})</h2>
           <p className="hint">Kept here for the shop: publish one to the catalog when you want the customers to see it.</p>

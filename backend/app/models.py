@@ -35,6 +35,19 @@ class SavedTile(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class Event(SQLModel, table=True):
+    """What the shop changed: a line of its history (a photo it saved, edited,
+    published or forgot). The shop page shows it; the customers never see it."""
+
+    id: str = Field(primary_key=True)
+    at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    kind: str  # tile_saved | tile_edited | tile_photo | tile_published | tile_forgotten
+    what: str  # what happened, in words
+    tile_id: str | None = None
+    image_url: str | None = None  # the photo it was about (None: it is gone)
+    details: str = "{}"  # JSON
+
+
 class Room(SQLModel, table=True):
     id: str = Field(primary_key=True)
     image: str  # file name under storage/rooms

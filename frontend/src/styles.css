@@ -70,6 +70,13 @@ label small { display: block; margin-top: 4px; }
   padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
 }
 .brand { font-weight: 650; letter-spacing: 0.01em; }
+/* The shop's page is at #shop: the icon in the top bar takes the shopkeeper there. */
+.shop-link {
+  margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--muted); text-decoration: none;
+}
+.shop-link:hover { color: var(--accent); border-color: var(--accent); }
 .tabs { display: flex; gap: 6px; }
 main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
@@ -135,6 +142,14 @@ label.check.snap { margin: 0; text-transform: none; color: var(--text); font-siz
 .card figcaption span { color: var(--muted); }
 .card button { margin: 6px 10px 10px; align-self: flex-start; }
 .shop-side { display: grid; gap: 16px; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.section-head h2 { margin-bottom: 0; }
+.history { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.history li { display: flex; gap: 10px; align-items: center; }
+.history img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); flex: none; }
+.history-mark { width: 44px; height: 44px; border-radius: 6px; border: 1px dashed var(--line); flex: none; }
+.history li div { display: flex; flex-direction: column; min-width: 0; }
+.history li strong { font-size: 13px; font-weight: 600; }
 .shop-actions { display: flex; gap: 10px; margin-top: 12px; }
 .shop-actions .primary { flex: 1; width: auto; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 10px; }

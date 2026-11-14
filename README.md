@@ -9,9 +9,9 @@ different tiles (or none), and a wrong surface can be corrected with rough loops
 the model snaps to the real edges.
 
 ## Using it
-**Shop page** (`/#shop`, not linked from the customer page; asks for the shop key
-when `MARBLE_SHOP_KEY` is set and keeps it in that browser) – upload a straight,
-evenly lit photo of one slab or tile with:
+**Shop page** (`/#shop`; the **shop icon** in the top bar of the customer page takes
+you there; asks for the shop key when `MARBLE_SHOP_KEY` is set and keeps it in that
+browser) – upload a straight, evenly lit photo of one slab or tile with:
 - its real size in mm (this sets how big the pattern appears in rooms),
 - its finish (polished / honed / matte),
 - where it is offered: any of **floor**, **wall**, **countertop** (the catalogue
@@ -29,7 +29,13 @@ Two ways to add it:
 - **Edit** changes what is stored (name, size, finish, surfaces, and the photo);
 - **Forget** removes it from the library (the catalogue keeps its own copy).
 
-The customers never see the library: only the shop page lists it.
+**History** (the same page) says what the shop changed on its photos, newest first:
+a tile saved, changed, given a new photo, published to the catalogue or forgotten
+(with the photo it was about). Only the shop sees it.
+
+The customers never see the library: only the shop page lists it. After a tile is
+added the form is empty again, and a reload does not bring the picture back (the
+browser would otherwise put the chosen file back into the input).
 
 **See it in your room** (the customer page at `/`, phone first)
 1. **Catalogue**: three tabs, *Floor tiles / Wall tiles / Countertops*. Each
@@ -376,7 +382,7 @@ next photo uses the GPU again).
 ## Project layout
 ```
 backend/app/main.py              FastAPI endpoints, serves /files and frontend/dist
-backend/app/models.py            SQLModel tables (Marble, SavedTile, Room) + tiny SQLite migration
+backend/app/models.py            SQLModel tables (Marble, SavedTile, Event, Room) + tiny SQLite migration
 backend/app/storage.py           local file storage under backend/storage
 backend/app/pipeline/segment.py  SAM 2 / classical click segmentation
 backend/app/pipeline/lasso.py    loop edits of a selection (redraw / add / cut): SAM 2 + GrabCut inside the loop
@@ -419,6 +425,7 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 | POST | `/api/shop/tiles/{id}/photo` | multipart: image → a new photo for a saved tile (the old one goes; shop key) |
 | POST | `/api/shop/tiles/{id}/publish` | the same fields as the PUT, optional → a catalogue product (its own copy of the photo; shop key) |
 | DELETE | `/api/shop/tiles/{id}` | forget a saved tile (shop key) |
+| GET | `/api/shop/history` | what the shop changed on its photos, newest first (shop key) |
 | POST | `/api/rooms` | multipart: image → `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the intrinsic shading when installed); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
 | GET | `/api/rooms/{id}` | the room (photo, size) with its current scan: reopening a room from its link |
 | GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`…, `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |

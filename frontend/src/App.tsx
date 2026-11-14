@@ -84,11 +84,24 @@ export function App() {
     <>
       <header className="topbar">
         <span className="brand">Marble Visualizer</span>
-        {shop && (
+        {shop ? (
           <>
             <span className="hint">Shop catalog</span>
             <a href="#">Customer view</a>
           </>
+        ) : (
+          // The shop's page is at #shop: the icon takes the shopkeeper there.
+          <a className="shop-link" href="#shop" title="Shop catalog" aria-label="Shop catalog">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path
+                d="M4 4h16l-1.2 4.2a2 2 0 0 1-1.9 1.3H7.1a2 2 0 0 1-1.9-1.3L4 4Zm1 6.5V20h14v-9.5M9.5 20v-5h5v5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </a>
         )}
       </header>
       <main>

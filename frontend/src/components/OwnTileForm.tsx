@@ -63,7 +63,17 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
       <p className="hint">Photograph one tile straight on, then tell us its real size.</p>
       <label className="drop">
         {preview ? <img src={preview} alt="Your tile" /> : <span>Choose tile photo</span>}
-        <input type="file" accept="image/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        <input
+          type="file"
+          accept="image/*"
+          onChange={(e) => {
+            const chosen = e.target.files?.[0] ?? null;
+            // The browser would put the file back into the input on a reload;
+            // the preview comes from the state, so the input can be emptied.
+            e.target.value = "";
+            setFile(chosen);
+          }}
+        />
       </label>
       <div className="presets">
         {PRESETS.map(([w, h]) => (

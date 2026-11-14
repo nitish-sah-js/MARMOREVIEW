@@ -21,6 +21,18 @@ const saved = {
   image_url: "/files/tiles/t1.jpg",
 };
 
+const history = [
+  {
+    id: "e1",
+    at: "2026-11-14T10:00:00+00:00",
+    kind: "tile_saved" as const,
+    what: 'Saved the tile "Statuario"',
+    tile_id: "t1",
+    image_url: "/files/tiles/t1.jpg",
+    details: {},
+  },
+];
+
 interface Call {
   url: string;
   method: string;
@@ -50,6 +62,7 @@ beforeEach(() => {
       if (url.startsWith("/api/marbles?all=true")) return reply([]);
       if (url === "/api/shop/tiles" && method === "GET") return reply([saved]);
       if (url === "/api/shop/tiles" && method === "POST") return reply(saved);
+      if (url === "/api/shop/history") return reply(history);
       if (url.endsWith("/publish")) {
         return reply({ ...saved, id: "m1", source: "shop", image_url: "/files/marbles/m1.jpg" });
       }
@@ -88,6 +101,16 @@ describe("ShopUpload", () => {
     const publish = calls.find((c) => c.url.endsWith("/publish")) as Call;
     expect(JSON.parse(publish.body)).toMatchObject({ name: "Statuario", width_mm: 600, height_mm: 600 });
     expect(changed).toHaveBeenCalled();
+  });
+
+  it("shows what the shop changed on its photos", async () => {
+    const user = userEvent.setup();
+    render(<ShopUpload onChange={() => {}} />);
+    await screen.findByText("My tiles (1)");
+
+    expect(screen.queryByText('Saved the tile "Statuario"')).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show history" }));
+    expect(await screen.findByText('Saved the tile "Statuario"')).toBeInTheDocument();
   });
 
   it("keeps a new tile in the shop's library instead of the catalog", async () => {

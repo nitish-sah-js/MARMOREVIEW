@@ -8,6 +8,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from datetime import timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -23,7 +24,7 @@ from sqlmodel import select
 from starlette.concurrency import run_in_threadpool
 
 from . import storage, training
-from .models import Marble, Room, SavedTile, session
+from .models import Event, Marble, Room, SavedTile, session
 from .pipeline import coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, straighten
 from .pipeline.render import render_surface
 from .pipeline.segment import get_segmenter
@@ -184,6 +185,8 @@ async def create_saved_tile(
         s.add(tile)
         s.commit()
         s.refresh(tile)
+    _log_event("tile_saved", f'Saved the tile "{tile.name}"', tile_id=tile.id,
+               image_url=storage.url("tiles", tile.image))
     return _saved_tile_out(tile)
 
 
@@ -205,19 +208,31 @@ def update_saved_tile(tile_id: str, body: SavedTileIn, x_shop_key: str | None = 
         tile = s.get(SavedTile, tile_id)
         if tile is None:
             raise HTTPException(404, "tile not found")
-        if body.name is not None:
-            tile.name = body.name.strip() or tile.name
-        if body.width_mm is not None:
+        changed = []
+        if body.name is not None and body.name.strip() and body.name.strip() != tile.name:
+            tile.name = body.name.strip()
+            changed.append("name")
+        if body.width_mm is not None and body.width_mm != tile.width_mm:
             tile.width_mm = body.width_mm
-        if body.height_mm is not None:
+            changed.append("width")
+        if body.height_mm is not None and body.height_mm != tile.height_mm:
             tile.height_mm = body.height_mm
-        if body.finish is not None:
+            changed.append("height")
+        if body.finish is not None and body.finish != tile.finish:
             tile.finish = body.finish
+            changed.append("finish")
         if body.surfaces is not None:
-            tile.surfaces = ",".join(_parse_surfaces(body.surfaces))
+            surfaces = ",".join(_parse_surfaces(body.surfaces))
+            if surfaces != tile.surfaces:
+                tile.surfaces = surfaces
+                changed.append("surfaces")
         s.add(tile)
         s.commit()
         s.refresh(tile)
+    if changed:
+        _log_event("tile_edited", f'Changed the tile "{tile.name}" ({", ".join(changed)})',
+                   tile_id=tile.id, image_url=storage.url("tiles", tile.image),
+                   details={"changed": changed})
     return _saved_tile_out(tile)
 
 
@@ -242,6 +257,8 @@ async def replace_saved_tile_photo(tile_id: str, image: UploadFile = File(...),
         s.commit()
         s.refresh(tile)
     storage.path("tiles", old).unlink(missing_ok=True)
+    _log_event("tile_photo", f'New photo for the tile "{tile.name}"', tile_id=tile.id,
+               image_url=storage.url("tiles", tile.image))
     return _saved_tile_out(tile)
 
 
@@ -256,6 +273,7 @@ def delete_saved_tile(tile_id: str, x_shop_key: str | None = Header(None)):
         s.delete(tile)
         s.commit()
     storage.path("tiles", tile.image).unlink(missing_ok=True)
+    _log_event("tile_forgotten", f'Forgot the tile "{tile.name}"', tile_id=tile.id)
     return {"ok": True}
 
 
@@ -293,6 +311,10 @@ def publish_saved_tile(tile_id: str, body: SavedTileIn | None = None,
         s.commit()
         s.refresh(marble)
     log.info("shop: saved tile %s published as %s", tile_id, marble.id)
+    _log_event("tile_published", f'Published "{marble.name}" to the catalog', tile_id=tile_id,
+               image_url=storage.url("marbles", marble.image),
+               details={"marble_id": marble.id, "width_mm": marble.width_mm,
+                        "height_mm": marble.height_mm})
     return _marble_out(marble)
 
 
@@ -302,6 +324,41 @@ def _saved_tile_out(t: SavedTile) -> dict:
         "finish": t.finish, "surfaces": [s for s in t.surfaces.split(",") if s],
         "image_url": storage.url("tiles", t.image),
     }
+
+
+# ------------------------------------------------------------------ the shop's history
+
+
+def _log_event(kind: str, what: str, *, tile_id: str | None = None,
+               image_url: str | None = None, details: dict | None = None) -> None:
+    """A line of the shop's history. It never fails the request it belongs to."""
+    try:
+        with session() as s:
+            s.add(Event(id=storage.new_id(), kind=kind, what=what, tile_id=tile_id,
+                        image_url=image_url, details=json.dumps(details or {})))
+            s.commit()
+    except Exception:
+        log.exception("could not write the history entry")
+
+
+@app.get("/api/shop/history")
+def shop_history(limit: int = 100, x_shop_key: str | None = Header(None)):
+    """What the shop changed: its tiles, newest first (the shop's own history)."""
+    _require_shop(x_shop_key)
+    with session() as s:
+        rows = s.exec(select(Event).order_by(Event.at.desc(), Event.id.desc())
+                      .limit(max(1, min(limit, 500)))).all()
+    out = []
+    for r in rows:
+        try:
+            details = json.loads(r.details or "{}")
+        except ValueError:
+            details = {}
+        # SQLite keeps no time zone: the times are UTC.
+        at = r.at if r.at.tzinfo else r.at.replace(tzinfo=timezone.utc)
+        out.append({"id": r.id, "at": at.isoformat(), "kind": r.kind, "what": r.what,
+                    "tile_id": r.tile_id, "image_url": r.image_url, "details": details})
+    return out
 
 
 # ------------------------------------------------------------------ rooms

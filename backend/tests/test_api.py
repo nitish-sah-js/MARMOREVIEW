@@ -301,6 +301,31 @@ def test_the_shop_tile_library_needs_the_shop_key(client, monkeypatch):
     assert client.delete(f"/api/shop/tiles/{tile['id']}", headers=key).status_code == 200
 
 
+def test_the_shop_history_says_what_it_changed(client):
+    """The shop's history: what it did to its photos, newest first."""
+    tile = _saved_tile(client, name="Statuario").json()
+    client.put(f"/api/shop/tiles/{tile['id']}", json={"width_mm": 600})
+    client.post(f"/api/shop/tiles/{tile['id']}/publish", json={})
+    client.delete(f"/api/shop/tiles/{tile['id']}")
+
+    events = client.get("/api/shop/history").json()
+    assert [e["kind"] for e in events] == ["tile_forgotten", "tile_published", "tile_edited", "tile_saved"]
+    assert "Statuario" in events[-1]["what"] and events[-1]["tile_id"] == tile["id"]
+    # the forgotten tile's photo is gone, so it has no picture any more
+    assert events[0]["image_url"] is None
+    assert events[1]["image_url"].startswith("/files/marbles/")
+    assert events[2]["details"]["changed"] == ["width"]
+    # the times are there and in UTC
+    assert events[0]["at"].endswith("+00:00")
+
+
+def test_the_shop_history_needs_the_shop_key(client, monkeypatch):
+    monkeypatch.setenv("MARBLE_SHOP_KEY", "s3cret")
+    assert client.get("/api/shop/history").status_code == 403
+    assert client.get("/api/shop/history", headers={"X-Shop-Key": "nope"}).status_code == 403
+    assert client.get("/api/shop/history", headers={"X-Shop-Key": "s3cret"}).status_code == 200
+
+
 def test_migrate_adds_marble_columns(tmp_path, monkeypatch):
     import sqlite3
 

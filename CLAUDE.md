@@ -191,14 +191,22 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
 - The scan errs towards objects: an unsure pixel is the object's (a small untiled strip
   is fine, tile on furniture is not).
 - Customers never see other customers' tiles: the shop page is only at `/#shop`
-  (no tab on the customer page, which never calls `?all=true`). With
-  `MARBLE_SHOP_KEY` set, `?all=true`, shop uploads and deletes need `X-Shop-Key`
+  (the customer page has a shop **icon** in the top bar that leads there, but it
+  never calls `?all=true`). With `MARBLE_SHOP_KEY` set, `?all=true`, shop uploads,
+  deletes and `/api/shop/*` (the tile library and the history) need `X-Shop-Key`
   (`_require_shop`); customer uploads and `?session_id=` stay open. Unset = open (dev).
   A room's link (`#room=<id>`) opens it for anyone with the link (ids are random).
 - The shop's own tile library (`SavedTile`, `/api/shop/tiles`, shop key) is the
   shop's own list: it is never in `/api/marbles`, so the customers do not see it.
   Publishing copies the photo into `storage/marbles`, so a saved tile and a
   catalogue product stay independent (deleting one keeps the other).
+- The shop's history (`Event`, `/api/shop/history`, shop key) is written by
+  `_log_event` on every change to a tile (saved, changed, new photo, published,
+  forgotten). It never fails the request it belongs to. The times are UTC
+  (SQLite keeps no time zone: `r.at.replace(tzinfo=timezone.utc)` on the way out).
+- A chosen photo is taken out of the file input (`e.target.value = ""`): the
+  browser would otherwise put it back on a reload, and the preview comes from the
+  state anyway. The shop form empties itself after adding (`resetForm`).
 - Scan files (`storage/scans/{room_id}/`) are written atomically (temp + `os.replace`,
   `scan.json` last); hold `scan.room_lock(room_id)` around any load-modify-save.
 
@@ -212,7 +220,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   *Save to my tiles*), a saved tile being edited, and a saved tile being published
   (its details come up first, so the same slab can go out in another size). The
   library is the shop's own list; publishing copies the photo, so the saved tile and
-  the catalogue product are independent.
+  the catalogue product are independent. The *History* panel (the same page) lists
+  what the shop changed on its photos.
 - Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
   first point / Finish shape). The editor canvas fits the screen height (no scrolling on
   phones, where its `touch-action: none` would block it).
