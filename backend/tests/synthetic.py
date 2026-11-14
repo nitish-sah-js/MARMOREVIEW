@@ -76,12 +76,20 @@ class Scene:
 
     Optional extras (room frame, mm, y down, so the floor is at y = cam_h):
     `side_wall_x` a left wall at x = side_wall_x, `ceiling_y` a ceiling at y = ceiling_y,
-    `counter` (x0, x1, z0, z1, top_y) a box from top_y down to the floor,
+    `counter` (x0, x1, z0, z1, top_y) a countertop: a slab SLAB_MM thick at top_y (its
+    top and its edge, both labelled COUNTERTOP) over a cabinet (labelled OBJECT, as
+    the labeller calls it),
     `obj` the same kind of box labelled OBJECT (furniture), and
     `rug` (x0, x1, z0, z1) a flat rectangle on the floor labelled OBJECT,
     `shadow` (x0, x1, z0, z1, factor) a cast shadow on the floor: its light times
     `factor`, with an 80 mm penumbra (`light` holds the true factor per pixel).
     Each pixel shows the nearest hit, so `image`, `labels` and `points` agree."""
+
+    SLAB_MM = 40.0  # the thickness of a countertop's slab
+    OVER_MM = 30.0  # how far the slab reaches over the cabinet
+    # what part of the room a pixel shows
+    PARTS = range(1, 9)
+    BACK, FLOOR_, SIDE, CEIL, C_TOP, C_SLAB, C_FRONT, OBJ = PARTS
 
     def __init__(self, f=F, cam_h=1400.0, pitch_deg=25.0, roll_deg=0.0, yaw_deg=15.0,
                  wall_z=5000.0, tile=600.0, wall_tile=400.0, size=(W, H), seed=0,
@@ -103,7 +111,7 @@ class Scene:
         # Nearest hit among all primitives; ties keep the earlier one.
         t = np.full(d.shape[:2], np.inf)
         part = np.zeros(d.shape[:2], np.uint8)
-        BACK, FLOOR_, SIDE, CEIL, C_TOP, C_FRONT, OBJ = range(1, 8)
+        BACK, FLOOR_, SIDE, CEIL, C_TOP, C_SLAB, C_FRONT, OBJ = self.__class__.PARTS
 
         def add(t_new, code):
             closer = t_new < t
@@ -119,8 +127,14 @@ class Scene:
                 add(np.where(d[..., 1] * ceiling_y > 1e-9, ceiling_y / d[..., 1], np.inf), CEIL)
         if counter is not None:
             x0, x1, z0, z1, top = counter
-            tb, axis = _box_hit(d, (x0, top, z0), (x1, cam_h, z1))
-            add(tb, np.where(axis == 1, C_TOP, C_FRONT).astype(np.uint8))
+            # a countertop: a slab (its top and its edge) over a cabinet. The slab
+            # reaches over the cabinet, as a countertop does.
+            slab_bottom = top + self.SLAB_MM
+            tb, axis = _box_hit(d, (x0, top, z0), (x1, slab_bottom, z1))
+            add(tb, np.where(axis == 1, C_TOP, C_SLAB).astype(np.uint8))
+            tb, axis = _box_hit(d, (x0 + self.OVER_MM, slab_bottom, z0 + self.OVER_MM),
+                                 (x1 - self.OVER_MM, cam_h, z1))
+            add(tb, np.where(axis == 1, C_FRONT, C_FRONT).astype(np.uint8))
         if obj is not None:
             x0, x1, z0, z1, top = obj
             add(_box_hit(d, (x0, top, z0), (x1, cam_h, z1))[0], OBJ)
@@ -144,7 +158,8 @@ class Scene:
         img[part == SIDE] = side_col[part == SIDE]
         img[part == CEIL] = (240, 240, 238)
         img[part == C_TOP] = (60, 62, 70)  # dark granite
-        img[part == C_FRONT] = (90, 120, 150)  # wood
+        img[part == C_SLAB] = (80, 84, 96)  # the slab's edge
+        img[part == C_FRONT] = (90, 120, 150)  # the cabinet's front (wood)
         img[part == OBJ] = (70, 60, 140)
         img[on_rug] = (50, 50, 170)
         img[~finite] = (230, 230, 230)
@@ -160,10 +175,13 @@ class Scene:
         labels[(part == BACK) | (part == SIDE)] = WALL
         labels[part == FLOOR_] = FLOOR
         labels[part == CEIL] = CEILING
-        labels[(part == C_TOP) | (part == C_FRONT)] = COUNTERTOP
+        labels[(part == C_TOP) | (part == C_SLAB)] = COUNTERTOP
+        # the cabinet below the slab is furniture, as the labeller calls it
+        labels[part == C_FRONT] = OBJECT
         labels[(part == OBJ) | on_rug] = OBJECT
         self.labels = labels  # uint8 codes of app.pipeline.labels
         self.floor = labels == FLOOR
+        self.part = part  # which part of the room a pixel shows
         self.wall = (part == BACK) & finite
         rng = np.random.default_rng(seed)
         self.image = np.clip(img + rng.normal(0, 3, img.shape), 0, 255).astype(np.uint8)

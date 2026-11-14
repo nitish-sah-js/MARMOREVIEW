@@ -103,7 +103,12 @@ export interface PartInfo {
 }
 
 /** Per pixel, the index into `parts` (or -1 outside the surface), and the parts the
- * surface reaches. `mask`: the surface's alpha (0..255), row-major, width x height. */
+ * surface reaches. `mask`: the surface's alpha (0..255), row-major, width x height.
+ *
+ * The part of a pixel depends on which side of each line it is, and that only
+ * changes where a line crosses the pixel's row. So the row is cut into runs at
+ * the crossings and each run has one part for all its pixels: the work is one
+ * pass over the surface's pixels, not one per line. */
 export function partMap(
   mask: Uint8ClampedArray | Uint8Array,
   width: number,
@@ -111,29 +116,56 @@ export function partMap(
   lines: SplitLine[],
 ): { index: Int16Array; parts: PartInfo[] } {
   const index = new Int16Array(width * height).fill(-1);
-  const codes = new Map<number, { sx: number; sy: number; n: number }>();
-  const code = new Int32Array(width * height);
-  const coef = lines.map(([x1, y1, x2, y2]) => [x2 - x1, y2 - y1, x1, y1]);
+  const coef = lines.map(([x1, y1, x2, y2]) => [x2 - x1, y2 - y1, x1, y1] as const);
+  const sums = new Map<number, { sx: number; sy: number; n: number }>();
+  const runs: { rowBase: number; xa: number; xb: number; code: number }[] = [];
+
   for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      if (mask[i] < 128) continue;
-      let c = 0;
+    const rowBase = y * width;
+    // The row is cut where a line's side changes. The boundary is a whole pixel:
+    // for a line whose side falls with x ("+") it is just after the crossing,
+    // for one whose side rises it is at the crossing (the pixel on the line
+    // itself is on the "+" side).
+    const cuts: number[] = [0, width];
+    for (const [dx, dy, x1, y1] of coef) {
+      if (dy === 0) continue; // the line runs along the row: its side is fixed
+      const xc = x1 + (dx * (y - y1)) / dy;
+      const b = dy > 0 ? Math.floor(xc) + 1 : Math.ceil(xc);
+      if (b > 0 && b < width) cuts.push(b);
+    }
+    cuts.sort((a, b) => a - b);
+    for (let c = 0; c + 1 < cuts.length; c++) {
+      const xa = cuts[c];
+      const xb = cuts[c + 1];
+      if (xb <= xa) continue;
+      const mid = Math.floor((xa + xb) / 2); // the side is the same in the whole run
+      let code = 0;
       for (let k = 0; k < coef.length; k++) {
         const [dx, dy, x1, y1] = coef[k];
-        if (dx * (y - y1) - dy * (x - x1) >= 0) c |= 1 << k;
+        if (dx * (y - y1) - dy * (mid - x1) >= 0) code |= 1 << k;
       }
-      code[i] = c;
-      const e = codes.get(c);
+      let n = 0;
+      let sx = 0;
+      for (let x = xa; x < xb; x++) {
+        if (mask[rowBase + x] >= 128) {
+          n++;
+          sx += x;
+        }
+      }
+      if (!n) continue; // no surface in this run: the part does not exist here
+      const e = sums.get(code);
       if (e) {
-        e.sx += x;
-        e.sy += y;
-        e.n++;
-      } else codes.set(c, { sx: x, sy: y, n: 1 });
-      index[i] = 0; // placeholder: set below
+        e.sx += sx;
+        e.sy += y * n;
+        e.n += n;
+      } else {
+        sums.set(code, { sx, sy: y * n, n });
+      }
+      runs.push({ rowBase, xa, xb, code });
     }
   }
-  const parts: PartInfo[] = [...codes.entries()].map(([c, e]) => ({
+
+  const parts: PartInfo[] = [...sums.entries()].map(([c, e]) => ({
     key: lines.map((_, k) => ((c >> k) & 1 ? "+" : "-")).join(""),
     number: 0,
     cx: e.sx / e.n,
@@ -143,10 +175,17 @@ export function partMap(
   parts.sort((a, b) => a.cy + a.cx * 0.5 - (b.cy + b.cx * 0.5));
   parts.forEach((p, n) => (p.number = n + 1));
   const byCode = new Map<number, number>();
-  for (const [c] of codes) {
+  for (const [c] of sums) {
     const key = lines.map((_, k) => ((c >> k) & 1 ? "+" : "-")).join("");
     byCode.set(c, parts.findIndex((p) => p.key === key));
   }
-  for (let i = 0; i < index.length; i++) if (index[i] === 0) index[i] = byCode.get(code[i]) ?? -1;
+  for (const run of runs) {
+    const idx = byCode.get(run.code);
+    if (idx === undefined) continue;
+    for (let x = run.xa; x < run.xb; x++) {
+      const i = run.rowBase + x;
+      if (mask[i] >= 128) index[i] = idx;
+    }
+  }
   return { index, parts };
 }

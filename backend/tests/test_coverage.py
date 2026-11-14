@@ -90,7 +90,11 @@ def test_no_alpha_on_objects():
     inner &= ~cv2.dilate(obj.astype(np.uint8), np.ones((25, 25), np.uint8)).astype(bool)
     total = alphas["counter-1"] + alphas["counter-1-edge"]
     assert np.allclose(total[inner], 1.0, atol=1e-6)
-    assert alphas["counter-1"][inner].max() == 1 and alphas["counter-1-edge"][inner].max() == 1
+    # the top gets the slab's top, the edge gets the slab's edge
+    top_face = s.part == Scene.C_TOP
+    edge_face = s.part == Scene.C_SLAB
+    assert alphas["counter-1"][top_face].max() == 1
+    assert alphas["counter-1-edge"][edge_face].max() == 1
     # When unsure the pixel goes to the object: no counter alpha outside its label.
     assert total[~ctr].max() == 0
 

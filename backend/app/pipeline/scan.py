@@ -29,7 +29,7 @@ import numpy as np
 from .. import storage
 from .coverage import surface_alphas
 from .depth import RoomGeometry
-from .geometry import Plane, intrinsics, plane_from_fit, quad_is_valid
+from .geometry import MIN_EDGE_QUAD_PX, MIN_QUAD_EDGE_PX, Plane, intrinsics, plane_from_fit, quad_is_valid
 from .layout import ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes
 from .objects import refine_objects
 
@@ -155,14 +155,15 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
     floor = by_id.get("floor")
     down = _gravity(planes)
 
-    def fit(p: ScanPlane, surface: str, **kw) -> Plane | None:
+    def fit(p: ScanPlane, surface: str, min_edge_px: float = MIN_QUAD_EDGE_PX, **kw) -> Plane | None:
         """The surface's quad, or None if it is not one /api/render accepts (valid, on screen)."""
-        plane = plane_from_fit(image_bgr, masks[p.id], surface, f, p.normal, p.distance, **kw)
+        plane = plane_from_fit(image_bgr, masks[p.id], surface, f, p.normal, p.distance,
+                               min_edge_px=min_edge_px, **kw)
         if plane is None:
             return None
         q = plane.quad
         on_screen = (q >= 0).all() and (q[:, 0] <= w).all() and (q[:, 1] <= h).all()
-        if not (on_screen and quad_is_valid(q)):
+        if not (on_screen and quad_is_valid(q, min_edge_px)):
             log.info("scan: %s dropped, its quad is not usable", p.id)
             return None
         return plane
@@ -195,7 +196,8 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
     n = 0
     for top in (p for p in shown if p.kind == "countertop"):
         edge = by_id.get(f"{top.id}-edge")
-        edge_plane = fit(edge, "wall", down=down) if edge is not None else None
+        # the edge is a slab 40 mm thick seen from the side: a few pixels wide
+        edge_plane = fit(edge, "wall", down=down, min_edge_px=MIN_EDGE_QUAD_PX) if edge is not None else None
         if edge_plane is None:
             edge = None
         grid = edge.normal if edge is not None else (largest[0].normal if largest is not None else None)
@@ -223,12 +225,13 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
     if labels is None or geo is None:
         return RoomScan("unavailable")
     t0 = time.perf_counter()
-    planes = fit_room_planes(labels, geo)
+    promoted = np.zeros(labels.shape, bool)
+    planes = fit_room_planes(labels, geo, promoted, image_bgr)
     # Cleaned labels are used from here on and stored (manual surfaces cut with them too).
     labels, planes = absorb_floor_specks(image_bgr, labels, planes, geo)
     labels, planes = drop_furniture_walls(labels, planes, geo)  # cabinets labelled wall
     t1 = time.perf_counter()
-    labels = refine_objects(image_bgr, labels, refiner, geo, planes)
+    labels = refine_objects(image_bgr, labels, refiner, geo, planes, protect=promoted)
     t2 = time.perf_counter()
     alphas = surface_alphas(image_bgr, labels, planes, focal_px, geo)  # gated by the points
     t3 = time.perf_counter()

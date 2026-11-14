@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Layout, LoopMode, Pt } from "../api";
-import { gridSegments, quadIsValid } from "../homography";
+import { gridSegments, periodSegments, quadIsValid } from "../homography";
+import { fitScale } from "../scale";
 
 export interface ClickPoint {
   x: number;
@@ -86,18 +87,32 @@ export function CanvasEditor(props: Props) {
     const ctx = c.getContext("2d")!;
     ctx.drawImage(img, 0, 0, width, height);
     if (overlayImg) ctx.drawImage(overlayImg, 0, 0, width, height);
-    const scale = width / c.getBoundingClientRect().width || 1;
+    const scale = fitScale(width, c.getBoundingClientRect().width);
 
     if (shownQuad && grid) {
       const [w, h] = planeSize(shownQuad, dragQuad !== null);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
-      ctx.lineWidth = 1.2 * scale;
-      ctx.beginPath();
-      for (const [p, q] of gridSegments({ quad: shownQuad, widthMm: w, heightMm: h, ...grid })) {
-        ctx.moveTo(p[0], p[1]);
-        ctx.lineTo(q[0], q[1]);
+      const spec = { quad: shownQuad, widthMm: w, heightMm: h, ...grid };
+      if (grid.layout === "continuous") {
+        // A continuous slab has no joints: the faint lines show where the
+        // pattern repeats (the backend blends the slab's edges into one sheet).
+        ctx.strokeStyle = "rgba(120, 180, 255, 0.55)";
+        ctx.lineWidth = 1 * scale;
+        ctx.beginPath();
+        for (const [p, q] of periodSegments(spec)) {
+          ctx.moveTo(p[0], p[1]);
+          ctx.lineTo(q[0], q[1]);
+        }
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+        ctx.lineWidth = 1.2 * scale;
+        ctx.beginPath();
+        for (const [p, q] of gridSegments(spec)) {
+          ctx.moveTo(p[0], p[1]);
+          ctx.lineTo(q[0], q[1]);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
     }
     if (shownQuad) {
       ctx.lineWidth = 2.5 * scale;
@@ -224,7 +239,7 @@ export function CanvasEditor(props: Props) {
 
   function toImage(e: React.PointerEvent): { x: number; y: number; scale: number } {
     const r = canvasRef.current!.getBoundingClientRect();
-    const scale = width / r.width;
+    const scale = fitScale(width, r.width);
     return { x: clamp((e.clientX - r.left) * scale, 0, width), y: clamp((e.clientY - r.top) * scale, 0, height), scale };
   }
 

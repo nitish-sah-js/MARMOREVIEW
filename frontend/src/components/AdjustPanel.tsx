@@ -1,11 +1,6 @@
-import type { Layout } from "../api";
+import type { Layout, Look } from "../api";
 
-export interface Look {
-  layout: Layout;
-  grout_mm: number;
-  grout_color: string;
-  rotation_deg: number;
-}
+export type { Look } from "../api";
 
 interface Props {
   /** "floor tiles", "wall tiles", "countertop" – what the controls apply to */

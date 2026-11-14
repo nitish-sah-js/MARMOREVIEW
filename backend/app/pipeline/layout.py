@@ -11,6 +11,7 @@ plane: a missing surface is better than a guessed one.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, replace
 
 import cv2
@@ -25,6 +26,11 @@ from .labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
 TOL_FRAC = 0.015  # narrowest band (and the band RANSAC hypotheses are scored with)
 MAX_BAND = 0.10  # widest band: noisier points are not part of the plane
 BAND_SIGMAS = 3.0  # adaptive band = 3 sigma of the residuals (MAD estimate)
+# A countertop's own band: a worktop seen edge-on has a height error several
+# times the floor's (the depth error grows as the surface is seen edge-on), but
+# it must stay far tighter than the 700 mm of cabinet below it, or the fit
+# swallows the cabinet and lands on the wrong plane.
+MAX_COUNTER_BAND = 0.045
 SUPPORT_TOL_FRAC = 0.03  # a pixel supports a plane if its point is within max(this, band)
 MIN_POINTS = 100  # fewer valid points / inliers than this: no plane for the class / counter part
 RANSAC_ITERS = 300
@@ -41,6 +47,42 @@ LEVEL_DEG = 10.0  # ceiling / countertop normals within 10° of the floor normal
 MAX_TILT_DEG = 75.0  # horizontal planes without a floor (as in geometry.plane_from_points)
 COUNTER_HEIGHT_MM = (600.0, 1200.0)
 MAX_COUNTERS = 3
+# The worktops the labeller called "cabinet" are looked for by their height and
+# their place in the picture. It is off by default, because it does not hold up on
+# real kitchens (two of them, 2026-11-14):
+# - where the labeller found no counter at all (a concrete worktop it called
+#   "cabinet" everywhere), there is no height to promote at, so nothing happens;
+# - where it did find one, the band it promoted was the window sill next to the
+#   worktop - that is at counter height too, and only the photo's lines could
+#   tell them apart - and the worktop was split into two surfaces.
+# A guessed worktop is worse than none, so the counters that were found are kept
+# and the others are left alone.
+PROMOTE_COUNTER_TOPS = os.environ.get("MARBLE_PROMOTE_COUNTERS", "off").strip().lower() in ("on", "1", "true", "yes")
+COUNTER_MIN_SPAN_MM = 100.0  # a countertop's top spans at least this much
+COUNTER_HEIGHT_TOL_MM = 90.0  # the worktops of one kitchen are this close together
+# (the depth model's error on a horizontal surface seen at a shallow angle is
+# easily this much, so the tolerance has to be generous)
+COUNTER_PROMOTE_FRAC = 0.10  # how near the plane a point must be to be on the worktop
+COUNTER_PROMOTE_MM = 120.0  # how far along the surface it may be from the middle
+# How wide a countertop's own band may be. It has to cover the depth model's
+# error on a surface seen edge-on (which is why it is much wider than the
+# floor's), but not so wide that the cabinet below joins the worktop - the
+# cabinet is 700 mm away, so there is room.
+MAX_COUNTER_BAND = 0.045
+# The picture's worktop edges: long, nearly horizontal lines.
+WORKTOP_MIN_LINE_PX = 70.0  # a worktop's edge is a long line
+WORKTOP_MAX_LINE_DEG = 20.0  # nearly horizontal
+WORKTOP_MIN_BAND_PX = 8.0  # the narrowest band between two edges
+WORKTOP_MAX_BAND_PX = 90.0  # the widest: a worktop seen edge-on is a thin band
+WORKTOP_EDGE_MARGIN_PX = 60.0  # how far the band reaches past its edges
+
+# A countertop's edge (the slab's thickness): the points just below the top's plane.
+# Without this the "edge" is fitted to the cabinet front below it - 700 mm of
+# furniture - and the counter renders as a thick slab sticking out over it.
+SLAB_MIN_MM = 8.0  # the thinnest edge we accept
+SLAB_MAX_MM = 120.0  # the thickest (a slab is 20-40, a chunky edge 60)
+SLAB_FRONT_FRAC = 0.25  # the front of the top: this share of its depth, nearest the camera
+TOP_FACE_MM = 15.0  # the top's face: this tight a band under the rough fit
 
 # Furniture labelled wall (a kitchen's counter body): a "wall" with most of another
 # wall's points behind it, that other wall rising above it, is in the room, not its
@@ -102,16 +144,17 @@ def _refit(pts: np.ndarray) -> tuple[np.ndarray, float]:
     return (-n, -d) if d < 0 else (n, d)
 
 
-def _refine(pts: np.ndarray, inl: np.ndarray, band: float | None = None) -> _Fit | None:
+def _refine(pts: np.ndarray, inl: np.ndarray, band: float | None = None,
+            max_band: float = MAX_BAND) -> _Fit | None:
     """Least-squares plane on the inliers, with the inlier `band` given or adapted to the noise.
 
     Adaptive: the band starts at TOL_FRAC and becomes BAND_SIGMAS x the residual sigma
-    (MAD of the points within 3 x the current band, so a truncated estimate still grows
-    towards the true noise); this keeps a noisy surface in one piece instead of peeling
-    it into parallel slices. It is only used on clean single-surface point sets (the
-    floor): next to a large perpendicular surface (a countertop above its front) the
-    neighbour's points inflate the estimate. The fit itself uses the points within 2/3
-    of the band so points of a neighbouring surface at the edge of the band (along a
+    (a robust MAD of the residuals of the points near the plane); this keeps a noisy
+    surface in one piece instead of peeling it into parallel slices. It is used on
+    single-surface point sets (the floor, a countertop's top): next to a large
+    perpendicular surface (a countertop above its front) the neighbour's points
+    would inflate the estimate. The fit itself uses the points within 2/3 of the
+    band so points of a neighbouring surface at the edge of the band (along a
     corner) don't tilt it.
     """
     adaptive = band is None
@@ -124,10 +167,18 @@ def _refine(pts: np.ndarray, inl: np.ndarray, band: float | None = None) -> _Fit
         if d <= 0:
             return None
         rel = np.abs(pts @ n - d) / d
-        window = rel < 3 * band
-        if adaptive and window.any():
-            sigma = 1.4826 * float(np.median(rel[window]))
-            band = float(np.clip(BAND_SIGMAS * sigma, TOL_FRAC, MAX_BAND))
+        if adaptive:
+            # The noise of the surface itself. The residuals of the points near
+            # the plane (not only of the ones already inside the band, which are
+            # a truncated sample and would understate it).
+            #
+            # A quantile, not the median: the plane is fitted to the points, so
+            # the spread is one-sided (the outliers sit above it) and the median
+            # absolute deviation would halve it.
+            near = rel < max(3 * band, 0.02)
+            if near.any():
+                q = float(np.quantile(rel[near], 0.9))
+                band = float(np.clip(BAND_SIGMAS * q, TOL_FRAC, max_band))
         fit = _Fit(n, d, band)
         inl = rel < band * 2 / 3
     return fit
@@ -135,14 +186,15 @@ def _refine(pts: np.ndarray, inl: np.ndarray, band: float | None = None) -> _Fit
 
 def _ransac(
     pts: np.ndarray, accept, rng: np.random.Generator, normal: np.ndarray | None = None,
-    band: float | None = None,
+    band: float | None = None, max_band: float = MAX_BAND,
 ):
     """Plane with the most inliers among those whose normal passes `accept(n)` (sign-free).
 
     With a known `normal` (level planes once the floor is known) each hypothesis is one
     point, which finds a small countertop among many front points; the refined normal
     is still fitted. `band`: inlier band (fraction of distance), None = adapt to the
-    points. Returns (_Fit with distance > 0, inlier mask over `pts`) or None.
+    points. `max_band`: how wide the adaptive band may grow. Returns (_Fit with
+    distance > 0, inlier mask over `pts`) or None.
     """
     if len(pts) < MIN_POINTS:
         return None
@@ -175,7 +227,7 @@ def _ransac(
         return None
     if normal is not None:
         tol = frac * abs(best[1])
-    fit = _refine(pts, np.abs(pts @ best[0] - best[1]) < tol, band)
+    fit = _refine(pts, np.abs(pts @ best[0] - best[1]) < tol, band, max_band)
     if fit is None or not accept(fit.normal):
         return None
     return fit, fit.inliers(pts)
@@ -304,13 +356,96 @@ def _fit_walls(pts: np.ndarray, floor_n, band, rng) -> list[_Fit]:
     return [f for f, _ in found[:MAX_WALLS]]
 
 
+def _heights(pts: np.ndarray, floor: _Fit) -> np.ndarray:
+    """The height of every point above the floor, in mm."""
+    return floor.distance - (pts @ floor.normal)
+
+
+def _top_face(pts: np.ndarray, on_top: np.ndarray, floor: _Fit | None):
+    """The points of the top's face, and the top's height above the floor.
+
+    A tight band: a slab is 40 mm thick, so a wide band would mix its edge into
+    the top and tilt it; the noise is a few mm, so a tight band holds the top's
+    face alone.
+    """
+    if floor is None:
+        return None, 0.0
+    top_pts = pts[on_top]
+    if len(top_pts) < MIN_POINTS:
+        return None, 0.0
+    heights = _heights(pts, floor)
+    h_top = float(np.median(floor.distance - (top_pts @ floor.normal)))
+    band = np.abs(heights - h_top) < TOP_FACE_MM
+    if int(band.sum()) < MIN_POINTS:
+        return None, h_top
+    return pts[band], h_top
+
+
+def _slab_edge_points(pts: np.ndarray, on_top: np.ndarray, floor: _Fit | None, h_top: float):
+    """The points of a slab's edge: just below the top's plane and at its front.
+
+    The edge of a countertop is a band 20-40 mm tall under the top's front
+    boundary. Below it is the cabinet - furniture, not the counter - so the band
+    is what separates the slab from the cabinet.
+    """
+    if floor is None:
+        return None
+    top_pts = pts[on_top]
+    if len(top_pts) < MIN_POINTS:
+        return None
+    heights = _heights(pts, floor)
+    band = (heights > h_top - SLAB_MAX_MM) & (heights < h_top - SLAB_MIN_MM)
+    if not band.any():
+        return None
+    # the front of the top: the side nearest the camera (a slab's edge is there)
+    z_top = top_pts[:, 2]
+    z_near, z_far = float(z_top.max()), float(z_top.min())
+    front = band & (pts[:, 2] >= z_near - SLAB_FRONT_FRAC * max(z_near - z_far, 1.0))
+    if int(front.sum()) < MIN_POINTS:
+        front = band
+    return pts[front]
+
+
+def _fit_vertical_plane(pts: np.ndarray, down: np.ndarray, band: float) -> _Fit | None:
+    """A plane with a horizontal normal (a vertical face), fitted to `pts`.
+
+    The points of a slab's edge are spread over its thickness (40 mm) and are
+    noisy, so a free plane fit picks the thickness instead of the face. The
+    gravity direction is known, so the normal is constrained to be horizontal:
+    the points' gravity component is dropped and a line is fitted to what is
+    left. Returns None if there is nothing to fit.
+    """
+    if len(pts) < MIN_POINTS:
+        return None
+    h = pts - np.outer(pts @ down, down)  # the horizontal part of the points
+    c = h.mean(0)
+    try:
+        _, _, vt = np.linalg.svd(h - c)
+    except np.linalg.LinAlgError:
+        return None
+    normal = np.cross(vt[0], down)
+    norm = np.linalg.norm(normal)
+    if norm < 1e-9:
+        return None
+    normal = normal / norm
+    d = float(normal @ c)
+    if d < 0:
+        normal, d = -normal, -d
+    return _Fit(normal, d, band)
+
+
 def _fit_counter(pts: np.ndarray, floor: _Fit | None, rng):
     """(top, edge or None) of one countertop region, or None without a plausible top."""
     floor_n = floor.normal if floor is not None else None
     band = floor.band if floor is not None else None
     pool = pts
     for _ in range(3):  # a horizontal slice of the front can win RANSAC; it fails refinement
-        res = _ransac(pool, _level(floor_n), rng, floor_n, band)
+        # A countertop is seen at a shallow angle, so its height error is several
+        # times the floor's (the depth error grows as a surface is seen edge-on:
+        # 3 m away and 0.9 m above the camera, a 4 % depth error is 90 mm of
+        # height). It therefore gets its own band, measured on itself - the
+        # floor's is far too tight for it.
+        res = _ransac(pool, _level(floor_n), rng, floor_n, band=None, max_band=MAX_COUNTER_BAND)
         if res is None:
             return None
         top, inl = res
@@ -324,29 +459,256 @@ def _fit_counter(pts: np.ndarray, floor: _Fit | None, rng):
     else:
         return None
     on_top = top.inliers(pts)
-    res = _ransac(pts[~on_top], _vertical(floor_n), rng, band=band)
-    if res is None or res[1].sum() < MIN_POINTS:
-        return top, None
-    edge = res[0]
+    # The top's face, refitted on its own: a slab's edge is 40 mm below it and
+    # would tilt the top.
+    face, h_top = _top_face(pts, on_top, floor)
+    if face is not None:
+        n, d = _refit(face)
+        if _level(floor_n)(n):
+            top = _Fit(n, d, top.band)
+    # The edge is the slab's thickness under the top's front - not the cabinet
+    # front below it, which is 700 mm of furniture.
+    edge_pts = _slab_edge_points(pts, on_top, floor, h_top)
+    edge = None
+    if edge_pts is not None and len(edge_pts) >= MIN_POINTS:
+        # the edge's noise is the top's (it is the same slab)
+        cand = _fit_vertical_plane(edge_pts, floor_n, top.band)
+        if cand is not None:
+            inl = cand.inliers(edge_pts)
+            if inl.any():
+                h_edge = float(np.median(floor.distance - (edge_pts[inl] @ floor.normal)))
+                # only a slab's thickness below the top is an edge
+                if h_top - SLAB_MAX_MM <= h_edge <= h_top - SLAB_MIN_MM:
+                    edge = cand
     # Refit both without the points along their shared corner, which lie inside both
     # bands and would tilt the (small) top towards the front.
-    on_edge = edge.inliers(pts)
-    if (on_top & ~on_edge).sum() >= MIN_POINTS:
-        n, d = _refit(pts[on_top & ~on_edge])
-        top = _Fit(n, d, top.band) if _level(floor_n)(n) else top
-    if (on_edge & ~on_top).sum() >= MIN_POINTS:
-        n, d = _refit(pts[on_edge & ~on_top])
-        edge = _Fit(n, d, edge.band) if _vertical(floor_n)(n) else edge
+    if edge is not None:
+        on_edge = edge.inliers(pts)
+        if (on_top & ~on_edge).sum() >= MIN_POINTS:
+            n, d = _refit(pts[on_top & ~on_edge])
+            top = _Fit(n, d, top.band) if _level(floor_n)(n) else top
+        if (on_edge & ~on_top).sum() >= MIN_POINTS:
+            n, d = _refit(pts[on_edge & ~on_top])
+            edge = _Fit(n, d, edge.band) if _vertical(floor_n)(n) else edge
     return top, edge
 
 
 # ---------------------------------------------------------------- entry point
 
 
-def fit_room_planes(labels: np.ndarray, geo: RoomGeometry) -> list[ScanPlane]:
+def _worktop_bands(image_bgr: np.ndarray, p: np.ndarray, sample: np.ndarray,
+                   heights: list[float]) -> list[tuple[float, float, float]]:
+    """The bands of the picture that look like a worktop: (x0, x1, y) of a surface
+    between two long, nearly horizontal lines of the photo.
+
+    A countertop is bounded by its front edge (a long line) and the wall or the
+    back of the counter behind it (another). The lines are found with the same
+    LSD detector the app uses elsewhere; a pair of nearly parallel lines that
+    enclose some of the candidate points is a worktop.
+    """
+    if image_bgr is None or len(p) < MIN_POINTS:
+        return []
+    from .geometry import _line_segments
+
+    h, w = image_bgr.shape[:2]
+    segs = _line_segments(image_bgr)
+    if len(segs) == 0:
+        return []
+    length = np.hypot(segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1])
+    angle = np.degrees(np.arctan2(np.abs(segs[:, 3] - segs[:, 1]), np.abs(segs[:, 2] - segs[:, 0])))
+    # long, nearly horizontal lines: the edges of a worktop
+    lines = segs[(length > WORKTOP_MIN_LINE_PX) & (angle < WORKTOP_MAX_LINE_DEG)]
+    if len(lines) < 2:
+        return []
+    ys, xs = sample[:, 0], sample[:, 1]
+    bands = []
+    for i, a in enumerate(lines):
+        for b in lines[i + 1:]:
+            if abs(a[1] - a[3] - (b[1] - b[3])) > WORKTOP_MAX_LINE_DEG:
+                continue  # not nearly parallel
+            # the band between them, in image coordinates: the front edge and
+            # the edge behind it, both running along the worktop
+            ax, ay = float(a[0]), float(a[1])
+            bx, by = float(b[0]), float(b[1])
+            # the two lines' midpoints and the gap between them
+            ma = (ax + float(a[2])) / 2, (ay + float(a[3])) / 2
+            mb = (bx + float(b[2])) / 2, (by + float(b[3])) / 2
+            if abs(ma[1] - mb[1]) > WORKTOP_MAX_BAND_PX:
+                continue  # too far apart to be one worktop
+            x0 = max(0.0, min(ma[0], mb[0]) - WORKTOP_EDGE_MARGIN_PX)
+            x1 = min(float(w), max(ma[0], mb[0]) + WORKTOP_EDGE_MARGIN_PX)
+            y = 0.5 * (ma[1] + mb[1])
+            if x1 - x0 < WORKTOP_MIN_BAND_PX:
+                continue
+            # some of the candidate points must be inside the band
+            inside = (np.abs(ys - y) < 0.5 * WORKTOP_MAX_BAND_PX) & (xs > x0) & (xs < x1)
+            if int(inside.sum()) < MIN_POINTS:
+                continue
+            bands.append((x0, x1, y))
+    return bands
+
+
+def _in_bands(sample: np.ndarray, bands: list[tuple[float, float, float]]) -> np.ndarray:
+    """Which of the given pixels lie in one of the picture's worktop bands."""
+    out = np.zeros(len(sample), bool)
+    ys, xs = sample[:, 0], sample[:, 1]
+    for x0, x1, y in bands:
+        out |= (np.abs(ys - y) < WORKTOP_MAX_BAND_PX / 2) & (xs > x0) & (xs < x1)
+    return out
+
+
+def _promote_counter_tops(labels: np.ndarray, geo: RoomGeometry, floor: _Fit,
+                          heights: list[float], image_bgr: np.ndarray | None = None,
+                          rng=None) -> np.ndarray:
+    """The other worktops of the same kitchen: the pixels to promote (a mask).
+
+    OneFormer often calls a whole kitchen unit "cabinet" and never "counter",
+    so its tops come out as objects and are never tiled - and no threshold on
+    the model's own score separates them (it scores a real counter 0.86 and the
+    one it missed 0.07, a wardrobe even less).
+
+    What does separate them is the room: the worktops of one kitchen are all at
+    the same height. Where the labeller did see a counter, the other tops -
+    which it calls "cabinet" - are at that height too, and they are promoted.
+    A wardrobe, a table or a shelf at another height stays an object, which is
+    where an unsure pixel belongs.
+
+    The depth model is too noisy to say *where* such a worktop ends (a surface
+    seen edge-on scatters its points over several centimetres), so the photo
+    says: a worktop is the band between two long, nearly horizontal lines of the
+    picture - its front edge and the wall behind it.
+    """
+    promoted = np.zeros(labels.shape, bool)
+    if floor is None or not heights:
+        return promoted
+    obj = labels == OBJECT
+    if not obj.any():
+        return promoted
+    h, w = labels.shape
+    pts = geo.points
+    gy = np.minimum(np.arange(h) // geo.stride, pts.shape[0] - 1)
+    gx = np.minimum(np.arange(w) // geo.stride, pts.shape[1] - 1)
+    cand = obj & geo.valid[gy[:, None], gx[None, :]]
+    if not cand.any():
+        return promoted
+    sample = np.argwhere(cand)
+    p = pts[gy[sample[:, 0]], gx[sample[:, 1]]].astype(np.float64)
+    floor_n = floor.normal
+    above = floor.distance - (p @ floor_n)
+    # only the worktop height of the counters we found
+    near = np.zeros(len(p), bool)
+    for height in heights:
+        near |= np.abs(above - height) < COUNTER_HEIGHT_TOL_MM
+    p, sample = p[near], sample[near]
+    if len(p) < MIN_POINTS:
+        return promoted
+    # the picture says where the worktop ends: it is the band between two long,
+    # nearly horizontal lines (its front edge and the wall behind it)
+    bands = _worktop_bands(image_bgr, p, sample, heights) if image_bgr is not None else []
+    for _ in range(MAX_COUNTERS):
+        res = _ransac(p, _level(floor_n), rng, floor_n, floor.band, max_band=MAX_COUNTER_BAND)
+        if res is None:
+            break
+        fit, inl = res
+        if int(inl.sum()) < MIN_POINTS:
+            break
+        height = floor.distance - np.sign(fit.normal @ floor_n) * fit.distance
+        if not any(abs(height - hh) < COUNTER_HEIGHT_TOL_MM for hh in heights):
+            break
+        # a real surface, not a patch: it must span a countertop's width
+        axis_u = np.cross(fit.normal, floor_n)
+        norm_u = np.linalg.norm(axis_u)
+        if norm_u < 1e-6:
+            break
+        axis_u = axis_u / norm_u
+        axis_v = np.cross(fit.normal, axis_u)
+        if max(float(np.ptp(p[inl] @ axis_u)), float(np.ptp(p[inl] @ axis_v))) < COUNTER_MIN_SPAN_MM:
+            break
+        # The worktop: the band of the picture between the lines that bound it,
+        # with the points near the plane. The depth alone cannot say where the
+        # surface ends (a worktop seen edge-on scatters its points over several
+        # centimetres), and promoting only the closest points would leave a
+        # speckled countertop that renders as speckles.
+        on = np.abs(p @ fit.normal - fit.distance) < COUNTER_PROMOTE_FRAC * fit.distance
+        if bands:
+            on &= _in_bands(sample, bands)
+        if int(on.sum()) < MIN_POINTS:
+            on = np.abs(p @ fit.normal - fit.distance) < fit.band * fit.distance
+        sel = sample[on]
+        promoted[sel[:, 0], sel[:, 1]] = True
+        p, sample = p[~on], sample[~on]
+        if len(p) < MIN_POINTS:
+            break
+    return promoted
+
+
+def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng):
+    """The countertops of the given mask: (top, edge, support) each.
+
+    A counter's support is the pixels of its region that lie on its own plane
+    (the top, and the edge below it) - not a contest between the counters, which
+    would hand a neighbouring worktop's pixels to whichever plane happened to be
+    nearer.
+    """
+    counters = []
+    count, comp, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    pix = _PixelPoints(geo, mask.shape)
+    for c in sorted(range(1, count), key=lambda c: -stats[c, cv2.CC_STAT_AREA])[:MAX_COUNTERS]:
+        region = comp == c
+        # without the erosion: a slab's edge is a few pixels wide and would lose
+        # all of its points (the edge is what makes a countertop look like a slab)
+        pts = sample_points(geo.points, geo.valid, geo.stride, region, erode=False).astype(np.float64)
+        fit = _fit_counter(pts, floor, rng)
+        if fit is None:
+            continue
+        top, edge = fit
+        # The support: the region's pixels split between the top and the edge,
+        # each to the plane it lies on.
+        sup = pix.assign(region, [top] + ([edge] if edge is not None else []))
+        if sup[0].any():
+            counters.append((sup[0].nonzero()[1].mean(), top, edge, sup))
+    return counters
+
+
+def _merge_counters(counters):
+    """Counters on the same plane are one surface.
+
+    A worktop the labeller split (a sink in the middle of it cuts the region in two)
+    is one plane: as two surfaces it gets two tile grids, and the pattern jumps
+    where they meet. The bigger plane wins; the supports are joined.
+    """
+    merged: list[list] = []  # [mean x, top, edge, [top support, edge support]]
+    for x_mean, top, edge, sup in sorted(counters, key=lambda c: -int(c[3][0].sum())):
+        for m in merged:
+            if _same_plane(top, m[1]):
+                m[3][0] |= sup[0]
+                if edge is not None:
+                    if m[2] is None:
+                        m[2], m[3][1] = edge, sup[1].copy()
+                    elif _same_plane(edge, m[2]):
+                        m[3][1] |= sup[1]
+                    # else: the two fronts face different ways (an L-shaped worktop);
+                    # the other one keeps its own pixels (no tile over them).
+                break
+        else:
+            merged.append([x_mean, top, edge,
+                           [sup[0].copy(), sup[1].copy() if len(sup) > 1 else None]])
+    out = []
+    for x_mean, top, edge, sup in merged:
+        xs = np.nonzero(sup[0])[1]
+        out.append((float(xs.mean()) if len(xs) else x_mean, top, edge, sup))
+    return out
+
+
+def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
+                    promoted_out: np.ndarray | None = None,
+                    image_bgr: np.ndarray | None = None) -> list[ScanPlane]:
     """Planes of the floor, ceiling, walls and countertops in a labelled room photo.
 
     `labels`: (h, w) uint8 codes of `labels.py`; `geo`: MoGe points of the same photo.
+    `promoted_out`: if given, receives the mask of the countertop pixels the
+    labeller called something else (the object refinement must not swallow them).
+    `image_bgr`: the photo, used to find the worktops the labeller missed.
     """
     rng = np.random.default_rng(0)
     pix = _PixelPoints(geo, labels.shape)
@@ -373,18 +735,21 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry) -> list[ScanPlane]:
     for k, (_, i) in enumerate(order, 1):
         add(f"wall-{k}", "wall", walls[i], supports[i])
 
-    counters = []
-    count, comp, stats, _ = cv2.connectedComponentsWithStats((labels == COUNTERTOP).astype(np.uint8), connectivity=8)
-    for c in sorted(range(1, count), key=lambda c: -stats[c, cv2.CC_STAT_AREA])[:MAX_COUNTERS]:
-        region = comp == c
-        pts = sample_points(geo.points, geo.valid, geo.stride, region).astype(np.float64)
-        fit = _fit_counter(pts, floor, rng)
-        if fit is None:
-            continue
-        top, edge = fit
-        sup = pix.assign(region, [top] + ([edge] if edge is not None else []))
-        if sup[0].any():
-            counters.append((sup[0].nonzero()[1].mean(), top, edge, sup))
+    # The counters the labeller saw, then the other worktops of the same kitchen
+    # (it calls those "cabinet"), which are counters of their own.
+    counters = _fit_counters(labels == COUNTERTOP, geo, floor, rng)
+    if counters and floor is not None and PROMOTE_COUNTER_TOPS:
+        heights = [floor.distance - c[1].distance for c in counters]
+        promoted = _promote_counter_tops(labels, geo, floor, heights, image_bgr, rng)
+        if promoted.any():
+            extra = _fit_counters(promoted, geo, floor, rng)
+            if extra:  # only relabel what really became a counter
+                labels = labels.copy()
+                labels[promoted] = COUNTERTOP
+                counters += extra
+                if promoted_out is not None:
+                    promoted_out[...] = promoted
+    counters = _merge_counters(counters)
     for k, (_, top, edge, sup) in enumerate(sorted(counters, key=lambda c: c[0]), 1):
         add(f"counter-{k}", "countertop", top, sup[0])
         if edge is not None:

@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type Marble, type Room, type Scan, type ScanSurface } from "./api";
+import { api, type Kind, type Marble, type Room, type Scan, type ScanSurface } from "./api";
 import { OwnTileForm } from "./components/OwnTileForm";
-import { Catalogue, type Kind } from "./pages/Catalogue";
-import { parseRoomLink, RoomView, type StoredLayer } from "./pages/RoomView";
+import { Catalogue } from "./pages/Catalogue";
+import { RoomView } from "./pages/RoomView";
 import { ShopUpload } from "./pages/ShopUpload";
 import { Visualize } from "./pages/Visualize";
+import { parseRoomLink, pickRestore, type RoomLink, type StoredLayer } from "./restore";
 import { sessionId } from "./session";
 
 /** The shop's catalogue page lives at #shop; customers never see it (or other customers' tiles). */
-const isShopUrl = () => window.location.hash === "#shop";
+const isShopUrl = () => window.location.hash.startsWith("#shop");
 
 export function App() {
   const [shop, setShop] = useState(isShopUrl);
@@ -36,23 +37,18 @@ export function App() {
     );
   }, []);
   useEffect(refresh, [refresh]);
-  useEffect(() => {
-    const onHash = () => setShop(isShopUrl());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-
-  useEffect(() => {
-    const link = parseRoomLink(window.location.hash);
-    if (!link) return;
+  /** Reopen the room a link points at, with a tile that fits it. */
+  const restoreRoom = useCallback((link: RoomLink) => {
     Promise.all([api.getRoom(link.id), api.listMarbles(sessionId())]).then(
       ([room, mine]) => {
         setProducts(mine);
-        const first = link.layers.map((l) => ({ l, p: mine.find((m) => m.id === l.p) })).find((x) => x.p);
-        const product = first?.p ?? mine[0];
-        if (!product) return;
-        setRestore({ room, layers: link.layers });
-        setPicked({ product, kind: link.kind ?? (first ? first.l.k : (product.surfaces[0] as Kind)) });
+        const choice = pickRestore(mine, link);
+        if (!choice.product || !choice.kind) {
+          setError("This room link needs a tile we can't see. Pick a tile and upload the photo again.");
+          return;
+        }
+        setRestore({ room, layers: choice.layers });
+        setPicked({ product: choice.product, kind: choice.kind });
         setBrowsing(false);
       },
       () => {
@@ -61,6 +57,22 @@ export function App() {
       },
     );
   }, []);
+
+  useEffect(() => {
+    const link = parseRoomLink(window.location.hash);
+    if (link) restoreRoom(link);
+  }, [restoreRoom]);
+
+  useEffect(() => {
+    const onHash = () => {
+      setShop(isShopUrl());
+      // A pasted room link opens its room, not only the shop page.
+      const link = parseRoomLink(window.location.hash);
+      if (link) restoreRoom(link);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [restoreRoom]);
 
   function pick(product: Marble, kind: Kind) {
     setFixing(null);

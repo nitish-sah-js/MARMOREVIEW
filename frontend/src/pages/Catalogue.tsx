@@ -1,6 +1,6 @@
-import type { Marble } from "../api";
+import type { Kind, Marble } from "../api";
 
-export type Kind = "floor" | "wall" | "countertop";
+export type { Kind } from "../api";
 
 interface Props {
   products: Marble[];

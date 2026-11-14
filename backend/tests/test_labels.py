@@ -176,10 +176,9 @@ def test_query_labeler_banded_matches_dense_reference():
     lab = _query_labeler(torch, _QueryModel(torch, cls, masks), id2label)
     h, w = 157, 211
     out = lab.label(np.zeros((h, w, 3), np.uint8))
-    # Dense reference: class scores summed per code, interpolated to full size at once, argmax.
-    scores = labels.semantic_scores(cls, low["m"])
+    # Dense reference: the same code scores, interpolated to full size at once, argmax.
     lut = labels.class_lut(id2label)
-    codes = torch.stack([scores[:, lut == c].sum(1) for c in range(6)], 1)
+    codes = labels.query_code_scores(cls, low["m"], lut, lab.rule)
     full = torch.nn.functional.interpolate(codes, size=(h, w), mode="bilinear", align_corners=False)
     expect = full.argmax(1)[0].numpy()
     assert out.shape == (h, w)
@@ -272,3 +271,93 @@ def test_code_scores_sum_classes_of_one_code():
     assert codes.shape == (1, 6, 1, 2)
     assert torch.allclose(codes[0, labels.OBJECT, 0], torch.tensor([0.6, 0.2]))
     assert labels.upsampled_argmax(codes, 1, 2).tolist() == [[labels.OBJECT, labels.FLOOR]]
+
+
+def _query_scores(torch, rows):
+    """Class logits and mask logits for a few queries.
+
+    `rows` is (query, {class id: probability}); what is left of each query goes to
+    the "no object" class, so the probabilities are the ones the model would
+    give (the app drops that class).
+    """
+    n_q = len(rows)
+    n_c = 4
+    cls = torch.full((1, n_q, n_c + 1), -20.0)
+    for q, dist in rows:
+        for c, p in dist.items():
+            cls[0, q, c] = torch.log(torch.tensor(float(p)))
+        cls[0, q, n_c] = torch.log(torch.tensor(max(1.0 - sum(dist.values()), 1e-12)))
+    masks = torch.full((1, n_q, 1, 1), 20.0)  # every query covers every pixel
+    return cls, masks
+
+
+def test_top1_folding_lets_a_counter_win_over_a_cabinet():
+    """A query that is 58% "counter" and 21% "cabinet" votes for the counter.
+
+    With the summed folding the cabinet share would land in the object bucket,
+    which sums a hundred class probabilities and always wins - that is why a
+    kitchen counter was never recognised as one.
+    """
+    torch = pytest.importorskip("torch")
+    lut = labels.class_lut({0: "wall", 1: "cabinet", 2: "counter", 3: "floor"})
+    cls, masks = _query_scores(torch, [
+        (0, {2: 0.58, 1: 0.21}),   # a counter query that also says cabinet
+        (1, {1: 0.55, 2: 0.10}),   # a cabinet query that also says counter
+    ])
+    codes = labels.query_code_scores(cls, masks, lut, "top1")
+    got = labels.upsampled_argmax(codes, 1, 1)[0, 0]
+    assert got == labels.COUNTERTOP
+    # with the summed folding the object bucket takes the cabinet share and wins
+    summed = labels.query_code_scores(cls, masks, lut, "sum")
+    assert labels.upsampled_argmax(summed, 1, 1)[0, 0] == labels.OBJECT
+
+
+def test_top1_folding_keeps_an_object_beating_a_wall():
+    """The property the app relies on: an object split between "box" and "cabinet"
+    still beats a slightly stronger "wall"."""
+    torch = pytest.importorskip("torch")
+    lut = labels.class_lut({0: "wall", 1: "cabinet", 2: "box", 3: "floor"})
+    cls, masks = _query_scores(torch, [
+        (0, {0: 0.45}),   # a wall
+        (1, {1: 0.30}),   # a cabinet
+        (2, {2: 0.28}),   # a box
+    ])
+    codes = labels.query_code_scores(cls, masks, lut, "top1")
+    got = labels.upsampled_argmax(codes, 1, 1)[0, 0]
+    assert got == labels.OBJECT
+
+
+def test_sum_folding_is_the_old_behaviour():
+    """With queries that do not hedge, both rules agree - and the object bucket
+    gets both object classes, as it always did."""
+    torch = pytest.importorskip("torch")
+    lut = labels.class_lut({0: "wall", 1: "cabinet", 2: "box", 3: "floor"})
+    cls, masks = _query_scores(torch, [
+        (0, {0: 0.45}),
+        (1, {1: 0.30}),
+        (2, {2: 0.28}),
+    ])
+    summed = labels.query_code_scores(cls, masks, lut, "sum")
+    top1 = labels.query_code_scores(cls, masks, lut, "top1")
+    # the summed folding gives the object bucket both object classes
+    assert float(summed[0, labels.OBJECT].sum()) == pytest.approx(0.58, abs=1e-3)
+    assert float(top1[0, labels.OBJECT].sum()) == pytest.approx(0.58, abs=1e-3)
+
+
+def test_folding_rule_reads_the_environment(monkeypatch):
+    monkeypatch.delenv("MARBLE_LABEL_FOLDING", raising=False)
+    assert labels.folding_rule() == "top1"
+    monkeypatch.setenv("MARBLE_LABEL_FOLDING", "sum")
+    assert labels.folding_rule() == "sum"
+
+
+def test_top1_folding_of_a_per_pixel_model():
+    """SegFormer has no queries: its best class per pixel decides."""
+    torch = pytest.importorskip("torch")
+    # pixel 0: wall 0.4, cabinet 0.3, box 0.3 -> the wall (the object loses)
+    # pixel 1: cabinet 0.6, counter 0.4 -> the cabinet
+    probs = torch.tensor([[0.4, 0.0], [0.3, 0.6], [0.3, 0.0], [0.0, 0.4]]).view(1, 4, 1, 2)
+    lut = labels.class_lut({0: "wall", 1: "cabinet", 2: "box", 3: "counter"})
+    codes = labels.code_scores(probs, lut, "top1")
+    assert codes.shape == (1, 6, 1, 2)
+    assert labels.upsampled_argmax(codes, 1, 2).tolist() == [[labels.WALL, labels.OBJECT]]

@@ -1,0 +1,115 @@
+/**
+ * Reopening a room from its link.
+ *
+ * The backend refuses a compose whose product is not offered for the surface
+ * ("X is not offered for wall"), so the link must not restore one: the room
+ * would show an error instead of the room.
+ */
+import { describe, expect, it } from "vitest";
+
+import type { Marble } from "../api";
+import { parseRoomLink, pickRestore, restoreLayers, roomLink, type StoredLayer } from "../restore";
+
+const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => ({
+  id,
+  name,
+  width_mm: 600,
+  height_mm: 600,
+  finish: "polished",
+  image_url: `/files/marbles/${id}.jpg`,
+  surfaces,
+  source: "shop",
+});
+
+const floor = marble("f1", ["floor"], "Floor tile");
+const wall = marble("w1", ["wall"], "Wall tile");
+const both = marble("b1", ["floor", "wall"], "Floor and wall tile");
+const counter = marble("c1", ["countertop"], "Countertop slab");
+
+const look = { layout: "straight", grout_mm: 2, grout_color: "#d8d4cc", rotation_deg: 0 } as const;
+
+describe("pickRestore", () => {
+  it("keeps the link's tile when it is offered for the kind", () => {
+    const choice = pickRestore([wall, floor], { id: "x", kind: "wall", layers: [] });
+    expect(choice.product?.id).toBe("w1");
+    expect(choice.kind).toBe("wall");
+  });
+
+  it("does not restore a tile that is not offered for the kind", () => {
+    // The link names a floor tile for a wall.
+    const choice = pickRestore([floor, wall], { id: "x", kind: "wall", layers: [] });
+    expect(choice.product?.id).toBe("w1");
+    expect(choice.kind).toBe("wall");
+  });
+
+  it("prefers the link's own tile over another one of the same kind", () => {
+    const choice = pickRestore([wall, both], { id: "x", kind: "wall", layers: [] });
+    expect(choice.product?.id).toBe("w1");
+  });
+
+  it("gives up when no tile is offered for the kind", () => {
+    const choice = pickRestore([floor], { id: "x", kind: "wall", layers: [] });
+    expect(choice.product).toBeNull();
+    expect(choice.kind).toBeNull();
+  });
+
+  it("takes the kind from the first layer when the link names none", () => {
+    const layers: StoredLayer[] = [{ k: "wall", p: "w1", t: "all", l: look }];
+    const choice = pickRestore([floor, wall], { id: "x", kind: null, layers });
+    expect(choice.product?.id).toBe("w1");
+    expect(choice.kind).toBe("wall");
+  });
+
+  it("falls back to the tile's own kind when the link names none and has no layers", () => {
+    const choice = pickRestore([counter], { id: "x", kind: null, layers: [] });
+    expect(choice.product?.id).toBe("c1");
+    expect(choice.kind).toBe("countertop");
+  });
+});
+
+describe("restoreLayers", () => {
+  it("skips a layer whose tile is not offered for its kind", () => {
+    const layers: StoredLayer[] = [
+      { k: "wall", p: "f1", t: "all", l: look }, // a floor tile on a wall
+      { k: "floor", p: "f1", t: "all", l: look },
+    ];
+    const out = restoreLayers([floor, wall], layers);
+    expect(out.wall).toBeUndefined();
+    expect(out.floor?.product.id).toBe("f1");
+  });
+
+  it("skips a layer whose tile is not in this browser", () => {
+    const layers: StoredLayer[] = [{ k: "wall", p: "gone", t: "all", l: look }];
+    expect(restoreLayers([wall], layers).wall).toBeUndefined();
+  });
+
+  it("keeps a layer that fits", () => {
+    const layers: StoredLayer[] = [{ k: "wall", p: "b1", t: "wall-1", l: look }];
+    const out = restoreLayers([both], layers);
+    expect(out.wall?.product.id).toBe("b1");
+    expect(out.wall?.target).toBe("wall-1");
+  });
+});
+
+describe("the room link", () => {
+  it("round-trips", () => {
+    const layers: StoredLayer[] = [{ k: "wall", p: "b1", t: "all", l: look }];
+    const link = roomLink("0123456789abcdef", "wall", layers);
+    expect(link.startsWith("#room=0123456789abcdef")).toBe(true);
+    const parsed = parseRoomLink(link);
+    expect(parsed?.id).toBe("0123456789abcdef");
+    expect(parsed?.kind).toBe("wall");
+    expect(parsed?.layers[0].p).toBe("b1");
+  });
+
+  it("survives a broken layers part", () => {
+    const parsed = parseRoomLink("#room=0123456789abcdef&layers=not-json");
+    expect(parsed?.id).toBe("0123456789abcdef");
+    expect(parsed?.layers).toEqual([]);
+  });
+
+  it("is not a room link", () => {
+    expect(parseRoomLink("#shop")).toBeNull();
+    expect(parseRoomLink("")).toBeNull();
+  });
+});

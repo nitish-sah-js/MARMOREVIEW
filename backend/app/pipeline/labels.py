@@ -61,11 +61,75 @@ def semantic_scores(class_logits, mask_logits):
     return torch.einsum("bqc,bqhw->bchw", p_cls, mask_logits.float().sigmoid())
 
 
-def code_scores(probs, lut: np.ndarray):
+def folding_rule() -> str:
+    """How the model's classes become the app's six codes ("sum" or "top1").
+
+    "sum"  - every class votes for its code and the classes of a code are added up.
+    "top1" - every query votes for the code of its best class, with that class's
+              probability; the classes the query hedges with are dropped. This is
+              the default: with "sum" the object bucket (a hundred class
+              probabilities added up) always wins, and a kitchen counter - which
+              the model calls "cabinet" and "counter" at the same time - is never
+              recognised as one. Set MARBLE_LABEL_FOLDING=sum to go back.
+    """
+    return "top1" if os.environ.get("MARBLE_LABEL_FOLDING", "top1").strip().lower() in ("top1", "best", "one") else "sum"
+
+
+def query_code_scores(class_logits, mask_logits, lut, rule: str = "sum"):
+    """The six code scores of a mask-classification model (Mask2Former, OneFormer).
+
+    "sum"  - every class votes for its code (the classes of a code are added up:
+              an object split between "box" and "cabinet" still beats a slightly
+              stronger "wall").
+    "top1" - every QUERY votes for the code of its best class, with that class's
+              probability; the classes the query hedges with are dropped. Without
+              this a kitchen counter is never recognised as one: the model calls
+              the unit "cabinet" (0.88) and "counter" (0.85) at the same time, and
+              the object bucket - which sums a hundred class probabilities - always
+              wins. A query whose best class is an object class still votes with
+              its whole object mass, so "box + cabinet" keeps beating a wall.
+    """
+    import torch
+
+    p_cls = class_logits.float().softmax(-1)[..., :-1]  # (B, Q, C)
+    p_mask = mask_logits.float().sigmoid()                # (B, Q, h, w)
+    if rule != "top1":
+        return code_scores(semantic_scores(class_logits, mask_logits), lut)
+
+    b, q, _ = p_cls.shape
+    lut_t = torch.as_tensor(np.asarray(lut), device=p_cls.device)
+    best = p_cls.argmax(-1)                                        # (B, Q)
+    weight = p_cls.gather(-1, best[..., None])[..., 0]              # (B, Q)
+    codes = lut_t[best].long()                                     # (B, Q)
+    is_obj = codes == OBJECT
+    if bool(is_obj.any()):
+        # a query whose best class is an object class votes with its whole object mass
+        obj_mass = (p_cls * (lut_t == OBJECT)).sum(-1)
+        weight = torch.where(is_obj, obj_mass, weight)
+    contrib = (weight[:, :, None, None] * p_mask).reshape(b, q, -1)  # (B, Q, h*w)
+    idx = codes[:, :, None].expand(b, q, contrib.shape[-1])
+    out = torch.zeros((b, OBJECT + 1, contrib.shape[-1]), device=p_mask.device, dtype=torch.float32)
+    out.scatter_add_(1, idx, contrib)
+    return out.view(b, OBJECT + 1, *p_mask.shape[-2:])
+
+
+def code_scores(probs, lut: np.ndarray, rule: str = "sum"):
     """(B, 6, h, w) score per label code: the class probabilities `probs` (B, C, h, w)
     summed over the classes `lut` folds into each code. An object split between
-    "box" and "cabinet" thus still beats a slightly stronger single "wall"."""
+    "box" and "cabinet" thus still beats a slightly stronger single "wall".
+
+    With "top1" (a per-pixel model like SegFormer) the best class decides instead:
+    the code it maps to gets its probability, the others get nothing.
+    """
     import torch
+
+    if rule == "top1":
+        best = probs.argmax(1)                                             # (B, h, w)
+        val = probs.gather(1, best.unsqueeze(1)).squeeze(1)                # (B, h, w)
+        code = torch.as_tensor(np.asarray(lut), device=probs.device).long()[best]  # (B, h, w)
+        out = torch.zeros((probs.shape[0], OBJECT + 1) + tuple(probs.shape[-2:]),
+                          device=probs.device, dtype=torch.float32)
+        return out.scatter_(1, code.unsqueeze(1), val.unsqueeze(1))
 
     idx = torch.from_numpy(lut[: probs.shape[1]].astype(np.int64)).to(probs.device)
     out = torch.zeros((probs.shape[0], OBJECT + 1, *probs.shape[2:]), dtype=probs.dtype, device=probs.device)
@@ -100,6 +164,8 @@ class _Labeler:
     subclasses load the model (`_load`) and turn the input into class scores (`_scores`)."""
 
     name = "?"
+    rule = "top1"  # how the classes become the six codes (the class default; the
+    # instance sets it from MARBLE_LABEL_FOLDING)
 
     def __init__(self, model_id: str):
         import torch
@@ -116,8 +182,9 @@ class _Labeler:
             self.device, self.dtype, self.model = "cpu", torch.float32, model.float()
         self._on = self.device  # where the model is now (the CPU during a fallback)
         self.lut = class_lut({int(k): v for k, v in model.config.id2label.items()})
+        self.rule = folding_rule()
         self._lock = threading.Lock()
-        log.info("Label model loaded (%s) on %s", model_id, self.device)
+        log.info("Label model loaded (%s) on %s, folding: %s", model_id, self.device, self.rule)
 
     def _load(self, model_id: str, dtype):
         raise NotImplementedError
@@ -125,6 +192,10 @@ class _Labeler:
     def _scores(self, x):
         """(1, C, hi, wi) class probabilities of the normalised image `x` (1, 3, H, W)."""
         raise NotImplementedError
+
+    def _code_scores(self, x):
+        """(1, 6, hi, wi) score per label code. The default folds the class scores."""
+        return code_scores(self._scores(x), self.lut, self.rule)
 
     def _move(self, device, dtype) -> None:
         if self._on != device:
@@ -134,8 +205,8 @@ class _Labeler:
     def _classes(self, x, h: int, w: int, device, dtype) -> np.ndarray:
         self._move(device, dtype)
         with self.torch.inference_mode():
-            probs = self._scores(x.to(device, dtype)).float()
-            return upsampled_argmax(code_scores(probs, self.lut), h, w)
+            codes = self._code_scores(x.to(device, dtype)).float()
+            return upsampled_argmax(codes, h, w)
 
     def _classes_with_fallback(self, x, h: int, w: int) -> np.ndarray:
         """On the GPU, retried once after a CUDA OOM; after a second one this photo is
@@ -199,6 +270,10 @@ class Mask2FormerLabeler(_Labeler):
         out = self.model(pixel_values=x)
         return semantic_scores(out.class_queries_logits, out.masks_queries_logits)
 
+    def _code_scores(self, x):
+        out = self.model(pixel_values=x)
+        return query_code_scores(out.class_queries_logits, out.masks_queries_logits, self.lut, self.rule)
+
 
 class OneFormerLabeler(_Labeler):
     """OneFormer, run with the "semantic" task token; scores as Mask2Former's."""
@@ -218,6 +293,10 @@ class OneFormerLabeler(_Labeler):
     def _scores(self, x):
         out = self.model(pixel_values=x, task_inputs=self.task_inputs.to(x.device))
         return semantic_scores(out.class_queries_logits, out.masks_queries_logits)
+
+    def _code_scores(self, x):
+        out = self.model(pixel_values=x, task_inputs=self.task_inputs.to(x.device))
+        return query_code_scores(out.class_queries_logits, out.masks_queries_logits, self.lut, self.rule)
 
 
 def labeler_class(model_id: str) -> type[_Labeler]:

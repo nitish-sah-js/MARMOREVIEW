@@ -387,12 +387,18 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
         cut = 1.0 - object_alpha(image_bgr, labels, {OBJECT})
         k3 = np.ones((3, 3), np.uint8)
         for group in groups.values():
+            # The region is the labelled region the counter's surface lies in: the
+            # label knows where the countertop is, the depth only how big it is.
+            # (A countertop the labeller called "cabinet" and the geometry
+            # promoted has no label of its own; its support is the region then.)
             touched = np.unique(comp[counter & np.logical_or.reduce([p.support for p in group])])
             region = np.isin(comp, touched[touched > 0])
             if not region.any():
+                region = np.logical_or.reduce([p.support for p in group])
+            if not region.any():
                 continue
-            # The outline is the label; its outermost pixel ring is softened following
-            # the photo, so no alpha falls outside the label.
+            # The outline is the region; its outermost pixel ring is softened following
+            # the photo, so no alpha falls outside it.
             soft = np.clip(guided_filter(image_bgr, region.astype(np.float32)), 0.0, 1.0)
             rim = region & ~cv2.erode(region.astype(np.uint8), k3).astype(bool)
             outline = np.where(rim, soft, region.astype(np.float32))

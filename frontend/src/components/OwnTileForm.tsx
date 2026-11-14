@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Marble } from "../api";
+import { api, type Marble, type Surface } from "../api";
 import { downscaleImage } from "../image";
 import { sessionId } from "../session";
 
@@ -24,7 +24,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   // Kept as typed text so the fields can be emptied while editing.
   const [width, setWidth] = useState("600");
   const [height, setHeight] = useState("600");
-  const [surface, setSurface] = useState<"floor" | "wall">("floor");
+  const [surface, setSurface] = useState<Surface>("floor");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sizeOk = [width, height].every((v) => v.trim() !== "" && Number(v) >= MIN_MM && Number(v) <= MAX_MM);
@@ -91,7 +91,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
         </label>
       </div>
       <div className="seg-buttons">
-        {(["floor", "wall"] as const).map((s) => (
+        {(["floor", "wall", "countertop"] as Surface[]).map((s) => (
           <button type="button" key={s} className={surface === s ? "active" : ""} onClick={() => setSurface(s)}>
             {s}
           </button>

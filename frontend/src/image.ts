@@ -15,3 +15,19 @@ export async function downscaleImage(file: File, maxSide = 1600): Promise<Blob> 
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not encode image"))), "image/jpeg", 0.9),
   );
 }
+
+/**
+ * Load an image; resolves true when it loaded, false when it did not.
+ *
+ * The result of a compose is shown only if its image really loads: a URL that
+ * 404s must not become the result (the customer would get a broken picture and
+ * a Download button that saves it).
+ */
+export function preloadImage(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
+    img.src = url;
+  });
+}

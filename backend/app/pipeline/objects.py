@@ -324,16 +324,24 @@ def _edge_steps(crop: np.ndarray, label: np.ndarray, cut: np.ndarray, wide: np.n
 
 
 def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
-                   geo: RoomGeometry | None = None, planes=None) -> np.ndarray:
+                   geo: RoomGeometry | None = None, planes=None,
+                   protect: np.ndarray | None = None) -> np.ndarray:
     """Labels with every OBJECT region next to a tileable surface redrawn at full
     resolution (a copy). `refiner`: `SamRefiner` / `ClassicRefiner` (default); the
     classical one also redoes whatever SAM gets wrong. `geo` + `planes` (the room's
     fitted `ScanPlane`s): evidence for dropping labelled pixels deeper than
-    FREE_REMOVE_PX; without them only that outer ring can be dropped."""
+    FREE_REMOVE_PX; without them only that outer ring can be dropped.
+    `protect`: pixels the refinement must not touch - a countertop's top that the
+    labeller called "cabinet" and the geometry promoted must not be swallowed by
+    the cabinet's outline again."""
     t0 = time.perf_counter()
     classic = ClassicRefiner()
     refiner = refiner or classic
     band = band_px(labels.shape)
+    if protect is not None and protect.any():
+        # the protected pixels are not part of any object region
+        labels = labels.copy()
+        labels[protect] = COUNTERTOP
     regions, rest = _regions(labels, band)
     if not regions and not rest.any():
         return labels
@@ -406,6 +414,8 @@ def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
             out[closer] = code
             best[closer] = d[closer]
     out[added] = OBJECT
+    if protect is not None and protect.any():
+        out[protect] = COUNTERTOP  # a promoted countertop's top is not furniture
     n = {name: via.count(name) for name in (refiner.name, classic.name)}
     log.info("objects: %d regions (%s, kept as labelled %d; %d in tiles), band %d px, %+d object px, %.2fs",
              len(regions), ", ".join(f"{k} {v}" for k, v in n.items()), via.count(None), tiled, band,

@@ -43,8 +43,8 @@ export function rectangleAspect(quad: Pt[], f: number, imgW: number, imgH: numbe
   return n2 < 1e-12 ? 1 : Math.min(20, Math.max(0.05, col(0) / n2));
 }
 
-const MIN_QUAD_EDGE_PX = 8;
-const MIN_QUAD_CORNER_SIN = Math.sin((15 * Math.PI) / 180); // corner angles 15..165 degrees
+export const MIN_QUAD_EDGE_PX = 8;
+export const MIN_QUAD_CORNER_SIN = Math.sin((15 * Math.PI) / 180); // corner angles 15..165 degrees
 
 /** Convex, clockwise on screen (tl, tr, br, bl) and not a sliver; mirrors quad_is_valid in geometry.py. */
 export function quadIsValid(q: Pt[]): boolean {
@@ -91,8 +91,22 @@ export interface GridSpec {
   offsetMm?: Pt; // plane (u, v) of the tile grid's origin, as render.py's offset_mm
 }
 
-/** Tile joints inside the quad as image-space segments, laid out exactly like texture.py / render.py. */
+/** Tile joints inside the quad as image-space segments, laid out exactly like texture.py / render.py.
+ *
+ * A continuous slab has no joints: the backend blends its edges into one seamless
+ * sheet (texture.py's `make_seamless`), so the render shows none either. */
 export function gridSegments(g: GridSpec, maxSegments = 600): [Pt, Pt][] {
+  if (g.layout === "continuous") return [];
+  return _segments(g, g.layout, maxSegments);
+}
+
+/** Where the slab's pattern repeats: a grid of the tile's size, always. It is the
+ * guide the continuous layout has instead of joints (it has none). */
+export function periodSegments(g: GridSpec, maxSegments = 600): [Pt, Pt][] {
+  return _segments(g, "straight", maxSegments);
+}
+
+function _segments(g: GridSpec, layout: Layout, maxSegments: number): [Pt, Pt][] {
   const H = rectToQuad(g.widthMm, g.heightMm, g.quad);
   const a = (g.rotationDeg * Math.PI) / 180;
   const [ca, sa] = [Math.cos(a), Math.sin(a)];
@@ -111,7 +125,7 @@ export function gridSegments(g: GridSpec, maxSegments = 600): [Pt, Pt][] {
   const { tileW: tw, tileH: th } = g;
   if ((s1 - s0) / tw + (t1 - t0) / th > maxSegments) return out;
   for (let k = Math.floor(t0 / th); k * th <= t1; k++) add([s0, k * th], [s1, k * th]);
-  if (g.layout === "staggered") {
+  if (layout === "staggered") {
     for (let k = Math.floor(t0 / th); k * th <= t1; k++) {
       const shift = ((k % 2) + 2) % 2 ? tw / 2 : 0;
       for (let j = Math.floor((s0 - shift) / tw); j * tw + shift <= s1; j++) {

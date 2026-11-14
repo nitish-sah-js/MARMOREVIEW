@@ -69,22 +69,41 @@ def order_quad(pts: np.ndarray) -> np.ndarray:
 
 MIN_QUAD_EDGE_PX = 8.0
 MIN_QUAD_CORNER_SIN = np.sin(np.radians(15))  # corner angles 15..165 degrees
+# A countertop's edge is a slab 40 mm thick seen from the side: a few pixels wide in
+# the photo, and a legitimate rectangle. It gets its own minimum edge length.
+MIN_EDGE_QUAD_PX = 3.0
+# A worktop seen at a grazing angle is a legitimate rectangle with shallow
+# corners (a 52 x 47 px quad can be a 3 m counter seen nearly edge-on). The
+# corner test must reject a *folded* quad, not a shallow one; only a corner that
+# is nearly straight is degenerate.
+MIN_QUAD_CORNER_SIN_SHALLOW = np.sin(np.radians(4))
 
 
-def quad_is_valid(quad) -> bool:
+def quad_is_valid(quad, min_edge_px: float = MIN_QUAD_EDGE_PX) -> bool:
     """Convex, in tl, tr, br, bl (clockwise on screen) order, and not a sliver.
 
     Crossed or mirrored quads give a homography that folds the plane; nearly
-    flat corners give a meaningless perspective (and real size).
+    flat corners give a meaningless perspective (and real size). `min_edge_px`
+    is the shortest edge allowed: a countertop's edge is only a few pixels wide.
+
+    The corners must all turn the same way *and* the way the app's quads do (the
+    cross products are positive: tl, tr, br, bl in screen coordinates, y down).
+    A mirrored quad is convex too, but it folds the plane. A shallow corner is
+    allowed, because a surface seen edge-on is a thin, legitimate rectangle.
     """
     q = np.asarray(quad, np.float64).reshape(4, 2)
     e = np.roll(q, -1, 0) - q
     nxt = np.roll(e, -1, 0)
     length = np.linalg.norm(e, axis=1)
-    if (length < MIN_QUAD_EDGE_PX).any():
+    if (length < min_edge_px).any():
         return False
     cross = e[:, 0] * nxt[:, 1] - e[:, 1] * nxt[:, 0]
-    return bool((cross > MIN_QUAD_CORNER_SIN * length * np.roll(length, -1)).all())
+    # all the corners turn the same way, the way that makes a convex quad
+    if not (cross > 0).all():
+        return False
+    # and none of them is degenerate (a corner folded back on itself)
+    sine = np.abs(cross) / (length * np.roll(length, -1))
+    return bool((sine > MIN_QUAD_CORNER_SIN_SHALLOW).all())
 
 
 def quad_homography(quad: np.ndarray, width_mm: float, height_mm: float) -> np.ndarray:
@@ -426,11 +445,20 @@ def fit_plane(
     return n, d, float(best_inl.mean())
 
 
-def sample_points(points: np.ndarray, valid: np.ndarray, stride: int, mask: np.ndarray) -> np.ndarray:
-    """3D points (stored at `stride`) that fall well inside `mask`."""
-    k = max(3, int(0.01 * max(mask.shape)) | 1)
-    inner = cv2.erode(mask.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
-    if inner.sum() < 0.2 * mask.sum():
+def sample_points(points: np.ndarray, valid: np.ndarray, stride: int, mask: np.ndarray,
+                  erode: bool = True) -> np.ndarray:
+    """3D points (stored at `stride`) that fall well inside `mask`.
+
+    `erode=False` takes the points of the mask as they are: a surface thinner
+    than the erosion (a countertop's slab edge is 40 mm, a few pixels in the
+    photo) would lose all of its points.
+    """
+    if erode:
+        k = max(3, int(0.01 * max(mask.shape)) | 1)
+        inner = cv2.erode(mask.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+        if inner.sum() < 0.2 * mask.sum():
+            inner = mask
+    else:
         inner = mask
     sub = inner[::stride, ::stride][: points.shape[0], : points.shape[1]]
     keep = sub & valid[: sub.shape[0], : sub.shape[1]]
@@ -493,7 +521,8 @@ def _surface_frame(
     return origin, e_u, e_v
 
 
-def _quad_from_homography(H: np.ndarray, mask: np.ndarray, lo: float, hi: float):
+def _quad_from_homography(H: np.ndarray, mask: np.ndarray, lo: float, hi: float,
+                          min_edge_px: float = MIN_QUAD_EDGE_PX):
     """Rectangle spanning the lo..hi percentiles of the mask in plane coordinates."""
     ys, xs = np.nonzero(mask)
     pts = np.column_stack([xs, ys, np.ones_like(xs)]).astype(np.float64)
@@ -513,17 +542,17 @@ def _quad_from_homography(H: np.ndarray, mask: np.ndarray, lo: float, hi: float)
         # Corners must stay on screen (or the user cannot drag them) and the
         # quad must pass the render validation; a smaller area is less extreme.
         on_screen = (quad >= 0).all() and (quad[:, 0] <= w).all() and (quad[:, 1] <= h).all()
-        if on_screen and quad_is_valid(quad):
+        if on_screen and quad_is_valid(quad, min_edge_px):
             break
         cu, cv, k = (u0 + u1) / 2, (v0 + v1) / 2, 0.9 / 2
         u0, u1, v0, v1 = cu - (u1 - u0) * k, cu + (u1 - u0) * k, cv - (v1 - v0) * k, cv + (v1 - v0) * k
     return quad, float(u1 - u0), float(v1 - v0), float(full_u[1] - full_u[0])
 
 
-def _plane_from_frame(surface, K, mask, frame, source, f) -> Plane:
+def _plane_from_frame(surface, K, mask, frame, source, f, min_edge_px: float = MIN_QUAD_EDGE_PX) -> Plane:
     H = plane_homography(K, *frame)
     lo, hi = (10, 90) if surface == "wall" else (25, 75)
-    quad, w_mm, h_mm, full_w = _quad_from_homography(H, mask, lo, hi)
+    quad, w_mm, h_mm, full_w = _quad_from_homography(H, mask, lo, hi, min_edge_px)
     if surface == "wall" and source != "points":
         # No measured distance: assume the visible wall is a typical room width.
         s = DEFAULT_WALL_WIDTH_MM / max(full_w, 1e-6)
@@ -547,12 +576,15 @@ def plane_from_points(
 def plane_from_fit(
     image_bgr: np.ndarray, mask: np.ndarray, surface: str, f: float, normal: np.ndarray, distance: float,
     down: np.ndarray | None = None, grid_dir: np.ndarray | None = None,
+    min_edge_px: float = MIN_QUAD_EDGE_PX,
 ) -> Plane | None:
     """Editable quad for a known plane {X : normal @ X == distance} (mm, camera frame,
     distance > 0) under the mask, or None if implausible for `surface`.
 
     `down` (gravity, used by walls) and `grid_dir` (direction the tile rows run away
-    from, used by horizontal surfaces) default to the vanishing-point estimate."""
+    from, used by horizontal surfaces) default to the vanishing-point estimate.
+    `min_edge_px`: how short an edge of the quad may be (a countertop's edge is
+    only a few pixels wide)."""
     normal = np.asarray(normal, np.float64)
     h, w = mask.shape
     K = intrinsics(f, w, h)
@@ -569,7 +601,7 @@ def plane_from_fit(
         down = normal
         grid = grid_dir if grid_dir is not None else estimate_camera(image_bgr, mask, surface, f, True).grid_dir
     frame = _surface_frame(surface, K, mask, down, grid, normal, distance)
-    return _plane_from_frame(surface, K, mask, frame, "points", f)
+    return _plane_from_frame(surface, K, mask, frame, "points", f, min_edge_px)
 
 
 def auto_plane(

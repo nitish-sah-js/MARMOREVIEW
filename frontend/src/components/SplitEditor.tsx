@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepSense, keyAt, MAX_LINES, partMap, type PartInfo, type SplitLine } from "../partition";
+import { fitScale } from "../scale";
 
 export type SplitTool = "draw" | "pick";
 
@@ -138,7 +139,7 @@ export function SplitEditor(props: Props) {
     const ctx = c.getContext("2d")!;
     ctx.drawImage(img, 0, 0, width, height);
     if (overlay) ctx.drawImage(overlay, 0, 0);
-    const scale = width / (c.getBoundingClientRect().width || width);
+    const scale = fitScale(width, c.getBoundingClientRect().width);
     if (map && lines.length) {
       ctx.font = `bold ${Math.round(18 * scale)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
@@ -232,12 +233,12 @@ export function SplitEditor(props: Props) {
 
   /** image px per screen px */
   function scale(): number {
-    return width / (canvasRef.current!.getBoundingClientRect().width || width);
+    return fitScale(width, canvasRef.current!.getBoundingClientRect().width);
   }
 
   function toImage(e: React.PointerEvent): [number, number] {
     const r = canvasRef.current!.getBoundingClientRect();
-    const s = width / r.width;
+    const s = fitScale(width, r.width);
     return [Math.min(width, Math.max(0, (e.clientX - r.left) * s)), Math.min(height, Math.max(0, (e.clientY - r.top) * s))];
   }
 
@@ -327,6 +328,11 @@ export function SplitEditor(props: Props) {
   function onPointerMove(e: React.PointerEvent) {
     const p = toImage(e);
     if (drag) {
+      if (busy) {
+        // A save took over: the line stays where it was.
+        setDrag(null);
+        return;
+      }
       const moved = drag.moved || Math.hypot(p[0] - drag.from[0], p[1] - drag.from[1]) >= DRAG_START * scale();
       if (moved) setDrag({ ...drag, moved, line: dragged(drag, p) });
       return;
@@ -346,6 +352,12 @@ export function SplitEditor(props: Props) {
     const d = drag;
     if (!d) return;
     setDrag(null);
+    if (busy) {
+      // A save took over while the line was being dragged: the line keeps the
+      // place it had (the server has the old one).
+      setDropped(null);
+      return;
+    }
     if (!d.moved) {
       tap(d.from); // a tap on a line: what a tap does anywhere
       return;

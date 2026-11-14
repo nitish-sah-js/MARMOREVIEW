@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type ComposeLayer, type Marble, type Room, type Scan, type ScanSurface } from "../api";
-import { AdjustPanel, type Look } from "../components/AdjustPanel";
+import { api, type ComposeLayer, type Kind, type Look, type Marble, type Room, type Scan, type ScanSurface } from "../api";
+import { AdjustPanel } from "../components/AdjustPanel";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { SplitEditor, type SplitTool } from "../components/SplitEditor";
 import { SurfaceChips } from "../components/SurfaceChips";
 import { MAX_LINES, partsAfterAdd, partsAfterRemove, snapLine, type PartInfo, type SplitLine } from "../partition";
-import { downscaleImage } from "../image";
-import { KINDS, type Kind } from "./Catalogue";
+import { preloadImage } from "../image";
+import { restoreLayers, roomLink, type StoredLayer } from "../restore";
+import { prepareRoomUpload } from "../roomUpload";
+import { KINDS } from "./Catalogue";
+
+export type { StoredLayer } from "../restore";
 
 interface Layer {
   product: Marble;
@@ -22,31 +26,6 @@ interface SplitState {
   parts: Record<string, string | null>;
 }
 const SPLIT_HISTORY = 50; // undo steps kept
-
-/** A layer as kept in the room's link (#room=…&layers=…). */
-export interface StoredLayer {
-  k: Kind;
-  p: string; // product id
-  t: "all" | string;
-  l: Look;
-}
-
-/** The room's link: the room and its layers, so a reload (or the link) reopens it. */
-export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[]): string {
-  return `#room=${roomId}&kind=${kind}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
-}
-
-export function parseRoomLink(hash: string): { id: string; kind: Kind | null; layers: StoredLayer[] } | null {
-  const m = hash.match(/^#room=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?(?:&layers=(.*))?$/);
-  if (!m) return null;
-  const kind = (m[2] as Kind | undefined) ?? null;
-  try {
-    const layers = m[3] ? (JSON.parse(decodeURIComponent(m[3])) as StoredLayer[]) : [];
-    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [] };
-  } catch {
-    return { id: m[1], kind, layers: [] };
-  }
-}
 
 interface Props {
   products: Marble[];
@@ -75,14 +54,6 @@ function defaultLook(kind: Kind): Look {
   };
 }
 
-function preload(url: string): Promise<void> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = img.onerror = () => resolve();
-    img.src = url;
-  });
-}
-
 /** Customer result screen: one room photo, the picked tiles laid automatically. */
 export function RoomView({ products, initial, onFix, scanPatch, restore }: Props) {
   const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
@@ -90,10 +61,12 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   const [scanning, setScanning] = useState(false);
   const [layers, setLayers] = useState<Layers>(() => {
     if (restore) {
+      // A layer whose tile is not offered for its kind (or not in this browser)
+      // is left out: the server refuses it, so the room would show an error.
       const out: Layers = {};
-      for (const s of restore.layers) {
-        const product = products.find((p) => p.id === s.p);
-        if (product && ORDER.includes(s.k)) out[s.k] = { product, look: s.l ?? defaultLook(s.k), target: s.t ?? "all" };
+      for (const [k, l] of Object.entries(restoreLayers(products, restore.layers))) {
+        const kind = k as Kind;
+        out[kind] = { product: l.product, look: l.look ?? defaultLook(kind), target: l.target };
       }
       if (Object.keys(out).length) return out;
     }
@@ -170,6 +143,9 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
       const found = room.scan.surfaces.filter((s) => s.kind === k);
       if (!layer || found.length === 0) continue;
       const one = found.find((s) => s.id === layer.target);
+      // A layer that named one surface must not quietly become all of them:
+      // the surface it named is gone, so the layer is left out.
+      if (layer.target !== "all" && !one) continue;
       out.push({ surface_ids: one ? [one.id] : found.map((s) => s.id), marble_id: layer.product.id, ...layer.look });
     }
     return out;
@@ -188,7 +164,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
     const timer = setTimeout(async () => {
       try {
         const { image_url } = await api.compose(room.id, composeLayers);
-        await preload(image_url);
+        if (!(await preloadImage(image_url))) throw new Error("The result image could not be loaded");
         if (seq !== requestSeq.current) return;
         setResult(image_url);
         setComposeError(null);
@@ -207,13 +183,13 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
     setError(null);
     setComposeError(null);
     try {
-      const blob = await downscaleImage(file);
+      const { blob, form } = await prepareRoomUpload(file);
       if (seq !== photoSeq.current) return;
       setPhoto(URL.createObjectURL(blob));
       setRoom(null);
       setResult(null);
       setScanning(true);
-      const created = await api.createRoom(new File([blob], "room.jpg", { type: "image/jpeg" }));
+      const created = await api.createRoom(form);
       if (seq === photoSeq.current) setRoom(created);
     } catch (e) {
       if (seq === photoSeq.current) setError(`We couldn't use this photo: ${(e as Error).message}`);
@@ -268,7 +244,8 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   }, [splitting, splitTarget]);
   useEffect(() => setSelectedPart(null), [kind, splitTarget?.id]);
   // The surface's alpha as stored; a new version whenever the scan changes (a fix).
-  const maskVersion = useMemo(() => Date.now(), [room?.scan]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [maskVersion, setMaskVersion] = useState(0);
+  useEffect(() => setMaskVersion((v) => v + 1), [room?.scan]);
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
   // Lines snap to the surface's own directions (its vertical / horizontal) when close.
@@ -285,7 +262,12 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   /** Saves the surface's lines and part tiles; `how` says what it does to the history
    * (only a save the server took changes it). One save at a time: others are dropped. */
   async function saveSplit(lines: SplitLine[], parts: Record<string, string | null>, how: "do" | "undo" | "redo" = "do") {
-    if (!room || !splitTarget || splitBusy.current) return;
+    if (!room || !splitTarget) return;
+    if (splitBusy.current) {
+      // A save is on its way: say so instead of dropping the edit silently.
+      setSplitError("Still saving the last change — try again in a moment.");
+      return;
+    }
     splitBusy.current = true;
     const before: SplitState = { lines: splitTarget.splits, parts: splitTarget.parts };
     const surfaceId = splitTarget.id;
@@ -414,7 +396,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
         <div className={"stage-frame" + (composeError && result ? " stale" : "")}>
           {room && splitting && splitTarget ? (
             <SplitEditor
-              imageUrl={result ?? room.image_url}
+              imageUrl={room.image_url}
               maskUrl={`/files/scans/${room.id}/${splitTarget.id}.png?v=${maskVersion}`}
               width={room.width}
               height={room.height}
@@ -471,6 +453,11 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
               Select it by hand
             </button>
           </div>
+        )}
+        {room && scanOk && active && (
+          <p className="hint">
+            The tile size is estimated from the photo. Fix a surface to measure an edge you know and get the exact size.
+          </p>
         )}
         {error && !scanning && (
           <div className="notice failed" role="alert">
@@ -642,6 +629,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
               key={p.id}
               className={"tray-item" + (trayActive(p.id) ? " active" : "")}
               aria-pressed={trayActive(p.id)}
+              disabled={savingSplit}
               onClick={() => (splitting && selectedPart ? setPartTile(selectedPart, p.id) : pickProduct(p))}
               title={`${p.name} · ${p.width_mm}×${p.height_mm} mm`}
             >

@@ -79,6 +79,46 @@ def test_countertop_top_and_edge():
     assert not ((top.support | edge.support) & (s.labels != COUNTERTOP)).any()
 
 
+def test_countertop_edge_is_a_slab_not_the_cabinet():
+    """The edge of a countertop is its 40 mm slab, not the cabinet below it.
+
+    Fitted to the cabinet, the "edge" is 700 mm of furniture and the counter
+    renders as a thick slab sticking out over the cabinet.
+    """
+    s = Scene(pitch_deg=25, yaw_deg=10, counter=(-1500.0, 1500.0, 1800.0, 2600.0, 500.0))
+    geo = s.geometry(noise=0.004)
+    planes = layout.fit_room_planes(s.labels, geo)
+    by_id = _by_id(planes)
+    assert "counter-1-edge" in by_id
+    top, edge, floor = by_id["counter-1"], by_id["counter-1-edge"], by_id["floor"]
+    # The edge is the slab's front (z0 = 1800). The cabinet's front is 30 mm behind it
+    # (the overhang) and its whole face is 700 mm of furniture.
+    assert edge.distance == pytest.approx(1800.0, abs=15.0)
+    assert floor.distance - top.distance == pytest.approx(s.cam_h - 500.0, rel=0.03)
+    # the cabinet below is furniture: it is not part of the counter
+    assert (by_id["counter-1"].support & (s.labels == OBJECT)).sum() == 0
+
+
+def test_a_worktop_split_by_an_object_is_one_surface():
+    """A sink or a tall bottle in the middle of a worktop cuts the labeller's region
+    into two pieces. They are one plane, so they are one surface: as two, each gets
+    its own tile grid and the pattern jumps where they meet."""
+    s = Scene(pitch_deg=25, yaw_deg=10, counter=(-1500.0, 1500.0, 1800.0, 2600.0, 500.0),
+              obj=(-200.0, 200.0, 1750.0, 2650.0, 450.0))
+    geo = s.geometry(noise=0.004)
+    # the object cuts the countertop's region in two
+    region = s.labels == COUNTERTOP
+    count, _ = cv2.connectedComponents(region.astype(np.uint8))
+    assert count == 3  # the worktop's two pieces (the background counts as one)
+
+    planes = layout.fit_room_planes(s.labels, geo)
+    counters = [p for p in planes if p.kind == "countertop"]
+    assert [p.id for p in counters] == ["counter-1"]
+    # the surface covers the worktop's top on both sides of the object
+    top = s.part == Scene.C_TOP
+    assert counters[0].support[top].mean() > 0.9
+
+
 def test_ceiling_found():
     s = Scene(pitch_deg=0, yaw_deg=10, ceiling_y=-1300.0)
     planes = layout.fit_room_planes(s.labels, s.geometry(noise=0.004))
@@ -161,10 +201,11 @@ def _heights(scene, planes):
 
 
 def test_cabinet_labelled_wall_is_not_a_wall():
-    # The kitchen case: the counter body (a box in front of both walls) labelled WALL.
+    # The kitchen case: the cabinet under the counter (a box in front of both walls)
+    # labelled WALL instead of object.
     s = Scene(yaw_deg=30, side_wall_x=-2000.0, counter=(-1700.0, 1200.0, 3600.0, 4400.0, 500.0))
     labels = s.labels.copy()
-    body = labels == COUNTERTOP
+    body = labels == OBJECT  # the cabinet
     labels[body] = WALL
     geo = s.geometry(noise=0.004)
     planes = layout.fit_room_planes(labels, geo)
@@ -181,7 +222,9 @@ def test_cabinet_labelled_wall_is_not_a_wall():
     assert not (walls & inside).any()
     assert (out_labels[body] == OBJECT).mean() > 0.9  # the cabinet is cut out like furniture
     outside = ~cv2.dilate(body.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
-    assert (out_labels[outside] == labels[outside]).all()
+    # Nothing outside the cabinet may become a surface: an unsure pixel goes to the object.
+    changed = out_labels[outside] != labels[outside]
+    assert not (out_labels[outside][changed] != OBJECT).any()
     assert (labels[body] == WALL).all()  # the input is not modified
 
 

@@ -35,7 +35,9 @@ def test_scan_room_scene(room):
     assert by_id["counter-1-edge"].kind == "counter_edge"
     h, w = s.labels.shape
     for x in result.surfaces:
-        assert geometry.quad_is_valid(x.plane.quad), x.id
+        # a countertop's edge is a slab 40 mm thick: a few pixels wide in the photo
+        min_edge = geometry.MIN_EDGE_QUAD_PX if x.kind == "counter_edge" else geometry.MIN_QUAD_EDGE_PX
+        assert geometry.quad_is_valid(x.plane.quad, min_edge), x.id
         q = x.plane.quad
         assert (q >= 0).all() and (q[:, 0] <= w).all() and (q[:, 1] <= h).all(), x.id
         assert x.alpha.dtype == np.float32 and x.alpha.shape == (h, w)

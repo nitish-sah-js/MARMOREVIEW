@@ -1,0 +1,84 @@
+/**
+ * The room's link (#room=…&kind=…&layers=…) and what it reopens with.
+ *
+ * A link carries the room, the kind being looked at and the layers (the tiles
+ * and their look). Reopening it must not fail: the backend refuses a compose
+ * whose product is not offered for the surface ("X is not offered for wall"),
+ * so the kind is settled first and only products that offer it are considered.
+ */
+import type { Kind, Look, Marble } from "./api";
+
+/** A layer as kept in the room's link. */
+export interface StoredLayer {
+  k: Kind;
+  p: string; // product id
+  t: "all" | string;
+  l: Look;
+}
+
+/** What a room link holds. */
+export interface RoomLink {
+  id: string;
+  kind: Kind | null;
+  layers: StoredLayer[];
+}
+
+/** The room's link: the room and its layers, so a reload (or the link) reopens it. */
+export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[]): string {
+  return `#room=${roomId}&kind=${kind}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
+}
+
+export function parseRoomLink(hash: string): RoomLink | null {
+  const m = hash.match(/^#room=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?(?:&layers=(.*))?$/);
+  if (!m) return null;
+  const kind = (m[2] as Kind | undefined) ?? null;
+  try {
+    const layers = m[3] ? (JSON.parse(decodeURIComponent(m[3])) as StoredLayer[]) : [];
+    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [] };
+  } catch {
+    return { id: m[1], kind, layers: [] };
+  }
+}
+
+/** The product and kind a link reopens with, or nothing if no tile fits. */
+export interface RestoreChoice {
+  product: Marble | null;
+  kind: Kind | null;
+  layers: StoredLayer[];
+}
+
+/**
+ * The product and kind a room link reopens with.
+ *
+ * The kind is settled first (the link's, else the first layer's), and only the
+ * products that are offered for it are considered: a tile that is not offered
+ * for the surface is refused by the server, so the room would show an error
+ * instead of the room.
+ */
+export function pickRestore(mine: Marble[], link: RoomLink): RestoreChoice {
+  const first = link.layers.map((l) => ({ l, p: mine.find((m) => m.id === l.p) })).find((x) => x.p);
+  const wanted = link.kind ?? (first ? first.l.k : null);
+  const usable = wanted ? mine.filter((m) => m.surfaces.includes(wanted)) : mine;
+  const product =
+    (first?.p && usable.some((m) => m.id === first.p!.id) ? first.p : undefined) ?? usable[0] ?? null;
+  if (!product) return { product: null, kind: null, layers: [] };
+  const kind = (wanted ?? (product.surfaces[0] as Kind)) as Kind;
+  if (!product.surfaces.includes(kind)) return { product: null, kind: null, layers: [] };
+  return { product, kind, layers: link.layers };
+}
+
+/**
+ * The layers a link reopens with, skipping the ones whose tile is not offered
+ * for their kind (the server would refuse them) or is not in this browser.
+ */
+export function restoreLayers(products: Marble[], layers: StoredLayer[]): Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string }>> {
+  const out: Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string }>> = {};
+  for (const s of layers) {
+    const product = products.find((p) => p.id === s.p);
+    if (!product) continue;
+    if (!product.surfaces.includes(s.k)) continue; // not offered for that surface
+    if (out[s.k]) continue; // one layer per kind
+    out[s.k] = { product, look: s.l, target: s.t ?? "all" };
+  }
+  return out;
+}

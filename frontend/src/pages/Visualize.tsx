@@ -3,6 +3,7 @@ import { api, type Layout, type Marble, type Pt, type Room, type Scan, type Segm
 import { BeforeAfter } from "../components/BeforeAfter";
 import { CanvasEditor, type ClickPoint, type EditTool, type LoopShape, type TileGrid } from "../components/CanvasEditor";
 import { planeDistance, rectangleAspect } from "../homography";
+import { prepareRoomUpload } from "../roomUpload";
 
 interface Measure {
   line: [Pt, Pt];
@@ -90,7 +91,8 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
     setBusy("Uploading photo…");
     setError(null);
     try {
-      const r = await api.createRoom(file);
+      const { form } = await prepareRoomUpload(file);
+      const r = await api.createRoom(form);
       setRoom(r);
       resetSelection();
     } catch (e) {
@@ -461,7 +463,9 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
                       TOOL_HINTS[tool],
                       loopTool ? SHAPE_HINTS[shape] : "",
                       loopTool && !snap ? "Snap to edges is off: the shape is used exactly as you draw it." : "",
-                      "The white lines show where the tile joints will go: drag the yellow corners until they run parallel to real lines (old joints, wall base).",
+                      layout === "continuous"
+                        ? "A continuous slab has no joints: the faint lines show where the pattern repeats. Drag the yellow corners until they run parallel to real lines."
+                        : "The white lines show where the tile joints will go: drag the yellow corners until they run parallel to real lines (old joints, wall base).",
                     ].filter(Boolean).join(" ")}
             </p>
             {error && <p className="error">{error}</p>}
@@ -540,17 +544,19 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
             {start ? "Back to scan" : "Clear"}
           </button>
         </div>
-        {seg && (seg.geometry_source === "vanishing" || seg.geometry_source === "fallback") && view === "edit" && (
+        {seg && view === "edit" && (
           <p className="hint small warn">
             {seg.geometry_source === "vanishing"
               ? "Perspective estimated from straight lines in the photo, and the size is a guess. Check the white grid, and measure something for the exact tile size."
-              : "No straight lines found: perspective and size are rough guesses. Align the yellow corners and measure something."}
+              : seg.geometry_source === "fallback"
+                ? "No straight lines found: perspective and size are rough guesses. Align the yellow corners and measure something."
+                : "The perspective is measured, but the tile size is still an estimate - a photo's depth is not exact. Measure one edge you know for the exact size."}
           </p>
         )}
         {seg && (
           <div className="measure">
             <div className="row">
-              <button className={"ghost small" + (measuring ? " active" : "")} onClick={() => setMeasuring(!measuring)}>
+              <button className={"small" + (measuring ? " active" : "")} onClick={() => setMeasuring(!measuring)}>
                 {measuring ? "Cancel measuring" : measure ? "Measure again" : "Measure for exact size"}
               </button>
               <button className="ghost small" disabled={!quadEdited} onClick={() => {
