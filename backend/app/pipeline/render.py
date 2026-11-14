@@ -8,11 +8,13 @@ from collections import OrderedDict
 import cv2
 import numpy as np
 
+from . import config
 from .geometry import Plane
 from .texture import TiledTexture
 
 REFLECTION_STRENGTH = {"polished": 0.16, "honed": 0.05, "matte": 0.0}
 MAX_MIP_LEVELS = 7
+MAX_ANISO_TAPS = 4  # samples along the footprint's major axis (MARBLE_MIP=aniso)
 SRGB_GAMMA = 2.2
 SHADING_BLUR_GROUTS = 2.0  # low-pass of decomposed shading, in grout widths on the plane
 SHADING_MIN_GROUT_MM = 2.0  # grout width assumed for that when the layout has none
@@ -75,17 +77,50 @@ def sample_plane(
 
     tx = u * texture.px_per_mm
     ty = v * texture.px_per_mm
-    # Texture pixels covered by one image pixel decides the mip level.
+    # The pixel's footprint on the texture: the two image axes and the lengths
+    # they map to (texture pixels per image pixel).
     dtx_dy, dtx_dx = np.gradient(tx)
     dty_dy, dty_dx = np.gradient(ty)
-    footprint = np.sqrt(np.maximum(dtx_dx**2 + dty_dx**2, dtx_dy**2 + dty_dy**2))
+    len_x = np.hypot(dtx_dx, dty_dx)
+    len_y = np.hypot(dtx_dy, dty_dy)
+    major_len = np.maximum(len_x, len_y)
+    # The footprint is the parallelogram the two axes span; its width across the
+    # major axis is its area over its length.
+    area = np.abs(dtx_dx * dty_dy - dtx_dy * dty_dx)
+    minor_w = area / np.maximum(major_len, 1e-9)
     pyramid = _mip_pyramid(texture.image)
+    th, tw = texture.image.shape[:2]
+
+    if config.mip_mode() == "aniso":
+        # The blur comes from the footprint's *minor* axis (the surface keeps its
+        # detail across), and the texture is sampled along the major one. The
+        # texel is never finer than the taps can cover, or the surface aliases.
+        n_taps = np.clip(np.ceil(major_len / np.maximum(minor_w, 1e-9) - 1e-6), 1, MAX_ANISO_TAPS)
+        texel = np.maximum(minor_w, major_len / n_taps)
+        level = np.clip(np.log2(np.maximum(texel, 1e-6)), 0, len(pyramid) - 1)
+        valid &= np.isfinite(level)
+        level = np.where(valid, level, 0)
+        use_x = len_x >= len_y
+        sx = np.where(use_x, dtx_dx, dtx_dy) / np.maximum(major_len, 1e-9)
+        sy = np.where(use_x, dty_dx, dty_dy) / np.maximum(major_len, 1e-9)
+        out = _sample_aniso(pyramid, tx, ty, tw, th, level, sx, sy, texel, n_taps)
+        return out, valid, major_len / texture.px_per_mm
+
+    # Isotropic: the blur level comes from the longer axis, so a surface seen at
+    # a grazing angle is blurred as much along it as across it.
+    footprint = major_len
     level = np.clip(np.log2(np.maximum(footprint, 1e-6)), 0, len(pyramid) - 1)
     valid &= np.isfinite(level)
     level = np.where(valid, level, 0)
 
-    th, tw = texture.image.shape[:2]
-    out = np.zeros((*xs.shape, 3), np.float32)
+    out = _sample_trilinear(pyramid, tx, ty, tw, th, level)
+    return out, valid, footprint / texture.px_per_mm
+
+
+def _sample_trilinear(pyramid, tx, ty, tw, th, level):
+    """One bilinear tap per mip level, blended between the two levels the
+    fractional level falls between."""
+    out = np.zeros((*tx.shape, 3), np.float32)
     lo = np.floor(level).astype(np.int32)
     frac = (level - lo).astype(np.float32)
     for li, lev in enumerate(pyramid):
@@ -98,7 +133,42 @@ def sample_plane(
         my = np.mod(ty * (lh / th), lh).astype(np.float32)
         sampled = cv2.remap(lev, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
         out += sampled * weight[..., None]
-    return out, valid, footprint / texture.px_per_mm
+    return out
+
+
+def _sample_aniso(pyramid, tx, ty, tw, th, level, sx, sy, texel, n_taps):
+    """The texture sampled along the footprint's major axis.
+
+    `sx`, `sy` is that axis (unit, in texture coordinates), `texel` the size of a
+    texel at `level` (in full-resolution texture pixels) and `n_taps` how many
+    samples are taken along it. One tap (the isotropic result) when the footprint
+    is square.
+    """
+    out = np.zeros((*tx.shape, 3), np.float32)
+    lo = np.floor(level).astype(np.int32)
+    frac = (level - lo).astype(np.float32)
+    for li, lev in enumerate(pyramid):
+        weight = np.where(lo == li, 1 - frac, 0) + np.where(lo + 1 == li, frac, 0)
+        weight = weight.astype(np.float32)
+        if not weight.any():
+            continue
+        lh, lw = lev.shape[:2]
+        mx = np.mod(tx * (lw / tw), lw).astype(np.float32)
+        my = np.mod(ty * (lh / th), lh).astype(np.float32)
+        acc = np.zeros((*tx.shape, 3), np.float32)
+        used = np.zeros(tx.shape, np.float32)
+        for j in range(MAX_ANISO_TAPS):
+            off = (j - (n_taps - 1) / 2.0) * texel * (lw / tw)
+            ok = (j < n_taps).astype(np.float32)
+            if not ok.any():
+                continue
+            sampled = cv2.remap(lev, (mx + off * sx).astype(np.float32),
+                                (my + off * sy).astype(np.float32),
+                                cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+            acc += sampled * ok[..., None]
+            used += ok
+        out += (acc / np.maximum(used, 1.0)[..., None]) * weight[..., None]
+    return out
 
 
 def _masked_blur(L: np.ndarray, m: np.ndarray, sigma: float) -> np.ndarray:
@@ -385,14 +455,22 @@ def render_surface(
     x0, y0, x1, y1 = bbox
 
     marble, valid, mm_per_px = sample_plane(plane, texture, (h, w), bbox, rotation_deg, offset_mm)
-    if shading is not None and shading.shape == (h, w):
+    mode = config.shading_mode()
+    if mode == "flat":
+        pass  # the diagnostic: the tile is lit evenly, without the room's light
+    elif shading is not None and shading.shape == (h, w):
         blur_mm = SHADING_BLUR_GROUTS * max(grout_mm, SHADING_MIN_GROUT_MM)
+        if mode == "lowfreq":
+            # A hard low-pass: the old pattern's residue cannot survive it, and
+            # the tile's own contrast does.
+            blur_mm = max(blur_mm, config.SHADING_LOWFREQ_FRAC * min(h, w)
+                          * float(np.median(mm_per_px)))
         marble *= _cached_shading_map(shading, shading_key, mask, plane, mm_per_px, bbox, blur_mm,
                                       covered)[..., None]
     else:
         marble *= shading_map(room_bgr, mask, mm_per_px, bbox, covered=covered)[..., None]
 
-    strength = REFLECTION_STRENGTH.get(finish, 0.0)
+    strength = REFLECTION_STRENGTH.get(finish, 0.0) * config.gloss_multiplier()
     if strength > 0:
         refl, ra = reflection_layer(room_bgr, mask, strength)
         ra = ra[y0:y1, x0:x1, None]

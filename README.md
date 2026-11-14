@@ -339,6 +339,12 @@ expectations come from the backend itself:
 `frontend/src/__fixtures__/parity.json` (rerun it after changing any backend
 maths, and the frontend test points at what moved).
 
+The render path is guarded the same way: `backend/tests/reference/` holds what it
+produced before the slab-edge work, and `tests/test_reference.py` compares it
+pixel by pixel. Re-freeze it after a deliberate change with
+`cd backend && .venv/Scripts/python scripts/freeze_reference.py --update` (the
+test tells you when it differs, and by how many pixels).
+
 Env vars:
 - `MARBLE_SHOP_KEY` – the shop key. When set, listing every product
   (`?all=true`), shop uploads and deletes need it in the `X-Shop-Key` header (403
@@ -361,6 +367,19 @@ Env vars:
 - `MARBLE_INTRINSIC=off` – skip the intrinsic decomposition (renders light the tile
   from the blurred photo instead); `MARBLE_INTRINSIC_WEIGHTS` – the release passed
   to `intrinsic.pipeline.load_models` (default `v2.1`).
+- `MARBLE_SLAB_EDGE=on` – the new slab-edge rendering (a countertop's front face
+  reads as a slab: its own tone, a highlight on the top corner, a contact shadow
+  on the base below). Off by default until the acceptance passes.
+- `MARBLE_GLOSS` – the soft reflection: `on` (default) is the finish's own
+  strength, `off` is none, a number in [0, 1] is a multiplier of it.
+- `MARBLE_SHADING_MODE` – how the room's light is applied to the tile: `full`
+  (default) is the decomposed shading, cleaned and blurred a little; `lowfreq`
+  blurs it much harder (the old pattern's residue cannot survive it); `flat`
+  lights the tile evenly (the diagnostic).
+- `MARBLE_MIP` – how the texture is sampled: `tri` (default) is the isotropic
+  trilinear (the blur level from the longer axis of a pixel's footprint);
+  `aniso` takes it from the footprint's minor axis and samples along the major
+  one, so a surface seen at a grazing angle keeps its detail across.
 - `MARBLE_LABEL_FOLDING` – how the labeller's classes become the app's six codes:
   `top1` (default) – every query votes for the code of its *best* class, so the classes it
   hedges with are dropped; `sum` – every class votes for its code and a code's classes are
@@ -419,9 +438,11 @@ backend/app/pipeline/objects.py  object outlines at full resolution (SAM 2 + Gra
 backend/app/pipeline/coverage.py per-surface alphas: straight seams, objects cut out
 backend/app/pipeline/scan.py     room scan: surfaces as quads + grid origins, cache
 backend/app/pipeline/geometry.py surface plane estimation, homographies, quad validation
+backend/app/pipeline/config.py   the MARBLE_* switches and the slab edge's constants
 backend/app/pipeline/texture.py  slab photo -> tiled texture at real scale
 backend/app/pipeline/render.py   texture onto the masked surface with lighting
 backend/scripts/bench_scan.py    timing benchmark through the API (see above)
+backend/scripts/freeze_reference.py  the reference renders: what the render path produces today
 backend/scripts/make_scenes.py   renders samples/rooms/scene_*.jpg
 backend/scripts/make_parity.py  the backend's maths as fixtures for the browser's tests
 backend/scripts/compare_foldings.py  the two ways of folding the labeller's classes, side by side

@@ -1,0 +1,39 @@
+{
+ "cases": {
+  "bare": {
+   "sha256": "25aac71c3d40a216b23faf924e89a315895e4afef40776937452cd702aabaa78",
+   "surfaces": [
+    "floor",
+    "wall-1"
+   ]
+  },
+  "living": {
+   "sha256": "cece662bc32fba2c61806c5a3edb0d7cb4d3ed010b861bb46cfc514a08972f85",
+   "surfaces": [
+    "floor",
+    "wall-1",
+    "wall-2"
+   ]
+  },
+  "kitchen": {
+   "sha256": "b6ca69b922c747592138315e673cf6f42b1f4a6091c9040d161edf805ff50fdd",
+   "surfaces": [
+    "floor",
+    "wall-1",
+    "wall-2",
+    "counter-1",
+    "counter-1-edge"
+   ]
+  },
+  "portrait": {
+   "sha256": "33f1c0a677a6ee8264bee8382141e90eb54756a6dfd13f5721a9bd589cfd49d6",
+   "surfaces": [
+    "floor",
+    "wall-1",
+    "wall-2",
+    "counter-1",
+    "counter-1-edge"
+   ]
+  }
+ }
+}

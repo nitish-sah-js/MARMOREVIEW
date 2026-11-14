@@ -14,8 +14,11 @@ User-facing docs, setup and API are in README.md – read it first.
   `cd backend && .venv/Scripts/python scripts/compare_foldings.py --storage storage`
 - One test: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings tests/test_scan.py::test_name`
   (or `-k keyword`). No linter is configured; `npm run build` (tsc) is the only static check.
+- The render path's reference images: `cd backend && .venv/Scripts/python scripts/freeze_reference.py`
+  (writes them), `--check` (compares), `--update` (re-freezes after a deliberate change).
 - Model/behaviour switches are `MARBLE_*` env vars (`SEGMENTER`, `GEOMETRY`, `LABELER`,
-  `LABEL_MODEL`, `INTRINSIC`, `WORKTOPS`, `STORAGE`, `SHOP_KEY`, ...); the README lists them all.
+  `LABEL_MODEL`, `INTRINSIC`, `WORKTOPS`, `SLAB_EDGE`, `GLOSS`, `SHADING_MODE`, `MIP`,
+  `STORAGE`, `SHOP_KEY`, ...); the README lists them all.
 - Server: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
   (serves `frontend/dist` at `/`; without `--reload`, restart it after backend edits)
 - Frontend type-check + build: `cd frontend && npm run build` (the backend serves the
@@ -239,6 +242,14 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   state anyway. The shop form empties itself after adding (`resetForm`).
 - Scan files (`storage/scans/{room_id}/`) are written atomically (temp + `os.replace`,
   `scan.json` last); hold `scan.room_lock(room_id)` around any load-modify-save.
+- The render path is guarded by **reference images** (`tests/reference/`, written by
+  `scripts/freeze_reference.py`): `tests/test_reference.py` renders the same ray-cast
+  scenes and compares them pixel by pixel. A change to `render.py`, `layout.py`,
+  `coverage.py` or `scan.py` that alters the output must fail that test - re-freeze it
+  (`--update`) only when the change is deliberate, and say so in the commit.
+- The behaviour switches and the slab edge's constants live in `pipeline/config.py`, and
+  are read when they are asked for (not at import), so a test can set them with
+  `monkeypatch.setenv`.
 
 ## Frontend behaviour worth knowing
 - Customer flow: `Catalogue` → `RoomView` (upload, scan, compose, chips, `AdjustPanel`)
