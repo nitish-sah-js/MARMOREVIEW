@@ -23,7 +23,7 @@ from sqlmodel import select
 from starlette.concurrency import run_in_threadpool
 
 from . import storage, training
-from .models import Marble, Room, session
+from .models import Marble, Room, SavedTile, session
 from .pipeline import coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, straighten
 from .pipeline.render import render_surface
 from .pipeline.segment import get_segmenter
@@ -142,6 +142,168 @@ def _marble_out(m: Marble) -> dict:
     }
 
 
+# ------------------------------------------------------------------ the shop's tile library
+#
+# The shop keeps its tiles here: the photo and the details, ready to be published
+# to the catalogue the customers see (or to be offered in another size). The
+# customers never see this list - only the shop does.
+
+
+@app.get("/api/shop/tiles")
+def list_saved_tiles(x_shop_key: str | None = Header(None)):
+    """The shop's own tiles (not published to the customers)."""
+    _require_shop(x_shop_key)
+    with session() as s:
+        rows = s.exec(select(SavedTile).order_by(SavedTile.created_at.desc())).all()
+    return [_saved_tile_out(t) for t in rows]
+
+
+@app.post("/api/shop/tiles")
+async def create_saved_tile(
+    image: UploadFile = File(...),
+    name: str = Form(...),
+    width_mm: float = Form(..., gt=0, le=5000),
+    height_mm: float = Form(..., gt=0, le=5000),
+    finish: Finish = Form("polished"),
+    surfaces: str = Form("floor,wall,countertop"),
+    x_shop_key: str | None = Header(None),
+):
+    """Keep a tile in the shop's library: its photo and its details, to be published later."""
+    _require_shop(x_shop_key)
+    surface_list = _parse_surfaces(surfaces)
+    try:
+        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    tid = storage.new_id()
+    fname = f"{tid}.jpg"
+    storage.save_image("tiles", fname, img, quality=95)
+    tile = SavedTile(id=tid, name=name.strip() or "Marble", width_mm=width_mm, height_mm=height_mm,
+                     finish=finish, image=fname, surfaces=",".join(surface_list))
+    with session() as s:
+        s.add(tile)
+        s.commit()
+        s.refresh(tile)
+    return _saved_tile_out(tile)
+
+
+class SavedTileIn(BaseModel):
+    """What may be changed about a saved tile (its photo stays)."""
+
+    name: str | None = None
+    width_mm: float | None = Field(default=None, gt=0, le=5000)
+    height_mm: float | None = Field(default=None, gt=0, le=5000)
+    finish: Finish | None = None
+    surfaces: str | None = None
+
+
+@app.put("/api/shop/tiles/{tile_id}")
+def update_saved_tile(tile_id: str, body: SavedTileIn, x_shop_key: str | None = Header(None)):
+    """Change a saved tile's name, size, finish or surfaces."""
+    _require_shop(x_shop_key)
+    with session() as s:
+        tile = s.get(SavedTile, tile_id)
+        if tile is None:
+            raise HTTPException(404, "tile not found")
+        if body.name is not None:
+            tile.name = body.name.strip() or tile.name
+        if body.width_mm is not None:
+            tile.width_mm = body.width_mm
+        if body.height_mm is not None:
+            tile.height_mm = body.height_mm
+        if body.finish is not None:
+            tile.finish = body.finish
+        if body.surfaces is not None:
+            tile.surfaces = ",".join(_parse_surfaces(body.surfaces))
+        s.add(tile)
+        s.commit()
+        s.refresh(tile)
+    return _saved_tile_out(tile)
+
+
+@app.post("/api/shop/tiles/{tile_id}/photo")
+async def replace_saved_tile_photo(tile_id: str, image: UploadFile = File(...),
+                                   x_shop_key: str | None = Header(None)):
+    """A better photo for a saved tile (the old one goes)."""
+    _require_shop(x_shop_key)
+    try:
+        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    with session() as s:
+        tile = s.get(SavedTile, tile_id)
+        if tile is None:
+            raise HTTPException(404, "tile not found")
+        old = tile.image
+        fname = f"{storage.new_id()}.jpg"
+        storage.save_image("tiles", fname, img, quality=95)
+        tile.image = fname
+        s.add(tile)
+        s.commit()
+        s.refresh(tile)
+    storage.path("tiles", old).unlink(missing_ok=True)
+    return _saved_tile_out(tile)
+
+
+@app.delete("/api/shop/tiles/{tile_id}")
+def delete_saved_tile(tile_id: str, x_shop_key: str | None = Header(None)):
+    """Forget a saved tile (its photo goes with it)."""
+    _require_shop(x_shop_key)
+    with session() as s:
+        tile = s.get(SavedTile, tile_id)
+        if tile is None:
+            raise HTTPException(404, "tile not found")
+        s.delete(tile)
+        s.commit()
+    storage.path("tiles", tile.image).unlink(missing_ok=True)
+    return {"ok": True}
+
+
+@app.post("/api/shop/tiles/{tile_id}/publish")
+def publish_saved_tile(tile_id: str, body: SavedTileIn | None = None,
+                       x_shop_key: str | None = Header(None)):
+    """Put a saved tile into the catalogue the customers see.
+
+    The photo is copied, so the catalogue entry and the saved tile stay apart:
+    deleting one keeps the other. What the catalogue entry gets may differ from
+    the saved tile (the same slab in another size)."""
+    _require_shop(x_shop_key)
+    body = body or SavedTileIn()
+    with session() as s:
+        tile = s.get(SavedTile, tile_id)
+        if tile is None:
+            raise HTTPException(404, "tile not found")
+        src = storage.path("tiles", tile.image)
+        if not src.exists():
+            raise HTTPException(410, "the tile's photo is gone")
+        mid = storage.new_id()
+        fname = f"{mid}.jpg"
+        storage.path("marbles", fname).write_bytes(src.read_bytes())
+        marble = Marble(
+            id=mid,
+            name=(body.name if body.name is not None else tile.name).strip() or "Marble",
+            width_mm=body.width_mm if body.width_mm is not None else tile.width_mm,
+            height_mm=body.height_mm if body.height_mm is not None else tile.height_mm,
+            finish=body.finish or tile.finish,
+            image=fname,
+            surfaces=",".join(_parse_surfaces(body.surfaces)) if body.surfaces else tile.surfaces,
+            source="shop",
+        )
+        s.add(marble)
+        s.commit()
+        s.refresh(marble)
+    log.info("shop: saved tile %s published as %s", tile_id, marble.id)
+    return _marble_out(marble)
+
+
+def _saved_tile_out(t: SavedTile) -> dict:
+    return {
+        "id": t.id, "name": t.name, "width_mm": t.width_mm, "height_mm": t.height_mm,
+        "finish": t.finish, "surfaces": [s for s in t.surfaces.split(",") if s],
+        "image_url": storage.url("tiles", t.image),
+    }
+
+
 # ------------------------------------------------------------------ rooms
 
 
@@ -157,7 +319,14 @@ def _exif_focal(data: bytes, width: int, height: int) -> float | None:
 
 
 @app.post("/api/rooms")
-async def create_room(image: UploadFile = File(...)):
+async def create_room(image: UploadFile = File(...),
+                      exif_head: UploadFile | None = File(None)):
+    """A room photo, its scan and its lighting.
+
+    `exif_head` is the first 64 KB of the original photo: the browser shrinks
+    the photo before uploading it (which drops the EXIF block), and those bytes
+    still carry the photo's focal length.
+    """
     data = await image.read()
     try:
         img = storage.decode_image(data, storage.MAX_ROOM_SIDE)
@@ -168,13 +337,24 @@ async def create_room(image: UploadFile = File(...)):
     fname = f"{rid}.jpg"
     storage.save_image("rooms", fname, img, quality=95)
     exif_focal = _exif_focal(data, w, h)
+    head_received = False
+    if exif_focal is None and exif_head is not None:
+        # The EXIF block sits at the start of a JPEG (byte 20 in a normal file),
+        # so the head the browser sent still has it.
+        head_received = True
+        exif_focal = _exif_focal(await exif_head.read(), w, h)
     focal, source = (exif_focal, "exif") if exif_focal else (geometry.default_focal(w, h), "default")
     geo = await run_in_threadpool(_estimate_geometry, rid, img, exif_focal)
     if geo is not None and not exif_focal:
         focal, source = geo.focal_px, "moge"
     room_scan = await run_in_threadpool(_scan_room, rid, img, geo)
     await run_in_threadpool(_decompose_room, rid, img)
-    room = Room(id=rid, image=fname, width=w, height=h, focal_px=focal, focal_source=source)
+    log.info("room %s: focal %.0f px (%s), exif %s, moge %s, head %s", rid, focal, source,
+             f"{exif_focal:.0f}" if exif_focal else "none",
+             f"{geo.focal_px:.0f}" if geo is not None else "none",
+             "yes" if head_received else "no")
+    room = Room(id=rid, image=fname, width=w, height=h, focal_px=focal, focal_source=source,
+                focal_exif_px=exif_focal, exif_head_received=head_received)
     with session() as s:
         s.add(room)
         s.commit()

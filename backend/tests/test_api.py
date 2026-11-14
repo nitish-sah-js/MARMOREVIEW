@@ -79,6 +79,89 @@ def test_rejects_non_image(client):
     assert r.status_code == 400
 
 
+def _exif_jpeg(img, f35=26):
+    """A JPEG that carries the photo's focal length (FocalLengthIn35mmFilm)."""
+    import io
+
+    from PIL import Image
+
+    pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    exif = pil.getexif()
+    exif[0x8769] = {41989: f35}
+    buf = io.BytesIO()
+    pil.save(buf, "JPEG", quality=90, exif=exif)
+    return buf.getvalue()
+
+
+def test_room_upload_uses_the_exif_focal_from_the_browsers_head(client):
+    """The browser shrinks the photo (which drops the EXIF block) and sends the
+    first 64 KB of the original along, so the server still knows the real focal
+    length instead of guessing it."""
+    from app import models
+    from app.pipeline import geometry
+
+    img, _ = syn.make_room()
+    head = _exif_jpeg(img)[: 64 * 1024]
+    r = client.post(
+        "/api/rooms",
+        files={
+            "image": ("r.jpg", _jpg(img), "image/jpeg"),
+            "exif_head": ("head.jpg", head, "image/jpeg"),
+        },
+    )
+    assert r.status_code == 200, r.text
+    with models.session() as s:
+        room = s.get(models.Room, r.json()["id"])
+    assert room.focal_source == "exif"
+    assert room.focal_exif_px == pytest.approx(geometry.focal_from_35mm(26, room.width, room.height))
+    assert room.focal_px == pytest.approx(room.focal_exif_px)
+    # the diagnostic: we know the head arrived (and that it had no usable tag)
+    assert room.exif_head_received is True
+
+
+def test_room_upload_records_that_no_head_arrived(client):
+    """Without the head the server cannot know whether the photo had an EXIF focal
+    or the browser simply did not send it."""
+    from app import models
+
+    img, _ = syn.make_room()
+    r = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    with models.session() as s:
+        room = s.get(models.Room, r.json()["id"])
+    assert room.exif_head_received is False
+    assert room.focal_exif_px is None
+
+
+def test_room_upload_survives_an_unusable_exif_head(client):
+    """A head that carries no EXIF (or is not a JPEG at all) is ignored."""
+    from app import models
+
+    img, _ = syn.make_room()
+    r = client.post(
+        "/api/rooms",
+        files={
+            "image": ("r.jpg", _jpg(img), "image/jpeg"),
+            "exif_head": ("head.jpg", b"\xff\xd8 not a jpeg", "image/jpeg"),
+        },
+    )
+    assert r.status_code == 200, r.text
+    with models.session() as s:
+        room = s.get(models.Room, r.json()["id"])
+    assert room.focal_exif_px is None
+
+
+def test_exif_focal_survives_a_truncated_buffer():
+    """The EXIF block sits at the start of a JPEG, so a short head still has it;
+    a truncated one must not raise (it only means: no focal length known)."""
+    from app.main import _exif_focal
+
+    img, _ = syn.make_room()
+    data = _exif_jpeg(img)
+    assert _exif_focal(data[:1024], 960, 720) == pytest.approx(26 / 36 * 960)
+    assert _exif_focal(b"\xff\xd8 truncated", 960, 720) is None
+
+
 def test_render_rejects_crossed_quad(client):
     marble = client.post(
         "/api/marbles",
@@ -126,6 +209,96 @@ def test_marble_surfaces_and_sources(client):
     # normalised: deduplicated, canonical order
     assert _post_marble(client, surfaces="countertop, floor,floor").json()["surfaces"] == [
         "floor", "countertop"]
+
+
+def _saved_tile(client, **extra):
+    data = {"name": "Slab", "width_mm": "1200", "height_mm": "600", **extra}
+    return client.post("/api/shop/tiles",
+                       files={"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}, data=data)
+
+
+def test_saved_tiles_are_kept_out_of_the_catalogue(client):
+    """The shop's own tiles: stored, editable, and not in the customers' catalogue."""
+    from app import storage
+
+    r = _saved_tile(client, surfaces="floor")
+    assert r.status_code == 200, r.text
+    tile = r.json()
+    assert tile["name"] == "Slab" and tile["surfaces"] == ["floor"]
+    assert tile["image_url"] == f"/files/tiles/{tile['id']}.jpg"
+    assert (storage.root() / "tiles" / f"{tile['id']}.jpg").exists()
+
+    # the customers do not see it: not in the catalogue, not in anyone's listing
+    assert client.get("/api/marbles").json() == []
+    assert client.get("/api/marbles?all=true").json() == []
+
+    # the shop does
+    tiles = client.get("/api/shop/tiles").json()
+    assert [t["id"] for t in tiles] == [tile["id"]]
+
+    # it can be changed (the photo stays)
+    r = client.put(f"/api/shop/tiles/{tile['id']}",
+                   json={"name": "Statuario", "width_mm": 600, "height_mm": 600,
+                         "finish": "honed", "surfaces": "wall,countertop"})
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "Statuario"
+    assert (r.json()["width_mm"], r.json()["height_mm"]) == (600, 600)
+    assert r.json()["finish"] == "honed" and r.json()["surfaces"] == ["wall", "countertop"]
+    assert client.put("/api/shop/tiles/0123456789abcdef", json={"name": "x"}).status_code == 404
+    assert client.put(f"/api/shop/tiles/{tile['id']}", json={"surfaces": "roof"}).status_code == 400
+    assert client.put(f"/api/shop/tiles/{tile['id']}", json={"width_mm": 0}).status_code == 422
+
+
+def test_publishing_a_saved_tile_puts_it_in_the_catalogue(client):
+    """Publishing copies the photo, so the saved tile and the catalogue entry stay apart."""
+    from app import storage
+
+    tile = _saved_tile(client, surfaces="floor").json()
+    r = client.post(f"/api/shop/tiles/{tile['id']}/publish", json={})
+    assert r.status_code == 200, r.text
+    marble = r.json()
+    assert marble["name"] == tile["name"] and marble["surfaces"] == ["floor"]
+    assert marble["source"] == "shop" and marble["image_url"].startswith("/files/marbles/")
+    assert client.get("/api/marbles").json()[0]["id"] == marble["id"]
+
+    # the same slab in another size: the catalogue entry may differ from the saved tile
+    r = client.post(f"/api/shop/tiles/{tile['id']}/publish",
+                    json={"name": "Slab 60", "width_mm": 600, "height_mm": 600, "surfaces": "floor,wall"})
+    assert r.status_code == 200, r.text
+    other = r.json()
+    assert (other["width_mm"], other["height_mm"]) == (600, 600)
+    assert other["surfaces"] == ["floor", "wall"]
+    # the saved tile is unchanged
+    assert client.get("/api/shop/tiles").json()[0]["width_mm"] == 1200
+
+    # deleting the catalogue entry keeps the saved tile (and its photo)
+    assert client.delete(f"/api/marbles/{marble['id']}").status_code == 200
+    assert client.get("/api/shop/tiles").json()[0]["id"] == tile["id"]
+    assert (storage.root() / "tiles" / f"{tile['id']}.jpg").exists()
+
+    # deleting the saved tile keeps the catalogue
+    assert client.delete(f"/api/shop/tiles/{tile['id']}").status_code == 200
+    assert client.get("/api/shop/tiles").json() == []
+    assert client.get("/api/marbles").json()[0]["id"] == other["id"]
+    assert client.delete(f"/api/shop/tiles/{tile['id']}").status_code == 404
+
+
+def test_the_shop_tile_library_needs_the_shop_key(client, monkeypatch):
+    monkeypatch.setenv("MARBLE_SHOP_KEY", "s3cret")
+    key, wrong = {"X-Shop-Key": "s3cret"}, {"X-Shop-Key": "nope"}
+    files = {"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}
+    data = {"name": "Slab", "width_mm": "600", "height_mm": "600"}
+
+    assert client.get("/api/shop/tiles").status_code == 403
+    assert client.get("/api/shop/tiles", headers=wrong).status_code == 403
+    assert client.post("/api/shop/tiles", files=files, data=data).status_code == 403
+    r = client.post("/api/shop/tiles", files=files, data=data, headers=key)
+    assert r.status_code == 200, r.text
+    tile = r.json()
+    assert client.put(f"/api/shop/tiles/{tile['id']}", json={"name": "x"}, headers=wrong).status_code == 403
+    assert client.post(f"/api/shop/tiles/{tile['id']}/publish", json={}, headers=wrong).status_code == 403
+    assert client.delete(f"/api/shop/tiles/{tile['id']}", headers=wrong).status_code == 403
+    assert client.delete(f"/api/shop/tiles/{tile['id']}", headers=key).status_code == 200
 
 
 def test_migrate_adds_marble_columns(tmp_path, monkeypatch):

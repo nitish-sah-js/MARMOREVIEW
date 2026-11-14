@@ -10,6 +10,8 @@ User-facing docs, setup and API are in README.md – read it first.
 
 ## Commands (Windows, run from repo root)
 - Backend tests: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings`
+- Compare the two label foldings over real photos:
+  `cd backend && .venv/Scripts/python scripts/compare_foldings.py --storage storage`
 - One test: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings tests/test_scan.py::test_name`
   (or `-k keyword`). No linter is configured; `npm run build` (tsc) is the only static check.
 - Model/behaviour switches are `MARBLE_*` env vars (`SEGMENTER`, `GEOMETRY`, `LABELER`,
@@ -18,13 +20,20 @@ User-facing docs, setup and API are in README.md – read it first.
   (serves `frontend/dist` at `/`; without `--reload`, restart it after backend edits)
 - Frontend type-check + build: `cd frontend && npm run build` (the backend serves the
   new `dist` immediately, no restart needed)
+- Frontend tests: `cd frontend && npm run test` (vitest; the maths the browser
+  reimplements and its parity with the backend)
 - Frontend dev: `cd frontend && npm run dev` (port 5173, proxies `/api` and `/files`)
 
 ## Architecture in one pass
 `main.py` endpoints → `pipeline/`:
 - `segment.py` clicks → bool mask (SAM 2, else flood-fill + GrabCut).
 - `depth.py` MoGe-2 once per room in `create_room`, cached as
-  `storage/geometry/{room_id}.npz` (points in mm, every `stride`-th pixel).
+  `storage/geometry/{room_id}.npz` (points in mm, every `stride`-th pixel). The
+  browser shrinks the photo before uploading it (which drops the EXIF block), so
+  it sends the photo's first 64 KB along as `exif_head`: the focal length there
+  is the room's (`focal_source` "exif"), and both it and the geometry model's
+  own estimate are stored (`Room.focal_exif_px`), as is whether the head arrived at all
+  (`Room.exif_head_received`) - without that the two cannot be told apart.
 - `geometry.py` mask (+ points) → `Plane(quad, width_mm, height_mm, source, focal_px)`.
   Order of trust: `points` (MoGe plane fit) → `vanishing` (`estimate_camera`) → `fallback`.
 - `texture.py` slab → periodic `TiledTexture` at `px_per_mm`.
@@ -58,17 +67,30 @@ touching geometry, and vice versa.
 
 Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._scan_room`):
 - `labels.py` ADE20K semantic model → uint8 codes `OTHER FLOOR WALL CEILING COUNTERTOP
-  OBJECT` at full size. `MARBLE_LABEL_MODEL` (checkpoint id) picks the class via
+  OBJECT` at full size. How the model's classes become those codes is `folding_rule`
+  (`MARBLE_LABEL_FOLDING`): "top1" (default) – every query votes for the code of its best
+  class, so the classes it hedges with are dropped; "sum" – every class votes and a
+  code's classes are added up. With "sum" the object bucket (a hundred class
+  probabilities) always wins and a kitchen counter is never recognised as one.
+  `MARBLE_LABEL_MODEL` (checkpoint id) picks the class via
   `labeler_class`: OneFormer Swin-L (default, best on the Scene rooms), Mask2Former
   Swin-L, SegFormer-B5 (fallback if the chosen model fails to load or to label a test image). All return class
   probabilities at 1/4 input res (`_scores`; mask-classification models via
   `semantic_scores` = class prob × mask prob); `code_scores` sums them per code
   (`class_lut`), then `upsampled_argmax` upsamples the 6 code scores in row bands.
 - `layout.py` `fit_room_planes` labels + points → `ScanPlane`s (floor, ceiling, walls
-  left to right, countertop top + `-edge`); `absorb_floor_specks` gives floor-like
-  OBJECT specks on the floor plane back to the floor; `drop_furniture_walls` removes
-  "walls" in front of another wall that rises > 300 mm higher (cabinets labelled wall)
-  and wall pieces below the countertop (else 900 mm) apart from the wall's largest
+  left to right, countertop top + `-edge`); a countertop's edge is the *slab* (20-40 mm)
+  under the top's front, not the cabinet below it (which would render as a thick slab
+  sticking out over the cabinet); counters on the same plane are merged into one surface
+  (`_merge_counters`: a worktop the labeller split by a sink is one plane, and as two
+  surfaces it would get two tile grids that do not line up); the worktops the labeller
+  called "cabinet" are promoted when `MARBLE_PROMOTE_COUNTERS=on` (`_promote_counter_tops`),
+  which is **off by default**: it does not hold up on real kitchens (2026-11-14: where
+  the labeller found no counter there is no height to promote at, and where it did, the
+  promoted band was the window sill next to the worktop); `absorb_floor_specks` gives
+  floor-like OBJECT specks on the floor plane back to the floor; `drop_furniture_walls`
+  removes "walls" in front of another wall that rises > 300 mm higher (cabinets labelled
+  wall) and wall pieces below the countertop (else 900 mm) apart from the wall's largest
   piece (open shelves under a counter), turning their pixels into OBJECT.
 - `objects.py` `refine_objects` redraws OBJECT outlines next to surfaces at full res
   (SAM 2 boxes + GrabCut snap, else GrabCut); a region SAM gets wrong as a whole
@@ -127,7 +149,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   surface).
   `POST .../scan/surfaces/{sid}/selection` turns a scanned surface into the starting selection.
 - `partition.py` split lines (x1, y1, x2, y2, image px, extended across the surface) and parts
-  keyed by side ('+'/'-' per line; `frontend/src/partition.ts` mirrors it). Stored per scan
+  keyed by side ('+'/'-' per line; `frontend/src/partition.ts` mirrors it). The
+  browser cuts each row into runs where a line crosses it (the part of a pixel
+  only changes there) - the side is decided at the run's middle, and a pixel on
+  a line is on its '+' side, like the backend's `key_at`. Stored per scan
   surface (`ScanSurface.splits` / `.parts`: key -> marble id or None) via `PUT .../splits`;
   compose (`main._parts`) renders each part with `part_alphas` (anti-aliased, sums to the
   surface alpha) and its tile; unlisted parts take the layer's tile, None = no tile. Fix a
@@ -155,7 +180,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   only `default` lets vanishing points re-estimate it. MoGe points are only
   consistent with MoGe's own focal, so never mix them with another focal.
 - New `Room`/`Marble` columns need a line in `models._migrate` (SQLite has no
-  auto-migration; existing dev databases must keep working).
+  auto-migration; existing dev databases must keep working). A **new table**
+  (`SavedTile`) needs nothing: `create_all` makes it.
+- The engine is created once, under a lock (`models.engine`): two requests at the
+  same time (the shop page loads the catalogue and the tile library at once) would
+  otherwise create the tables twice ("table marble already exists").
 - Optional ML packages (SAM 2, MoGe, the label models, intrinsic) are imported lazily and
   fail over to the classical path; keep that pattern (`get_segmenter`, `get_estimator`,
   `get_labeler`, `get_decomposer`). No labeller or no MoGe → scan `status: "unavailable"`, manual tools only.
@@ -166,6 +195,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `MARBLE_SHOP_KEY` set, `?all=true`, shop uploads and deletes need `X-Shop-Key`
   (`_require_shop`); customer uploads and `?session_id=` stay open. Unset = open (dev).
   A room's link (`#room=<id>`) opens it for anyone with the link (ids are random).
+- The shop's own tile library (`SavedTile`, `/api/shop/tiles`, shop key) is the
+  shop's own list: it is never in `/api/marbles`, so the customers do not see it.
+  Publishing copies the photo into `storage/marbles`, so a saved tile and a
+  catalogue product stay independent (deleting one keeps the other).
 - Scan files (`storage/scans/{room_id}/`) are written atomically (temp + `os.replace`,
   `scan.json` last); hold `scan.room_lock(room_id)` around any load-modify-save.
 
@@ -175,6 +208,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   through `/scan/surfaces`. Customer tiles (`OwnTileForm`) carry `session.ts`'s id.
   "Fix a surface" replaces the chip-picked surface or the only one of its kind; with
   several and "All" picked it asks which one (or "Add a missing wall" = append).
+- Shop flow (`ShopUpload`): one form for three jobs - a new tile (*Add to catalog* /
+  *Save to my tiles*), a saved tile being edited, and a saved tile being published
+  (its details come up first, so the same slab can go out in another size). The
+  library is the shop's own list; publishing copies the photo, so the saved tile and
+  the catalogue product are independent.
 - Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
   first point / Finish shape). The editor canvas fits the screen height (no scrolling on
   phones, where its `touch-action: none` would block it).
@@ -223,10 +261,20 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
 - `test_lasso.py` (loop edits on `Scene`s; fake SAMs: `_BoxSam` box prompts,
   `_InstanceSam` point prompts; `apply_edge` on synthetic masks: trim, fill, side, bands),
   `test_straighten.py` (synthetic wobbly edges, notches, rectangles), `test_partition.py`;
+  `test_pipeline.py` pins the texture's joints (a continuous slab has none), which
+  the browser's grid preview mirrors;
   API tests that stub `lasso.apply_loop` must accept its full signature (`geo`, `snap`);
   stubs of `lasso.apply_edge` take `(base, line)`.
-- The split editor's Undo / Redo / line dragging has no unit tests (no frontend test
-  runner); check it in headless Edge (draw, drag an end past the other, Ctrl+Z / Ctrl+Y).
+- The split editor's Undo / Redo / line dragging has no unit tests; check it in
+  headless Edge (draw, drag an end past the other, Ctrl+Z / Ctrl+Y). The frontend
+  has vitest (`frontend/src/__tests__/`) for the maths it reimplements and for the
+  shop page's library (`shopUpload.test.tsx`: the requests it makes, nothing else
+  is mocked); `backend/scripts/make_parity.py` writes the backend's own answers as
+  fixtures (`frontend/src/__fixtures__/parity.json`), so `homography.ts` and `geometry.py`
+  (and `partition.ts` and `partition.py`) cannot drift apart unnoticed.
+- The `/files` mount is created when the app is imported, so in the API tests it
+  serves the first test's temporary folder: check the files on disk
+  (`storage.root() / "tiles" / ...`), not over HTTP.
 - For UI checks there is no committed browser driver; headless Edge via
   `playwright-core` (`channel: "msedge"`) works on this machine. On portrait photos give it a
   tall viewport (or scroll the canvas into view) and wait for `.scan-overlay` to go before

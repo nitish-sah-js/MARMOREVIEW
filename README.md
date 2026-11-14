@@ -17,11 +17,25 @@ evenly lit photo of one slab or tile with:
 - where it is offered: any of **floor**, **wall**, **countertop** (the catalogue
   tabs it appears in). Customer tiles show up here too, marked as customer uploads.
 
+Two ways to add it:
+- **Add to catalog** – the tile goes straight to the catalogue the customers see.
+- **Save to my tiles** – the tile is kept in the shop's own library (*My tiles*),
+  out of the customers' catalogue, to be used another time.
+
+**My tiles** (the shop's library) is where the shop keeps its slabs for later:
+- **Add to catalog…** puts a saved tile into the catalogue (its details come up
+  first, so the same slab can be offered in another size); the catalogue gets its
+  own copy of the photo, so the saved tile stays as it is;
+- **Edit** changes what is stored (name, size, finish, surfaces, and the photo);
+- **Forget** removes it from the library (the catalogue keeps its own copy).
+
+The customers never see the library: only the shop page lists it.
+
 **See it in your room** (the customer page at `/`, phone first)
 1. **Catalogue**: three tabs, *Floor tiles / Wall tiles / Countertops*. Each
    product has *See it in my room*. *Try my own tile* takes a photo of the
    customer's tile plus its size (presets 300×600, 600×600, 600×1200, 800×800 or
-   custom mm) and floor or wall; it is visible only in that browser session and to
+   custom mm) and floor, wall or countertop; it is visible only in that browser session and to
    the shop, never to other customers, and is not kept across visits.
 2. **Photo**: take one (phones open the camera) or upload one. The browser
    shrinks it to 1600 px on the long side; *Scanning your room…* finds the floor,
@@ -103,8 +117,9 @@ evenly lit photo of one slab or tile with:
    (straight / 90° / 45°) and joint width and colour. The result appears with a
    before/after slider and can be downloaded.
 
-The side panel says how the perspective was estimated; when it was not measured
-by the AI model, checking the grid and measuring once is recommended.
+The side panel says how the perspective was estimated. The tile *size* is always
+an estimate - a photo's depth is not exact - so measuring one edge you know is
+recommended; the editor says so, and the result screen points at it.
 
 ## How it works
 ### Room scan (once per room, at upload)
@@ -282,12 +297,19 @@ Frontend:
 cd frontend
 npm install
 npm run dev        # http://localhost:5173 (proxies /api and /files to :8000)
+npm run test       # the browser's own tests (vitest)
 ```
 Or `npm run build` and open http://localhost:8000 (the backend serves `frontend/dist`).
 
 Tests: `cd backend && .venv/Scripts/python -m pytest` – includes ray-cast
 synthetic rooms with known camera pitch, roll, focal length and height, so the
-geometry is checked against ground truth.
+geometry is checked against ground truth. The browser's tests are
+`cd frontend && npm run test`: the units of the maths the browser reimplements
+(the homography, the split parts) and their parity with the backend. The
+expectations come from the backend itself:
+`cd backend && .venv/Scripts/python scripts/make_parity.py` writes
+`frontend/src/__fixtures__/parity.json` (rerun it after changing any backend
+maths, and the frontend test points at what moved).
 
 Env vars:
 - `MARBLE_SHOP_KEY` – the shop key. When set, listing every product
@@ -311,6 +333,17 @@ Env vars:
 - `MARBLE_INTRINSIC=off` – skip the intrinsic decomposition (renders light the tile
   from the blurred photo instead); `MARBLE_INTRINSIC_WEIGHTS` – the release passed
   to `intrinsic.pipeline.load_models` (default `v2.1`).
+- `MARBLE_LABEL_FOLDING` – how the labeller's classes become the app's six codes:
+  `top1` (default) – every query votes for the code of its *best* class, so the classes it
+  hedges with are dropped; `sum` – every class votes for its code and a code's classes are
+  added up. With "sum" the object bucket (a hundred class probabilities added up) always
+  wins, and a kitchen counter – which the model calls "cabinet" *and* "counter" at the
+  same time – is never recognised as one. `backend/scripts/compare_foldings.py` compares
+  the two over real photos.
+- `MARBLE_PROMOTE_COUNTERS=on` – also look for the worktops the labeller called
+  something else (a kitchen unit it calls "cabinet"), by their height and their place
+  in the picture. Off by default: it does not hold up on real kitchens yet (see
+  "Known limits").
 - `MARBLE_STRAIGHTEN=off` – keep surface outlines as computed (default on: long, nearly
   straight stretches of an outline are rendered as one clean straight edge, on the photo's
   own line where it has one; curves stay).
@@ -343,7 +376,7 @@ next photo uses the GPU again).
 ## Project layout
 ```
 backend/app/main.py              FastAPI endpoints, serves /files and frontend/dist
-backend/app/models.py            SQLModel tables (Marble, Room) + tiny SQLite migration
+backend/app/models.py            SQLModel tables (Marble, SavedTile, Room) + tiny SQLite migration
 backend/app/storage.py           local file storage under backend/storage
 backend/app/pipeline/segment.py  SAM 2 / classical click segmentation
 backend/app/pipeline/lasso.py    loop edits of a selection (redraw / add / cut): SAM 2 + GrabCut inside the loop
@@ -361,9 +394,15 @@ backend/app/pipeline/texture.py  slab photo -> tiled texture at real scale
 backend/app/pipeline/render.py   texture onto the masked surface with lighting
 backend/scripts/bench_scan.py    timing benchmark through the API (see above)
 backend/scripts/make_scenes.py   renders samples/rooms/scene_*.jpg
+backend/scripts/make_parity.py  the backend's maths as fixtures for the browser's tests
+backend/scripts/compare_foldings.py  the two ways of folding the labeller's classes, side by side
 frontend/src/pages/              Catalogue, RoomView (result, split mode, room link), Visualize (manual editor), ShopUpload
 frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm
 frontend/src/homography.ts       browser twin of geometry.py for the live grid
+frontend/src/scale.ts           image px per screen px (the canvas may have no layout)
+frontend/src/restore.ts         the room link and what it reopens with
+frontend/src/roomUpload.ts      shrinking the photo and sending its EXIF head
+frontend/src/__tests__/         the browser's tests (vitest)
 frontend/src/partition.ts        browser twin of partition.py: part keys, part map, line snapping
 samples/                         synthetic marbles and rooms (scene_*.jpg: ray-cast, not real photos)
 ```
@@ -374,7 +413,13 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 | POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop; default all three), `source` (`shop` / `customer`), `session_id` (required for customer tiles); `source=shop` needs the shop key (`X-Shop-Key`, when `MARBLE_SHOP_KEY` is set) |
 | GET | `/api/marbles` | shop products; `?session_id=` adds that session's own tiles; `?all=true` everything (shop view; shop key) |
 | DELETE | `/api/marbles/{id}` | remove a product (shop key) |
-| POST | `/api/rooms` | multipart: image → `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the intrinsic shading when installed) |
+| GET | `/api/shop/tiles` | the shop's own tiles (its library, not the customers' catalogue; shop key) |
+| POST | `/api/shop/tiles` | multipart: image, name, width_mm, height_mm, finish, surfaces → a saved tile (shop key) |
+| PUT | `/api/shop/tiles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?}` → change a saved tile (shop key) |
+| POST | `/api/shop/tiles/{id}/photo` | multipart: image → a new photo for a saved tile (the old one goes; shop key) |
+| POST | `/api/shop/tiles/{id}/publish` | the same fields as the PUT, optional → a catalogue product (its own copy of the photo; shop key) |
+| DELETE | `/api/shop/tiles/{id}` | forget a saved tile (shop key) |
+| POST | `/api/rooms` | multipart: image → `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the intrinsic shading when installed); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
 | GET | `/api/rooms/{id}` | the room (photo, size) with its current scan: reopening a room from its link |
 | GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`…, `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
 | POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?}]}` (1–3 layers, each surface in one layer; a countertop brings its front edge) → `image_url`; 409 without a scan, 400 if the product is not offered for a surface |
@@ -415,10 +460,22 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 - A chimney breast or pilaster is tiled (it reaches as high as the wall behind
   it), but low built-ins labelled wall are not; a wall seen only in a low gap
   under furniture, apart from its main part, is left untiled.
-- Countertops are only found 600–1200 mm above the floor in MoGe's scale
-  (single-photo metric depth can be 15–30 % off).
+- **Countertops** are found from the labeller's "counter" class, and their front edge
+  is fitted as the *slab* (20–40 mm) under the top's front, not to the cabinet below
+  it. Where the labeller calls a whole kitchen unit "cabinet" and never "counter",
+  the worktop is missed: promoting those worktops by their height and their place in
+  the picture (`MARBLE_PROMOTE_COUNTERS=on`) is **off by default**, because it does not
+  hold up on real kitchens (checked on two, 2026-11-14): where the labeller found no
+  counter at all there is no height to promote at, and where it did, the band that was
+  promoted was the window sill next to the worktop - that is at counter height too.
+  A worktop the labeller splits (a sink in the middle of it) is one surface, so its
+  tile grid does not start twice. Countertops are only found 600–1200 mm above the
+  floor in MoGe's scale (single-photo metric depth can be 15–30 % off).
 - Without MoGe-2 the floor scale assumes the photo was taken from ~1.4 m; the
-  measure tool corrects it.
+  measure tool corrects it. The photo's own focal length is used when the file
+  carries one (the browser sends the photo's first 64 KB, where the EXIF block
+  is); both that focal and the one the geometry model estimated are stored with
+  the room, so they can be compared over time.
 - Each selected surface is one flat plane (no L-shaped rooms, stairs or
   countertop front edges in one selection); a hand selection reaching round a corner
   renders the second wall with the first wall's perspective.

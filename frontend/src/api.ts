@@ -1,7 +1,18 @@
 export type Finish = "polished" | "honed" | "matte";
-export type Surface = "floor" | "wall" | "countertop";
+/** The kinds of surface a product can be offered for (and the catalogue's tabs). */
+export type Kind = "floor" | "wall" | "countertop";
+/** What the API accepts for a surface: the same three kinds. */
+export type Surface = Kind;
 export type Layout = "straight" | "staggered" | "continuous";
 export type Pt = [number, number];
+
+/** How a tile is laid: pattern, direction and joint. */
+export interface Look {
+  layout: Layout;
+  grout_mm: number;
+  grout_color: string;
+  rotation_deg: number;
+}
 
 export interface Marble {
   id: string;
@@ -14,7 +25,29 @@ export interface Marble {
   source: "shop" | "customer";
 }
 
-export type ScanKind = "floor" | "wall" | "countertop" | "counter_edge";
+/** A tile the shop keeps for itself: its photo and its details, not published to
+ * the customers until the shop puts it in the catalogue. */
+export interface SavedTile {
+  id: string;
+  name: string;
+  width_mm: number;
+  height_mm: number;
+  finish: Finish;
+  image_url: string;
+  surfaces: Surface[];
+}
+
+/** What a tile's details are set to (the surfaces as the API takes them: a comma list). */
+export interface TileDetails {
+  name?: string;
+  width_mm?: number;
+  height_mm?: number;
+  finish?: Finish;
+  surfaces?: string;
+}
+
+/** A kind a scanned surface can have: the three kinds plus a countertop's front edge. */
+export type ScanKind = Kind | "counter_edge";
 
 export interface ScanSurface {
   id: string;
@@ -53,7 +86,7 @@ export interface ComposeLayer {
 }
 
 export interface AddSurfaceParams {
-  kind: ScanKind;
+  kind: Surface;
   mask_id: string;
   quad: Pt[];
   quad_width_mm: number;
@@ -162,12 +195,35 @@ export const api = {
   createShopMarble: (form: FormData) =>
     call<Marble>("/api/marbles", { method: "POST", body: form, headers: shopHeaders() }),
   deleteMarble: (id: string) => call(`/api/marbles/${id}`, { method: "DELETE", headers: shopHeaders() }),
-  createRoom: (file: File) => {
+  // Shop only: the shop's own tiles, kept out of the customers' catalogue.
+  listSavedTiles: () => call<SavedTile[]>("/api/shop/tiles", { headers: shopHeaders() }),
+  createSavedTile: (form: FormData) =>
+    call<SavedTile>("/api/shop/tiles", { method: "POST", body: form, headers: shopHeaders() }),
+  updateSavedTile: (id: string, p: TileDetails) =>
+    call<SavedTile>(`/api/shop/tiles/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(p),
+    }),
+  /** A better photo for a saved tile. */
+  replaceSavedTilePhoto: (id: string, file: File) => {
     const form = new FormData();
     form.append("image", file);
-    return call<Room>("/api/rooms", { method: "POST", body: form });
+    return call<SavedTile>(`/api/shop/tiles/${id}/photo`, {
+      method: "POST",
+      body: form,
+      headers: shopHeaders(),
+    });
   },
-  getScan: (roomId: string) => call<Scan>(`/api/rooms/${roomId}/scan`),
+  deleteSavedTile: (id: string) => call(`/api/shop/tiles/${id}`, { method: "DELETE", headers: shopHeaders() }),
+  /** Put a saved tile into the customers' catalogue (its own copy of the photo). */
+  publishSavedTile: (id: string, p: TileDetails) =>
+    call<Marble>(`/api/shop/tiles/${id}/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(p),
+    }),
+  createRoom: (form: FormData) => call<Room>("/api/rooms", { method: "POST", body: form }),
   /** A room with its current scan (reopened from its link). */
   getRoom: (roomId: string) => call<Room>(`/api/rooms/${roomId}`),
   addSurface: (roomId: string, p: AddSurfaceParams) =>

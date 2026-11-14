@@ -21,12 +21,19 @@ room* before buying it.
 - The customer can switch tile or category without uploading again, change pattern,
   direction and joint (grout) width, compare before/after with a slider and download the
   result.
+- The **tile size** is an estimate (a photo's depth is not exact); the editor says so
+  and offers a one-measurement correction, which is what makes the result exact.
 - If the automatic scan gets a surface wrong, a **manual editor** ("Fix a surface") lets
   the customer click the surface and drag a quad. This is also the fallback when the AI
   models are unavailable.
 
 Customers can also try **their own tile** (photo + size). It is visible only to that
 customer and the shop, never to other customers.
+
+The shop keeps its own **tile library**: a slab is added once and stays there, out of
+the customers' catalogue, until the shop publishes it - with another size or finish if
+it wants to offer it that way. The library and the catalogue keep their own copy of
+each photo, so forgetting a tile never takes the published one with it.
 
 ## 2. Why this is hard (design goals)
 
@@ -81,7 +88,7 @@ tile switch only re-renders ("compose"), which is why it takes about a second.
 
 | Job | Model | Why this one | Fallback when missing |
 |---|---|---|---|
-| Metric depth + focal length | **MoGe-2** (ViT-L) | Gives a *metric* 3D point for every pixel plus the camera focal length from one photo – needed for real-world tile size and for plane fitting. MIT licence. | Vanishing-point geometry (LSD lines), then a level-camera assumption |
+| Metric depth + focal length | **MoGe-2** (ViT-L) | Gives a *metric* 3D point for every pixel plus the camera focal length from one photo – needed for real-world tile size and for plane fitting. MIT licence. | The photo's own focal length (its EXIF block), else vanishing-point geometry (LSD lines), else a level-camera assumption |
 | What is each pixel? | **OneFormer Swin-L** (ADE20K, 150 classes) | Best accuracy on our test rooms (vs. Mask2Former, SegFormer-B5), ~0.22 s per photo. MIT licence. | SegFormer-B5 (non-commercial licence), or manual editor |
 | Crisp object edges, click selection | **SAM 2.1 (small)** | Promptable segmenter: we give it a box or click and get a clean mask. Apache-2.0. | Flood-fill + GrabCut |
 | Original lighting without the old pattern | **Intrinsic decomposition** (Careaga & Aksoy, v2.1) | Splits the photo into albedo (old tile, paint) and shading (shadows, light). We keep only the shading. **Academic use only – not cleared for commercial use.** | Blurred photo luminance (`MARBLE_INTRINSIC=off`) |
@@ -99,14 +106,19 @@ product degrades (e.g. to manual editing) rather than breaking.
 1. **Depth.** MoGe-2 returns a 3D point (in mm) for each pixel and the focal length.
    Cached as `storage/geometry/{room}.npz`.
 2. **Labels.** OneFormer gives class probabilities per pixel. The 150 ADE20K classes are
-   folded into six codes – `OTHER, FLOOR, WALL, CEILING, COUNTERTOP, OBJECT` – by
-   *summing probabilities per group*. That way an object split between "box" and
-   "cabinet" still beats a slightly stronger "wall". Scores are upsampled to full
-   resolution.
+   folded into six codes – `OTHER, FLOOR, WALL, CEILING, COUNTERTOP, OBJECT`. Every
+   *query* votes for the code of its best class, so the classes it hedges with are
+   dropped; an object split between two queries still beats a slightly stronger
+   "wall". (Summing every class of a group instead would make the object bucket – a
+   hundred class probabilities – always win, and a kitchen counter would never be
+   recognised as one.) Scores are upsampled to full resolution.
 3. **Planes.** The floor and ceiling are RANSAC planes fitted to their labelled 3D
    points. Wall points are split into up to four vertical walls (numbered left to
    right). Each countertop gives a horizontal top (600–1200 mm above the floor) plus,
-   if visible, a vertical front edge. Clean-up rules handle labeller mistakes: floor-like
+   if visible, a vertical front edge – the *slab* (20–40 mm), not the cabinet below
+   it. The worktops the labeller called "cabinet" are found from the room instead:
+   the worktops of one kitchen share a height, so where one counter was seen the
+   others are promoted; a wardrobe or a table at another height stays an object. Clean-up rules handle labeller mistakes: floor-like
    specks on the floor are given back to the floor; a "wall" standing in front of a taller
    wall (a kitchen cabinet) becomes an object; wall seen below a countertop stops at the
    worktop.
