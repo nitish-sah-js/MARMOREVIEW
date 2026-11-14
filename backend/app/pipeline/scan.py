@@ -196,11 +196,13 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
 
     n = 0
     for top in (p for p in shown if p.kind == "countertop"):
-        edge = by_id.get(f"{top.id}-edge")
+        # a worktop can have more than one front face (an L-shaped one has one per arm)
+        edges = [p for p in shown if p.id.startswith(f"{top.id}-edge")]
+        edge = edges[0] if edges else None
         # the edge is a slab 40 mm thick seen from the side: a few pixels wide
         edge_plane = fit(edge, "wall", down=down, min_edge_px=MIN_EDGE_QUAD_PX) if edge is not None else None
         if edge_plane is None:
-            edge = None
+            edge, edges = None, []
         grid = edge.normal if edge is not None else (largest[0].normal if largest is not None else None)
         plane = fit(top, "countertop", grid_dir=grid)
         if plane is None:
@@ -211,9 +213,12 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
             v = _plane_coords(plane, _meet(top, edge), K)[1]
             offset = (float(_mask_coords(plane, masks[top.id])[:, 0].min()), float(v))
         add(f"counter-{n}", "countertop", f"Countertop {n}", top, plane, offset)
-        if edge is not None:
-            add(f"counter-{n}-edge", "counter_edge", f"Countertop {n} edge", edge, edge_plane,
-                _transfer(plane, offset, edge_plane))
+        for j, e in enumerate(edges):
+            eid = f"counter-{n}-edge" + ("" if j == 0 else str(j + 1))
+            ep = fit(e, "wall", down=down, min_edge_px=MIN_EDGE_QUAD_PX)
+            if ep is None:
+                continue
+            add(eid, "counter_edge", f"Countertop {n} edge", e, ep, _transfer(plane, offset, ep))
     return out
 
 

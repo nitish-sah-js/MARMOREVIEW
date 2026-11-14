@@ -79,17 +79,28 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `semantic_scores` = class prob × mask prob); `code_scores` sums them per code
   (`class_lut`), then `upsampled_argmax` upsamples the 6 code scores in row bands.
 - `layout.py` `fit_room_planes` labels + points → `ScanPlane`s (floor, ceiling, walls
-  left to right, countertop top + `-edge`); a countertop's edge is the *slab* (20-40 mm)
-  under the top's front, not the cabinet below it (which would render as a thick slab
-  sticking out over the cabinet), and only if it stands *in front of* the top's
-  surface (`_in_front_of`: an edge fitted behind the top would take the top's pixels
-  away when they are composed); counters on the same plane are merged into one surface
-  (`_merge_counters`: a worktop the labeller split by a sink is one plane, and as two
-  surfaces it would get two tile grids that do not line up); the worktops the labeller
-  did not name are **found in the room** (`_worktop_planes`, on by default,
-  `MARBLE_WORKTOPS=off`): OneFormer calls a concrete worktop on open shelving a
-  "shelf" (mean probability 1.9 against 0.07 for "counter"), so the object pixels'
-  heights above the floor are histogrammed and a horizontal plane is fitted per peak;
+  left to right, countertop top + `-edge`); a countertop's **front faces** come from
+  the surface's own front edge (`_front_boundary` → `_straight_runs`, one run per arm:
+  an L-shaped worktop has perpendicular faces, and one plane for the whole worktop
+  matches neither) → one vertical plane per arm (`_edge_planes`); the face is fitted
+  to its own points and only kept when the seam it gives is where the surface's own
+  boundary is (`EDGE_MAX_OFF_PX`), else the surface's boundary on the top's plane is
+  used. The seam (the top's plane ∩ the face's) is where the surface really ends:
+  `_seam_row` / `_seam_band` give the slab's thickness below it (`SLAB_BAND_MM`,
+  40 mm - a concrete worktop is 100 mm thick and stays concrete), and
+  `_front_extent` gives the surface's own rows up to the seam (the depth cuts them
+  short - it is unreliable on a surface seen edge-on) and the pixels that spilled
+  over it. Those pixels are the plane's `own` mask: they are labelled COUNTERTOP
+  (`scan.scan_room`), not gated away, and are the front edge's alpha
+  (`coverage.surface_alphas`). A countertop's edge is the *slab* (20-40 mm) under
+  the top's front, not the cabinet below it. Counters on the same plane are merged
+  into one surface (`_merge_counters`: a worktop the labeller split by a sink is one
+  plane, and as two surfaces it would get two tile grids that do not line up); the
+  worktops the labeller did not name are **found in the room** (`_worktop_planes`, on
+  by default, `MARBLE_WORKTOPS=off`): OneFormer calls a concrete worktop on open
+  shelving a "shelf" (mean probability 1.9 against 0.07 for "counter"), so the
+  object pixels' heights above the floor are histogrammed and a horizontal plane is
+  fitted per peak;
   a candidate must be level, flat (>= 50 % inliers), big (>= 8000 px and >= 1.2 % of
   the picture) and shaped like a band, and the candidates that stack are one unit
   (`_keep_topmost`: the shelf boards under a worktop are dropped - the worktop is the
@@ -123,6 +134,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
 - `scan.py` `scan_room` → `RoomScan` of `ScanSurface(id, kind, label, plane, offset_mm,
   alpha, splits, parts)`; `_surfaces` builds quads via `geometry.plane_from_fit` and the installer grid
   origin `offset_mm` (gravity from floor, else ceiling, else the wall corner line).
+  A countertop can have more than one front face (`counter-1-edge`, `counter-1-edge2`,
+  … - an L-shaped worktop); the compose renders every edge of a top with it, and
+  replacing a top by hand drops all of them.
   Cached in `storage/scans/{room_id}/` (`scan.json` written last, `labels.png`, alpha PNGs).
 - `training.py` fine-tuning data log (`MARBLE_TRAINING_LOG`, default on): `save_auto`
   copies the saved scan to `storage/training/{room_id}/auto/` once (fixes overwrite the

@@ -229,7 +229,8 @@ def test_floor_survives_5_percent_noise(seed):
 
 def test_counter_parts_need_enough_inliers():
     # Only a few front points have depth, the rest of the front is scattered junk: the top
-    # is found, no edge plane is guessed from the few points.
+    # is found, and the front face is not guessed from the junk points - it comes from the
+    # surface's own boundary, so it stands where the worktop really ends.
     s = Scene(pitch_deg=25, yaw_deg=10, counter=(-1500.0, 1500.0, 1800.0, 2600.0, 500.0))
     geo = s.geometry()
     lab = s.labels[::geo.stride, ::geo.stride]
@@ -240,7 +241,40 @@ def test_counter_parts_need_enough_inliers():
     geo.valid[tuple(front[300:].T)] = False
     geo.points[tuple(junk.T)] = rng.uniform([-3000, -1000, 500], [3000, 1500, 6000], (len(junk), 3))
     by_id = _by_id(layout.fit_room_planes(s.labels, geo))
-    assert "counter-1" in by_id and "counter-1-edge" not in by_id
+    assert "counter-1" in by_id and "counter-1-edge" in by_id
+    # the junk did not drag the face away: it stands at the slab's front
+    assert by_id["counter-1-edge"].distance == pytest.approx(1800.0, abs=60.0)
+
+
+def test_the_front_edge_of_an_l_shaped_worktop_has_a_face_per_arm():
+    """An L-shaped worktop has two perpendicular front faces: one plane for the whole
+    worktop matches neither, and the tile's edge lands in the wrong place."""
+    pts = np.array([[x, 300 + 0.2 * x] for x in range(0, 400, 4)] +
+                    [[400 + 0.6 * (x - 400), 380] for x in range(400, 800, 4)], np.float64)
+    runs = layout._straight_runs(pts, np.random.default_rng(0))
+    assert len(runs) == 2
+    # the first run is the left arm, the second the back arm (they meet at the corner)
+    assert runs[0][:, 0].mean() < 400 < runs[1][:, 0].mean()
+    # each run is a straight line
+    for run in runs:
+        line = layout._line_points(run[:, 1], run[:, 0].astype(int))
+        assert len(line) == len(run)
+
+
+def test_the_slab_band_is_the_thickness_not_the_whole_face():
+    """The tile wraps the front edge by the slab's thickness; the cabinet below keeps
+    the photo."""
+    s = Scene(pitch_deg=25, yaw_deg=10, counter=(-1500.0, 1500.0, 1800.0, 2600.0, 500.0))
+    geo = s.geometry(noise=0.004)
+    planes = layout.fit_room_planes(s.labels, geo, None, s.image)
+    by_id = _by_id(planes)
+    edge = by_id["counter-1-edge"]
+    # the edge's surface: a slab's thickness, a few rows in the picture
+    rows = np.nonzero(edge.support.any(axis=1))[0]
+    assert len(rows) < 60
+    # the cabinet below the slab keeps the photo: the band does not reach it
+    cabinet = s.labels == OBJECT
+    assert (edge.support & cabinet).sum() < 50
 
 
 def _heights(scene, planes):

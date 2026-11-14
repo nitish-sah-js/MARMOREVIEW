@@ -151,13 +151,17 @@ recommended; the editor says so, and the result screen points at it.
    split between "box" and "cabinet" still beats a slightly stronger "wall".
 3. **Planes** – the floor and ceiling are RANSAC planes of their labelled points;
    wall points are split into up to 4 vertical walls (numbered left to right);
-   each countertop region gives a horizontal top (600–1200 mm above the floor) and,
-   if visible, a vertical front edge – the *slab* (20–40 mm), not the cabinet below
-   it. The countertops are also **looked for in the room**: a worktop the labeller
-   did not name (OneFormer calls a concrete worktop on open shelving a "shelf") is
-   found from the depth – the object pixels' heights above the floor, and a
-   horizontal plane per peak – so it is a surface and not furniture. A small
-   surface (a table, a box) and the shelves under a worktop are left out. Small
+   each countertop region gives a horizontal top (600–1200 mm above the floor) and
+   **its front faces**: the surface's own front edge is read off the photo and
+   straightened, so an L-shaped worktop gets one face per arm (one plane for the
+   whole worktop matches neither and the tile's edge lands in the wrong place).
+   The tile then wraps the edge by the **slab's thickness** (20–40 mm); the cabinet
+   or the concrete below keeps the photo. The countertops are also **looked for in
+   the room**: a worktop the labeller did not name (OneFormer calls a concrete
+   worktop on open shelving a "shelf") is found from the depth – the object pixels'
+   heights above the floor, and a horizontal plane per peak – so it is a surface and
+   not furniture. Small surfaces (a table, a box) and the shelves under a worktop
+   are left out. Small
    "object" specks on the open floor that
    lie on the floor plane and look like it are given back to the floor. A "wall"
    standing in front of another wall that rises clearly above it is furniture the
@@ -495,10 +499,12 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
   - then the worktop was not found at all. A worktop the labeller did not name is
   a horizontal plane at counter height that covers a good part of the picture; a
   free-standing table or a box is left out, and so are the shelves under a
-  worktop. A countertop's front edge is fitted as the *slab* (20–40 mm) under the
-  top's front, and only if it stands in front of the top's surface (a fit behind it
-  would take the top's pixels away). The height range is wide (the depth's metric
-  scale is off by 15–30 %), so the counter's *size* is an estimate like the floor's.
+  worktop. Its front edge is read off the photo and straightened (an L-shaped
+  worktop gets one face per arm), and the tile wraps it by the **slab's
+  thickness** (20–40 mm): the cabinet or the concrete below keeps the photo. The
+  height range is wide (the depth's metric scale is off by 15–30 %), so the
+  counter's *size* is an estimate like the floor's, and the edge can be a few
+  millimetres off the real one (the depth of a surface seen edge-on is unreliable).
 - Without MoGe-2 the floor scale assumes the photo was taken from ~1.4 m; the
   measure tool corrects it. The photo's own focal length is used when the file
   carries one (the browser sends the photo's first 64 KB, where the EXIF block

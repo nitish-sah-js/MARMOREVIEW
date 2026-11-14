@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from .depth import RoomGeometry
-from .geometry import CAMERA_HEIGHT_RANGE_MM, MIN_PLANE_INLIERS, sample_points
+from .geometry import CAMERA_HEIGHT_RANGE_MM, MIN_PLANE_INLIERS, intrinsics, sample_points
 from .labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
 
 # Inlier bands are relative to the plane's distance: a monocular depth error of e % moves
@@ -105,6 +105,16 @@ SLAB_MIN_MM = 8.0  # the thinnest edge we accept
 SLAB_MAX_MM = 120.0  # the thickest (a slab is 20-40, a chunky edge 60)
 SLAB_FRONT_FRAC = 0.25  # the front of the top: this share of its depth, nearest the camera
 TOP_FACE_MM = 15.0  # the top's face: this tight a band under the rough fit
+# The tile wraps the front edge of a countertop by the slab's thickness - not by the
+# whole visible face (a concrete worktop is 100 mm thick and stays concrete).
+SLAB_BAND_MM = 40.0
+# The front edge of a worktop, found in the picture: the boundary of its surface is
+# cut short by the depth (unreliable on a surface seen edge-on), so it is read off
+# the surface's own boundary and straightened.
+EDGE_RUN_TOL_PX = 8.0  # the boundary's noise: a run's points are within this of its line
+EDGE_RUN_MIN_PTS = 30  # a shorter piece is not a front face
+EDGE_MAX_OFF_PX = 12.0  # the seam may be this far from the surface's own boundary
+MAX_COUNTER_EDGES = 4  # a worktop with a corner has one front face per arm
 
 # Furniture labelled wall (a kitchen's counter body): a "wall" with most of another
 # wall's points behind it, that other wall rising above it, is in the room, not its
@@ -140,6 +150,10 @@ class ScanPlane:
     distance: float  # mm, > 0
     support: np.ndarray  # (h, w) bool: label pixels assigned to this plane
     band: float = 0.0  # inlier band of the fit (fraction of distance): the points' noise
+    # The pixels this plane owns beyond its support: the surface's own rows up to
+    # its front seam and the slab's band at the front, where the depth is no
+    # evidence (it is unreliable on a surface seen edge-on).
+    own: np.ndarray | None = None
 
 
 # ---------------------------------------------------------------- robust plane fitting
@@ -780,17 +794,268 @@ def _worktop_planes(labels: np.ndarray, geo: RoomGeometry, floor: _Fit, rng):
     return _keep_topmost(found)
 
 
-def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng):
-    """The countertops of the given mask: (top, edge, support) each.
+def _front_boundary(support: np.ndarray) -> np.ndarray:
+    """The surface's front edge in the picture: its lowest row per column.
+
+    A worktop is seen from above, so its near edge is the lower boundary of its
+    surface."""
+    cols = np.nonzero(support.any(axis=0))[0]
+    if not len(cols):
+        return np.empty((0, 2), np.float64)
+    rows = support.shape[0] - 1 - np.argmax(support[::-1][:, cols], axis=0)
+    return np.column_stack([cols, rows]).astype(np.float64)
+
+
+def _straight_runs(pts: np.ndarray, rng) -> list[np.ndarray]:
+    """The straight runs of an open polyline.
+
+    A worktop's front edge is straight; an L-shaped one has one run per front
+    face (they meet at the corner), so the runs are found one at a time: the
+    line with the most points, then the next one."""
+    runs: list[np.ndarray] = []
+    rest = pts
+    for _ in range(MAX_COUNTER_EDGES):
+        if len(rest) < EDGE_RUN_MIN_PTS:
+            break
+        best = None
+        for _ in range(200):
+            i, j = rng.choice(len(rest), 2, replace=False)
+            p, d = rest[i], rest[j] - rest[i]
+            n = float(np.linalg.norm(d))
+            if n < 2 * EDGE_RUN_TOL_PX:
+                continue
+            d /= n
+            dist = np.abs((rest - p) @ np.array([-d[1], d[0]]))
+            inl = dist < EDGE_RUN_TOL_PX
+            if best is None or int(inl.sum()) > int(best[0].sum()):
+                best = (inl, p, d)
+        if best is None or int(best[0].sum()) < EDGE_RUN_MIN_PTS:
+            break
+        runs.append(rest[best[0]])
+        rest = rest[~best[0]]
+    return runs
+
+
+def _seam_row(top: _Fit, edge: _Fit, f: float, cx: float, cy: float, w: int) -> np.ndarray:
+    """The row where the top's plane and the edge's plane meet, per column.
+
+    The ray through a pixel crosses both planes at the same distance there, so
+    the seam is the line (d_top * n_edge - d_edge * n_top) . ray = 0."""
+    a = top.distance * edge.normal - edge.distance * top.normal
+    if abs(a[1]) < 1e-6:
+        return np.full(w, np.nan)
+    xs = np.arange(w, dtype=np.float64)
+    return cy - (a[0] * (xs - cx) + a[2] * f) / a[1]
+
+
+def _seam_band(top: _Fit, edge: _Fit, cols: np.ndarray, shape, f: float, cx: float, cy: float,
+               down: np.ndarray, max_mm: float) -> np.ndarray:
+    """The pixels within `max_mm` below the seam: the slab's thickness at the front.
+
+    The distance is measured on the edge's plane (the face is vertical, so it is
+    the height below the seam), and only along the edge's own columns."""
+    h, w = shape
+    rows = _seam_row(top, edge, f, cx, cy, w)
+    if not np.isfinite(rows).any():
+        return np.zeros(shape, bool)
+    # the gravity direction within the edge's plane (down along the face)
+    v = down - float(down @ edge.normal) * edge.normal
+    nv = float(np.linalg.norm(v))
+    if nv < 1e-6:
+        return np.zeros(shape, bool)
+    v /= nv
+    # a point of the seam: the ray through the middle column at the seam's row
+    x0 = int(cols[len(cols) // 2])
+    if not np.isfinite(rows[x0]):
+        good = np.nonzero(np.isfinite(rows))[0]
+        if not len(good):
+            return np.zeros(shape, bool)
+        x0 = int(good[len(good) // 2])
+    ray0 = np.array([(x0 - cx) / f, (rows[x0] - cy) / f, 1.0])
+    cos0 = float(ray0 @ top.normal)
+    if abs(cos0) < 1e-6:
+        return np.zeros(shape, bool)
+    seam_level = float(v @ (ray0 * (top.distance / cos0)))
+    # every pixel: where its ray crosses the edge's plane
+    yy, xx = np.mgrid[0:h, 0:w]
+    ray = np.stack([(xx - cx) / f, (yy - cy) / f, np.ones_like(xx, dtype=np.float64)], -1)
+    cos_e = ray @ edge.normal
+    ok = cos_e > 1e-6
+    t = edge.distance / np.where(ok, cos_e, 1.0)
+    below = np.sum((ray * t[:, :, None]) * v, axis=-1)
+    below = np.where(ok, below, -1e9)
+    dist = below - seam_level
+    in_cols = np.zeros(w, bool)
+    in_cols[cols] = True
+    return (dist >= 0) & (dist <= max_mm) & in_cols[None, :] & np.isfinite(rows)[None, :] & (yy > rows[None, :])
+
+
+def _front_extent(support: np.ndarray, rows: np.ndarray, cols: np.ndarray | None = None
+                  ) -> tuple[np.ndarray, np.ndarray]:
+    """The surface's own pixels up to the seam, and the ones below it.
+
+    The depth cuts the surface short at its front edge (the depth is unreliable
+    where a surface is seen edge-on) and lets it spill over the edge in places;
+    the seam says where the surface really ends. Returns (extension, spill)."""
+    h, w = support.shape
+    ext = np.zeros((h, w), bool)
+    spill = np.zeros((h, w), bool)
+    use = np.nonzero(support.any(axis=0))[0] if cols is None else np.intersect1d(
+        np.nonzero(support.any(axis=0))[0], np.asarray(cols))
+    for x in use:
+        col = np.nonzero(support[:, x])[0]
+        if not len(col):
+            continue
+        seam = rows[x]
+        if not np.isfinite(seam):
+            continue
+        last = int(col.max())
+        if seam > last:  # the seam is below the surface: the surface ends short of it
+            ext[int(last) + 1:int(round(seam)) + 1, x] = True
+        elif seam < last:  # the surface spilled over the seam
+            spill[int(round(seam)) + 1:last + 1, x] = True
+    return ext, spill
+
+
+def _snap_to_photo_edge(rows: np.ndarray, cols: np.ndarray, image_bgr: np.ndarray | None,
+                        half_window: int = 12) -> np.ndarray:
+    """The front edge's row per column, snapped to the photo's own edge.
+
+    The depth cuts the surface short where it is seen edge-on (and lets it spill
+    over the edge in places), so the boundary it gives is not where the edge is.
+    The photo knows: the strongest gradient in a small window around the
+    boundary is the edge itself."""
+    out = rows.copy()
+    if image_bgr is None:
+        return out
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    grad = np.abs(np.diff(gray, axis=0, prepend=gray[:1]))
+    for i, x in enumerate(cols):
+        r = rows[i]
+        if not np.isfinite(r):
+            continue
+        lo, hi = max(0, int(r) - half_window), min(gray.shape[0], int(r) + half_window + 1)
+        window = grad[lo:hi, x]
+        if not len(window):
+            continue
+        out[i] = lo + int(np.argmax(window))
+    return out
+
+
+def _line_points(rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """The points of the straight line through the (column, row) pairs.
+
+    A median over the columns first (a snapped row can jump onto a texture),
+    then the line through them (the total least squares fit)."""
+    keep = np.isfinite(rows)
+    xs, ys = cols[keep].astype(np.float64), rows[keep]
+    if len(xs) < 3:
+        return np.empty((0, 2), np.float64)
+    if len(xs) > 5:  # a median filter over the columns
+        order = np.argsort(xs)
+        xs, ys = xs[order], ys[order]
+        ys = np.array([np.median(ys[max(0, i - 2):i + 3]) for i in range(len(ys))])
+    c = np.array([xs.mean(), ys.mean()])
+    pts = np.column_stack([xs - c[0], ys - c[1]])
+    _, _, vt = np.linalg.svd(pts, full_matrices=False)
+    d = vt[0]
+    t = np.linspace(xs.min(), xs.max(), max(len(xs), 8))
+    return np.column_stack([t, c[1] + (t - c[0]) * (d[1] / d[0] if abs(d[0]) > 1e-6 else 0.0)])
+
+
+def _edge_planes(top: _Fit, support: np.ndarray, pts: np.ndarray, on_top: np.ndarray,
+                 floor: _Fit | None, h_top: float, f: float, shape, down: np.ndarray, rng,
+                 band: float):
+    """The worktop's front faces: one vertical plane per straight run of its front
+    edge.
+
+    A worktop can be L-shaped, and its arms have perpendicular front faces: one
+    plane for the whole worktop matches neither, and the tile's edge then lands
+    in the wrong place (it takes the top's pixels away and hangs over the face).
+
+    Each arm's face is fitted to its own points (the depth of a face seen edge-on
+    is noisy, but it is the only source that says where the face is) - and only
+    if the seam that comes out of it is where the surface's own boundary is; a
+    face the depth does not know gives a plane anywhere, and then the surface's
+    own boundary is used instead.
+
+    Returns (fit, columns) per front face."""
+    K = intrinsics(f, shape[1], shape[0])
+    inv = np.linalg.inv(K)
+    out = []
+    for run in _straight_runs(_front_boundary(support), rng):
+        cols = np.unique(run[:, 0].astype(int))
+        fit = None
+        face_pts = _slab_edge_points(pts, on_top, floor, h_top)
+        if face_pts is not None and len(face_pts) >= MIN_POINTS:
+            # only this arm's points: the picture columns they fall in
+            z = np.where(np.abs(face_pts[:, 2]) > 1e-6, face_pts[:, 2], 1e-6)
+            px = np.round(f * face_pts[:, 0] / z + K[0, 2]).astype(int)
+            keep = np.isin(px, cols)
+            if int(keep.sum()) >= MIN_POINTS:
+                face_pts = face_pts[keep]
+            else:
+                face_pts = None
+        if face_pts is not None:
+            cand = _fit_vertical_plane(face_pts, down, band)
+            if cand is not None:
+                # the seam (where the top's plane and the face's meet) must be
+                # where the surface's own boundary is
+                seam = _seam_row(top, cand, f, K[0, 2], K[1, 2], shape[1])
+                mid = int(cols[len(cols) // 2])
+                near = run[np.abs(run[:, 0] - mid) < 2]
+                if len(near) and np.isfinite(seam[mid]) and abs(seam[mid] - near[0, 1]) <= EDGE_MAX_OFF_PX:
+                    fit = cand
+        if fit is None:
+            # the surface's own boundary, on the top's plane (exact)
+            line = _line_points(run[:, 1].astype(np.float64), run[:, 0].astype(int))
+            if len(line) < 3:
+                continue
+            q = np.column_stack([line[:, 0], line[:, 1], np.ones(len(line))]) @ inv.T
+            cos = q @ top.normal
+            ok = np.isfinite(cos) & (cos > 1e-6)
+            if int(ok.sum()) < 10:
+                continue
+            pts3 = q[ok] * (top.distance / cos[ok])[:, None]
+            fit = _fit_vertical_plane(pts3, down, band)
+        if fit is not None:
+            out.append((fit, cols))
+    return out
+
+
+@dataclass
+class _Counter:
+    """One countertop: its top, its front faces, and the pixels each of them owns.
+
+    `support` are the pixels of the region that lie on the plane; `own` are the
+    pixels the plane covers beyond them - the surface's own rows up to the seam
+    and the slab's band at the front, where the depth is no evidence.
+    """
+    top: _Fit
+    edges: list
+    support: list
+    own: list
+    mean_x: float
+
+
+def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, f: float,
+                  image_bgr: np.ndarray | None = None):
+    """The countertops of the given mask: a _Counter each.
 
     A counter's support is the pixels of its region that lie on its own plane
     (the top, and the edge below it) - not a contest between the counters, which
     would hand a neighbouring worktop's pixels to whichever plane happened to be
     nearer.
+
+    The front faces come from the surface's own front edge (its straight runs),
+    not from the depth of the face (which is unreliable on a surface seen
+    edge-on): the tile then wraps the edge by the slab's thickness and the
+    surface ends on the seam.
     """
     counters = []
     count, comp, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     pix = _PixelPoints(geo, mask.shape)
+    down = floor.normal if floor is not None else np.array([0.0, 1.0, 0.0])
     for c in sorted(range(1, count), key=lambda c: -stats[c, cv2.CC_STAT_AREA])[:MAX_COUNTERS]:
         region = comp == c
         # without the erosion: a slab's edge is a few pixels wide and would lose
@@ -800,11 +1065,39 @@ def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng):
         if fit is None:
             continue
         top, edge = fit
-        # The support: the region's pixels split between the top and the edge,
-        # each to the plane it lies on.
-        sup = pix.assign(region, [top] + ([edge] if edge is not None else []))
-        if sup[0].any():
-            counters.append((sup[0].nonzero()[1].mean(), top, edge, sup))
+        sup = pix.assign(region, [top])
+        if not sup[0].any():
+            continue
+        on_top = top.inliers(pts)
+        h_top = (float(np.median(floor.distance - (pts[on_top] @ floor.normal)))
+                 if floor is not None and on_top.any() else 0.0)
+        faces = _edge_planes(top, sup[0], pts, on_top, floor, h_top, f, region.shape, down,
+                             rng, top.band)
+        edges, supports, own = [], [], []
+        if faces:
+            K = intrinsics(f, region.shape[1], region.shape[0])
+            cx, cy = K[0, 2], K[1, 2]
+            top_own = np.zeros(region.shape, bool)
+            spill = np.zeros(region.shape, bool)
+            for face, cols in faces:
+                rows = _seam_row(top, face, f, cx, cy, region.shape[1])
+                band = _seam_band(top, face, cols, region.shape, f, cx, cy, down, SLAB_BAND_MM)
+                ext, over = _front_extent(sup[0], rows, cols)
+                edges.append(face)
+                supports.append(band)
+                own.append(band)
+                top_own |= ext
+                spill |= over
+            supports.insert(0, sup[0] & ~spill)
+            own.insert(0, top_own)
+        else:
+            # no front edge found: the depth-fitted edge (if any) as before
+            edges = [edge] if edge is not None else []
+            supports = [sup[0]] + ([sup[1]] if edge is not None else [])
+            own = [np.zeros(region.shape, bool) for _ in supports]
+        xs = np.nonzero(supports[0])[1]
+        counters.append(_Counter(top, edges, supports, own,
+                                 float(xs.mean()) if len(xs) else 0.0))
     return counters
 
 
@@ -813,29 +1106,31 @@ def _merge_counters(counters):
 
     A worktop the labeller split (a sink in the middle of it cuts the region in two)
     is one plane: as two surfaces it gets two tile grids, and the pattern jumps
-    where they meet. The bigger plane wins; the supports are joined.
-    """
-    merged: list[list] = []  # [mean x, top, edge, [top support, edge support]]
-    for x_mean, top, edge, sup in sorted(counters, key=lambda c: -int(c[3][0].sum())):
+    where they meet. The bigger plane wins; the supports are joined."""
+    merged: list[_Counter] = []
+    for c in sorted(counters, key=lambda c: -int(c.support[0].sum())):
         for m in merged:
-            if _same_plane(top, m[1]):
-                m[3][0] |= sup[0]
-                if edge is not None:
-                    if m[2] is None:
-                        m[2], m[3][1] = edge, sup[1].copy()
-                    elif _same_plane(edge, m[2]):
-                        m[3][1] |= sup[1]
-                    # else: the two fronts face different ways (an L-shaped worktop);
-                    # the other one keeps its own pixels (no tile over them).
+            if _same_plane(c.top, m.top):
+                m.support[0] |= c.support[0]
+                m.own[0] |= c.own[0]
+                for edge, sup, own in zip(c.edges, c.support[1:], c.own[1:]):
+                    for k, e in enumerate(m.edges):
+                        if _same_plane(edge, e):
+                            m.support[1 + k] |= sup
+                            m.own[1 + k] |= own
+                            break
+                    else:
+                        m.edges.append(edge)
+                        m.support.append(sup)
+                        m.own.append(own)
                 break
         else:
-            merged.append([x_mean, top, edge,
-                           [sup[0].copy(), sup[1].copy() if len(sup) > 1 else None]])
-    out = []
-    for x_mean, top, edge, sup in merged:
-        xs = np.nonzero(sup[0])[1]
-        out.append((float(xs.mean()) if len(xs) else x_mean, top, edge, sup))
-    return out
+            merged.append(_Counter(c.top, list(c.edges), [s.copy() for s in c.support],
+                                   [o.copy() for o in c.own], c.mean_x))
+    for m in merged:
+        xs = np.nonzero(m.support[0])[1]
+        m.mean_x = float(xs.mean()) if len(xs) else m.mean_x
+    return merged
 
 
 def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
@@ -852,9 +1147,10 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
     pix = _PixelPoints(geo, labels.shape)
     planes: list[ScanPlane] = []
 
-    def add(id_, kind, fit: _Fit, support):
+    def add(id_, kind, fit: _Fit, support, own=None):
         if support.any():
-            planes.append(ScanPlane(id_, kind, fit.normal, float(fit.distance), support, float(fit.band)))
+            planes.append(ScanPlane(id_, kind, fit.normal, float(fit.distance), support,
+                                    float(fit.band), own))
 
     floor = _fit_floor(_class_points(labels, FLOOR, geo), rng)
     # The floor (one clean surface) measures the depth noise; the other planes use its band.
@@ -875,12 +1171,12 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
 
     # The counters the labeller saw, then the other worktops of the same kitchen
     # (it calls those "cabinet"), which are counters of their own.
-    counters = _fit_counters(labels == COUNTERTOP, geo, floor, rng)
+    counters = _fit_counters(labels == COUNTERTOP, geo, floor, rng, geo.focal_px, image_bgr)
     if counters and floor is not None and PROMOTE_COUNTER_TOPS:
-        heights = [floor.distance - c[1].distance for c in counters]
+        heights = [floor.distance - c.top.distance for c in counters]
         promoted = _promote_counter_tops(labels, geo, floor, heights, image_bgr, rng)
         if promoted.any():
-            extra = _fit_counters(promoted, geo, floor, rng)
+            extra = _fit_counters(promoted, geo, floor, rng, geo.focal_px, image_bgr)
             if extra:  # only relabel what really became a counter
                 labels = labels.copy()
                 labels[promoted] = COUNTERTOP
@@ -895,16 +1191,25 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
             worktop = np.zeros(labels.shape, bool)
             for _, support, _ in found:
                 worktop |= support
-            extra = _fit_counters(worktop, geo, floor, rng)
+            extra = _fit_counters(worktop, geo, floor, rng, geo.focal_px, image_bgr)
             if extra:
                 counters += extra
                 if promoted_out is not None:
                     promoted_out[...] |= worktop
     counters = _merge_counters(counters)
-    for k, (_, top, edge, sup) in enumerate(sorted(counters, key=lambda c: c[0]), 1):
-        add(f"counter-{k}", "countertop", top, sup[0])
-        if edge is not None:
-            add(f"counter-{k}-edge", "counter_edge", edge, sup[1])
+    for k, c in enumerate(sorted(counters, key=lambda c: c.mean_x), 1):
+        add(f"counter-{k}", "countertop", c.top, c.support[0], own=c.own[0])
+        for j, edge in enumerate(c.edges):
+            # the first front face keeps the old id, the others get a number
+            eid = f"counter-{k}-edge" + ("" if j == 0 else str(j + 1))
+            add(eid, "counter_edge", edge, c.support[1 + j], own=c.own[1 + j])
+    if promoted_out is not None:
+        # The surfaces the labeller called something else: they are labelled as
+        # surfaces, so the object cut keeps them.
+        for c in counters:
+            promoted_out[...] |= c.support[0]
+            for own in c.own:
+                promoted_out[...] |= own
     return planes
 
 

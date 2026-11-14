@@ -965,8 +965,9 @@ def compose(room_id: str, body: ComposeIn):
             if sid not in by_id:
                 raise HTTPException(400, f"unknown surface {sid}")
             ids = [sid]
-            if by_id[sid].kind == "countertop" and f"{sid}-edge" in by_id:
-                ids.append(f"{sid}-edge")  # the front edge goes with its top
+            if by_id[sid].kind == "countertop":
+                # a worktop can have more than one front face (an L-shaped one)
+                ids += [i for i in by_id if i.startswith(f"{sid}-edge")]
             for x in ids:
                 surf = by_id[x]
                 if _PRODUCT_SURFACE[surf.kind] not in allowed:
@@ -1122,8 +1123,8 @@ def add_scan_surface(room_id: str, body: ScanSurfaceIn):
             surfaces[index] = scan.ScanSurface(old.id, old.kind, old.label, plane, (0.0, 0.0), alpha,
                                                old.splits, old.parts)
             if old.kind == "countertop":
-                # The scanned front edge was fitted to the old top; it no longer matches.
-                surfaces[:] = [x for x in surfaces if x.id != f"{old.id}-edge"]
+                # The scanned front edges were fitted to the old top; they no longer match.
+                surfaces[:] = [x for x in surfaces if not x.id.startswith(f"{old.id}-edge")]
         else:
             if body.kind == "floor":
                 sid, label = "floor", "Floor"

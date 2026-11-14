@@ -402,8 +402,23 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
             soft = np.clip(guided_filter(image_bgr, region.astype(np.float32)), 0.0, 1.0)
             rim = region & ~cv2.erode(region.astype(np.uint8), k3).astype(bool)
             outline = np.where(rim, soft, region.astype(np.float32))
-            for p, a in zip(group, _ownership(group, [region] * len(group), K, farthest=True)):
-                out[p.id] = gated(p, a * outline * cut)
+            share = _ownership(group, [region] * len(group), K, farthest=True)
+            for p, a in zip(group, share):
+                own = p.own if p.own is not None else None
+                if p.kind == "counter_edge" and own is not None:
+                    # The front face: the slab's thickness below the seam, where the
+                    # depth is no evidence (the face is seen edge-on). The rest of
+                    # the face (the cabinet below) keeps the photo.
+                    out[p.id] = (own * cut).astype(np.float32)
+                    continue
+                a = a * outline * cut
+                if own is not None and own.any():
+                    # The surface's own rows up to the seam: the depth cut them short
+                    # (it is unreliable there), so they are not gated away.
+                    a = gated(p, a * (1.0 - own)) + own * cut
+                else:
+                    a = gated(p, a)
+                out[p.id] = a.astype(np.float32)
     return out
 
 
