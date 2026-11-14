@@ -30,6 +30,7 @@ from .. import storage
 from .coverage import surface_alphas
 from .depth import RoomGeometry
 from .geometry import MIN_EDGE_QUAD_PX, MIN_QUAD_EDGE_PX, Plane, intrinsics, plane_from_fit, quad_is_valid
+from .labels import COUNTERTOP
 from .layout import ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes
 from .objects import refine_objects
 
@@ -227,6 +228,12 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
     t0 = time.perf_counter()
     promoted = np.zeros(labels.shape, bool)
     planes = fit_room_planes(labels, geo, promoted, image_bgr)
+    if promoted.any():
+        # The surfaces the labeller called something else (a worktop it called a
+        # "shelf") are surfaces, not objects: they are labelled as such, so the
+        # object cut keeps them and the object refinement leaves them alone.
+        labels = labels.copy()
+        labels[promoted] = COUNTERTOP
     # Cleaned labels are used from here on and stored (manual surfaces cut with them too).
     labels, planes = absorb_floor_specks(image_bgr, labels, planes, geo)
     labels, planes = drop_furniture_walls(labels, planes, geo)  # cabinets labelled wall

@@ -79,6 +79,55 @@ def test_countertop_top_and_edge():
     assert not ((top.support | edge.support) & (s.labels != COUNTERTOP)).any()
 
 
+def test_a_worktop_the_labeller_called_an_object_is_found_in_the_room():
+    """The countertops cannot come from the labeller alone.
+
+    OneFormer calls a concrete worktop on open shelving a "shelf" (its mean
+    probability in that band is 1.9, against 0.07 for "counter"), so a worktop
+    that the labeller did not name is looked for in the room: the object pixels'
+    heights above the floor, and a horizontal plane per peak.
+    """
+    s = Scene(pitch_deg=25, yaw_deg=10, counter=(-1500.0, 1500.0, 1800.0, 2600.0, 500.0))
+    labels = s.labels.copy()
+    labels[labels == COUNTERTOP] = OBJECT  # the labeller saw a "shelf", not a counter
+    assert (labels == OBJECT).sum() > 0
+
+    planes = layout.fit_room_planes(labels, s.geometry(noise=0.004))
+    by_id = _by_id(planes)
+    assert "counter-1" in by_id
+    top, floor = by_id["counter-1"], by_id["floor"]
+    assert top.kind == "countertop"
+    # the worktop's own height (900 mm above the floor), and it covers its top
+    height = floor.distance - top.distance
+    assert height == pytest.approx(s.cam_h - 500.0, rel=0.05)
+    on_top = s.part == Scene.C_TOP
+    assert top.support[on_top].mean() > 0.9
+
+
+def test_a_table_at_counter_height_is_not_a_worktop():
+    """A free-standing box is a horizontal surface at counter height too, but it
+    is not a worktop: it is too small (a worktop covers a good part of the
+    picture)."""
+    s = Scene(obj=(-1200.0, -400.0, 4000.0, 4600.0, 600.0))  # its top is 800 mm up
+    planes = layout.fit_room_planes(s.labels, s.geometry(noise=0.004))
+    assert [p.id for p in planes if p.kind == "countertop"] == []
+
+
+def test_a_shelf_under_a_worktop_is_not_a_second_worktop():
+    """The candidates that stack are one unit: the worktop is the higher one (its
+    slab is on top, the shelf is inside the cabinet below it)."""
+    s = Scene(pitch_deg=25, yaw_deg=10, counter=(-1500.0, 1500.0, 1800.0, 2600.0, 500.0),
+              obj=(-600.0, 400.0, 900.0, 1700.0, 700.0))  # a shelf in front, 700 mm up
+    geo = s.geometry(noise=0.004)
+    labels = s.labels.copy()
+    labels[labels == COUNTERTOP] = OBJECT  # only the worktop is missed by the labeller
+    planes = layout.fit_room_planes(labels, geo)
+    counters = [p for p in planes if p.kind == "countertop"]
+    assert len(counters) == 1
+    floor = _by_id(planes)["floor"]
+    assert floor.distance - counters[0].distance == pytest.approx(s.cam_h - 500.0, rel=0.05)
+
+
 def test_countertop_edge_is_a_slab_not_the_cabinet():
     """The edge of a countertop is its 40 mm slab, not the cabinet below it.
 

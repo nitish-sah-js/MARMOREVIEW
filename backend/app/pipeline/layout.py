@@ -47,16 +47,38 @@ LEVEL_DEG = 10.0  # ceiling / countertop normals within 10° of the floor normal
 MAX_TILT_DEG = 75.0  # horizontal planes without a floor (as in geometry.plane_from_points)
 COUNTER_HEIGHT_MM = (600.0, 1200.0)
 MAX_COUNTERS = 3
+# A worktop the labeller did not name. OneFormer calls a concrete worktop on open
+# shelving a "shelf" (its mean probability in that band is 1.9, against 0.07 for
+# "counter"), so the countertop surfaces cannot come from the labeller alone: they
+# are also looked for in the room - the object pixels' heights above the floor, and
+# a horizontal plane per peak. These are the limits (measured on two real
+# kitchens, 2026-11-14): the brick kitchen's worktop is at 925 mm with 75,102 px
+# on the plane, the marble kitchen's counter at 664 mm with 31,540 px, the wall
+# noise at 24 % inliers and the window sill at 3,108 scattered px.
+WORKTOP_FIND = os.environ.get("MARBLE_WORKTOPS", "on").strip().lower() in ("on", "1", "true", "yes")
+WORKTOP_HEIGHT_MM = (600.0, 1200.0)  # the depth's metric scale is off by 15-30 %
+WORKTOP_PEAK_MM = 25.0  # the histogram's bin
+WORKTOP_PEAK_WINDOW_MM = 75.0  # the points around a peak
+WORKTOP_MIN_PX = 8000  # the plane's inliers
+# ... and this share of the picture: a worktop is a big surface. A free-standing
+# table or a box is not (the synthetic scene's box, 600 mm tall, covers 0.7 % of
+# the picture; the two real kitchens' worktops cover 1.6 % and 5.0 %).
+WORKTOP_MIN_FRACTION = 0.012
+WORKTOP_MIN_FLATNESS = 0.5  # the inliers' share of the points near the peak
+WORKTOP_BAND_FILL = 0.6  # the inliers fill this share of the rows they span
+WORKTOP_STACK_OVERLAP = 0.5  # this share of the width: the candidates are one unit
+
 # The worktops the labeller called "cabinet" are looked for by their height and
 # their place in the picture. It is off by default, because it does not hold up on
-# real kitchens (two of them, 2026-11-14):
+# real kitchens (2026-11-14):
 # - where the labeller found no counter at all (a concrete worktop it called
 #   "cabinet" everywhere), there is no height to promote at, so nothing happens;
 # - where it did find one, the band it promoted was the window sill next to the
 #   worktop - that is at counter height too, and only the photo's lines could
 #   tell them apart - and the worktop was split into two surfaces.
 # A guessed worktop is worse than none, so the counters that were found are kept
-# and the others are left alone.
+# and the others are left alone. (The worktops found in the room itself,
+# MARBLE_WORKTOPS, do not need a counter to start from.)
 PROMOTE_COUNTER_TOPS = os.environ.get("MARBLE_PROMOTE_COUNTERS", "off").strip().lower() in ("on", "1", "true", "yes")
 COUNTER_MIN_SPAN_MM = 100.0  # a countertop's top spans at least this much
 COUNTER_HEIGHT_TOL_MM = 90.0  # the worktops of one kitchen are this close together
@@ -434,6 +456,27 @@ def _fit_vertical_plane(pts: np.ndarray, down: np.ndarray, band: float) -> _Fit 
     return _Fit(normal, d, band)
 
 
+def _in_front_of(edge: _Fit, top: _Fit, pts: np.ndarray) -> bool:
+    """Does the edge's plane stand in front of the top's surface?
+
+    The edge is the slab's front face: it is nearer to the camera than the
+    worktop's top, so the rays through the top's points cross it first. A fit
+    that is behind the top (the depth is noisy on a surface seen edge-on and the
+    fit then latches onto something further away) would take the top's pixels
+    away when the two are composed, so it is not used."""
+    if len(pts) < MIN_POINTS:
+        return False
+    d = pts / np.linalg.norm(pts, axis=1, keepdims=True)  # the ray of every point
+    cos_top = d @ top.normal
+    cos_edge = d @ edge.normal
+    ok = (cos_top > 1e-3) & (cos_edge > 1e-3)
+    if not ok.any():
+        return False
+    t_top = top.distance / cos_top[ok]
+    t_edge = edge.distance / cos_edge[ok]
+    return float(np.median(t_edge < t_top)) > 0.5
+
+
 def _fit_counter(pts: np.ndarray, floor: _Fit | None, rng):
     """(top, edge or None) of one countertop region, or None without a plausible top."""
     floor_n = floor.normal if floor is not None else None
@@ -479,7 +522,9 @@ def _fit_counter(pts: np.ndarray, floor: _Fit | None, rng):
                 h_edge = float(np.median(floor.distance - (edge_pts[inl] @ floor.normal)))
                 # only a slab's thickness below the top is an edge
                 if h_top - SLAB_MAX_MM <= h_edge <= h_top - SLAB_MIN_MM:
-                    edge = cand
+                    # and it must stand in front of the top's surface
+                    if _in_front_of(cand, top, pts[on_top]):
+                        edge = cand
     # Refit both without the points along their shared corner, which lie inside both
     # bands and would tilt the (small) top towards the front.
     if edge is not None:
@@ -642,6 +687,99 @@ def _promote_counter_tops(labels: np.ndarray, geo: RoomGeometry, floor: _Fit,
     return promoted
 
 
+def _band_shape(support: np.ndarray) -> bool:
+    """The pixels of a worktop lie in a band across the picture, not in blobs.
+
+    A window sill or a bit of wall scatters over many rows; a worktop is one
+    surface, so the rows it covers are (nearly) all there."""
+    rows = np.nonzero(support.any(axis=1))[0]
+    if len(rows) < 2:
+        return False
+    return len(rows) >= WORKTOP_BAND_FILL * (rows[-1] - rows[0] + 1)
+
+
+def _keep_topmost(found: list) -> list:
+    """The candidates that stack are one unit: keep the highest of each.
+
+    A shelf board under a worktop is not a worktop, and the worktop is the
+    higher one (the slab is on top, the shelf is inside the cabinet below it).
+    Two candidates are one unit when they cover the same part of the picture."""
+    kept: list = []
+    for fit, support, height in sorted(found, key=lambda f: -f[2]):
+        cols = support.any(axis=0)
+        for other in kept:
+            other_cols = other[1].any(axis=0)
+            overlap = int((cols & other_cols).sum())
+            if overlap >= WORKTOP_STACK_OVERLAP * min(int(cols.sum()), int(other_cols.sum())):
+                break
+        else:
+            kept.append((fit, support, height))
+    return kept
+
+
+def _worktop_planes(labels: np.ndarray, geo: RoomGeometry, floor: _Fit, rng):
+    """The counter-height horizontal surfaces the labeller did not name.
+
+    OneFormer calls a concrete worktop on open shelving a "shelf", so the
+    countertop surfaces cannot come from the labeller alone: they are also looked
+    for in the room. The object pixels' heights above the floor are histogrammed
+    (a flat surface's pixels sit at about one height), every peak is a candidate
+    and a horizontal plane is fitted to the points around it.
+
+    A candidate is a worktop when it is level, flat, big enough, at counter
+    height and shaped like a band across the picture. The candidates that stack
+    are one unit, and the highest of them is the worktop (see `_keep_topmost`).
+
+    Returns (fit, support, height) per worktop: the support are the picture
+    pixels that lie on the plane."""
+    pix = _PixelPoints(geo, labels.shape)
+    ys, xs = np.nonzero(labels == OBJECT)
+    gy, gx = pix.iy[ys], pix.ix[xs]
+    ok = geo.valid[gy, gx]
+    ys, xs, gy, gx = ys[ok], xs[ok], gy[ok], gx[ok]
+    p = geo.points[gy, gx].astype(np.float64)
+    heights = floor.distance - (p @ floor.normal)
+
+    lo, hi = WORKTOP_HEIGHT_MM
+    sel = (heights > lo) & (heights < hi)
+    ys, xs, p, heights = ys[sel], xs[sel], p[sel], heights[sel]
+    # A worktop is a big surface: a free-standing table or a box is not.
+    min_px = max(WORKTOP_MIN_PX, WORKTOP_MIN_FRACTION * labels.size)
+    if len(p) < min_px:
+        return []
+
+    # the peaks of the heights
+    bins = np.arange(lo, hi + WORKTOP_PEAK_MM, WORKTOP_PEAK_MM)
+    hist, _ = np.histogram(heights, bins)
+    peaks = [lo + (k + 0.5) * WORKTOP_PEAK_MM
+             for k in range(1, len(hist) - 1)
+             if hist[k] >= hist[k - 1] and hist[k] >= hist[k + 1] and hist[k] >= min_px // 2]
+
+    found = []
+    for peak in peaks:
+        near = np.abs(heights - peak) <= WORKTOP_PEAK_WINDOW_MM
+        if int(near.sum()) < min_px:
+            continue
+        # the same fit as a labelled counter: a horizontal plane, with the
+        # counter's own (wider) band - a worktop seen edge-on is noisy.
+        res = _ransac(p[near], _level(floor.normal), rng, floor.normal, band=None,
+                      max_band=MAX_COUNTER_BAND)
+        if res is None:
+            continue
+        fit, inl = res
+        if int(inl.sum()) < min_px or float(inl.mean()) < WORKTOP_MIN_FLATNESS:
+            continue
+        height = floor.distance - np.sign(fit.normal @ floor.normal) * fit.distance
+        if not (lo <= height <= hi):
+            continue
+        support = np.zeros(labels.shape, bool)
+        support[ys[near][inl], xs[near][inl]] = True
+        if not _band_shape(support):
+            continue
+        found.append((fit, support, height))
+    return _keep_topmost(found)
+
+
 def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng):
     """The countertops of the given mask: (top, edge, support) each.
 
@@ -749,6 +887,19 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
                 counters += extra
                 if promoted_out is not None:
                     promoted_out[...] = promoted
+    # The worktops the labeller did not name at all (it calls a concrete worktop
+    # on open shelving a "shelf"): they are looked for in the room.
+    if floor is not None and WORKTOP_FIND:
+        found = _worktop_planes(labels, geo, floor, rng)
+        if found:
+            worktop = np.zeros(labels.shape, bool)
+            for _, support, _ in found:
+                worktop |= support
+            extra = _fit_counters(worktop, geo, floor, rng)
+            if extra:
+                counters += extra
+                if promoted_out is not None:
+                    promoted_out[...] |= worktop
     counters = _merge_counters(counters)
     for k, (_, top, edge, sup) in enumerate(sorted(counters, key=lambda c: c[0]), 1):
         add(f"counter-{k}", "countertop", top, sup[0])

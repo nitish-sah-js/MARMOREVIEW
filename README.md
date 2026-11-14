@@ -152,7 +152,13 @@ recommended; the editor says so, and the result screen points at it.
 3. **Planes** – the floor and ceiling are RANSAC planes of their labelled points;
    wall points are split into up to 4 vertical walls (numbered left to right);
    each countertop region gives a horizontal top (600–1200 mm above the floor) and,
-   if visible, a vertical front edge. Small "object" specks on the open floor that
+   if visible, a vertical front edge – the *slab* (20–40 mm), not the cabinet below
+   it. The countertops are also **looked for in the room**: a worktop the labeller
+   did not name (OneFormer calls a concrete worktop on open shelving a "shelf") is
+   found from the depth – the object pixels' heights above the floor, and a
+   horizontal plane per peak – so it is a surface and not furniture. A small
+   surface (a table, a box) and the shelves under a worktop are left out. Small
+   "object" specks on the open floor that
    lie on the floor plane and look like it are given back to the floor. A "wall"
    standing in front of another wall that rises clearly above it is furniture the
    labeller took for wall (a kitchen's counter body) and becomes an object; so does
@@ -361,7 +367,8 @@ Env vars:
 - `MARBLE_PROMOTE_COUNTERS=on` – also look for the worktops the labeller called
   something else (a kitchen unit it calls "cabinet"), by their height and their place
   in the picture. Off by default: it does not hold up on real kitchens yet (see
-  "Known limits").
+  "Known limits"). The worktops found in the room itself (which need no labelled
+  counter to start from) are on by default: `MARBLE_WORKTOPS=off` turns them off.
 - `MARBLE_STRAIGHTEN=off` – keep surface outlines as computed (default on: long, nearly
   straight stretches of an outline are rendered as one clean straight edge, on the photo's
   own line where it has one; curves stay).
@@ -482,17 +489,16 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 - A chimney breast or pilaster is tiled (it reaches as high as the wall behind
   it), but low built-ins labelled wall are not; a wall seen only in a low gap
   under furniture, apart from its main part, is left untiled.
-- **Countertops** are found from the labeller's "counter" class, and their front edge
-  is fitted as the *slab* (20–40 mm) under the top's front, not to the cabinet below
-  it. Where the labeller calls a whole kitchen unit "cabinet" and never "counter",
-  the worktop is missed: promoting those worktops by their height and their place in
-  the picture (`MARBLE_PROMOTE_COUNTERS=on`) is **off by default**, because it does not
-  hold up on real kitchens (checked on two, 2026-11-14): where the labeller found no
-  counter at all there is no height to promote at, and where it did, the band that was
-  promoted was the window sill next to the worktop - that is at counter height too.
-  A worktop the labeller splits (a sink in the middle of it) is one surface, so its
-  tile grid does not start twice. Countertops are only found 600–1200 mm above the
-  floor in MoGe's scale (single-photo metric depth can be 15–30 % off).
+- **Countertops** are found from the labeller's "counter" class **and from the room**
+  (the depth's height peaks over the object pixels), because the labeller often
+  calls a kitchen unit "cabinet" or a concrete worktop a "shelf" and never "counter"
+  - then the worktop was not found at all. A worktop the labeller did not name is
+  a horizontal plane at counter height that covers a good part of the picture; a
+  free-standing table or a box is left out, and so are the shelves under a
+  worktop. A countertop's front edge is fitted as the *slab* (20–40 mm) under the
+  top's front, and only if it stands in front of the top's surface (a fit behind it
+  would take the top's pixels away). The height range is wide (the depth's metric
+  scale is off by 15–30 %), so the counter's *size* is an estimate like the floor's.
 - Without MoGe-2 the floor scale assumes the photo was taken from ~1.4 m; the
   measure tool corrects it. The photo's own focal length is used when the file
   carries one (the browser sends the photo's first 64 KB, where the EXIF block

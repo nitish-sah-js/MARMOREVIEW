@@ -460,6 +460,48 @@ def test_scan_on_upload(client, monkeypatch):
     assert client.get("/api/rooms/0123456789abcdef/scan").status_code == 404
 
 
+def test_scan_finds_a_worktop_the_labeller_did_not_name(client, monkeypatch):
+    """The scan of a kitchen whose worktop the labeller called something else
+    (OneFormer calls a concrete worktop a "shelf"): the countertop is found in
+    the room, so the customer does not get "we couldn't find a countertop"."""
+    from app.pipeline import labels as L
+    from app.pipeline import scan
+
+    s = syn.Scene(pitch_deg=25, yaw_deg=10,
+                  counter=(-1500.0, 1500.0, 1800.0, 2600.0, 500.0))
+    labels = s.labels.copy()
+    labels[labels == L.COUNTERTOP] = L.OBJECT  # the labeller saw a "shelf"
+
+    class _ShelfLabeler:
+        name = "stub"
+
+        def label(self, image_bgr):
+            assert image_bgr.shape[:2] == labels.shape
+            return labels
+
+    from app.pipeline import depth
+
+    class _StubEstimator:
+        name = "stub"
+
+        def estimate(self, image_bgr, focal_px=None):
+            return s.geometry(stride=4)
+
+    monkeypatch.setattr(L, "get_labeler", lambda: _ShelfLabeler())
+    monkeypatch.setattr(depth, "get_estimator", lambda: _StubEstimator())
+    png = cv2.imencode(".png", s.image)[1].tobytes()
+    room = client.post("/api/rooms", files={"image": ("r.png", png, "image/png")})
+    assert room.status_code == 200, room.text
+    block = room.json()["scan"]
+    assert block["status"] == "ok"
+    kinds = {x["kind"] for x in block["surfaces"]}
+    assert "countertop" in kinds, block["surfaces"]
+    # the worktop's pixels are the surface's (the labeller's object labels do not
+    # cut it away)
+    counter = next(x for x in scan.load_scan(room.json()["id"]).surfaces if x.kind == "countertop")
+    assert (counter.alpha >= scan.ALPHA_ON).sum() > 1000
+
+
 def test_scan_unavailable_without_labeler(client):
     img, _ = syn.make_room()
     room = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")}).json()

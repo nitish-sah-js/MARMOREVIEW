@@ -15,7 +15,7 @@ User-facing docs, setup and API are in README.md – read it first.
 - One test: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings tests/test_scan.py::test_name`
   (or `-k keyword`). No linter is configured; `npm run build` (tsc) is the only static check.
 - Model/behaviour switches are `MARBLE_*` env vars (`SEGMENTER`, `GEOMETRY`, `LABELER`,
-  `LABEL_MODEL`, `INTRINSIC`, `STORAGE`, `SHOP_KEY`, ...); the README lists them all.
+  `LABEL_MODEL`, `INTRINSIC`, `WORKTOPS`, `STORAGE`, `SHOP_KEY`, ...); the README lists them all.
 - Server: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
   (serves `frontend/dist` at `/`; without `--reload`, restart it after backend edits)
 - Frontend type-check + build: `cd frontend && npm run build` (the backend serves the
@@ -81,13 +81,24 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
 - `layout.py` `fit_room_planes` labels + points → `ScanPlane`s (floor, ceiling, walls
   left to right, countertop top + `-edge`); a countertop's edge is the *slab* (20-40 mm)
   under the top's front, not the cabinet below it (which would render as a thick slab
-  sticking out over the cabinet); counters on the same plane are merged into one surface
+  sticking out over the cabinet), and only if it stands *in front of* the top's
+  surface (`_in_front_of`: an edge fitted behind the top would take the top's pixels
+  away when they are composed); counters on the same plane are merged into one surface
   (`_merge_counters`: a worktop the labeller split by a sink is one plane, and as two
   surfaces it would get two tile grids that do not line up); the worktops the labeller
-  called "cabinet" are promoted when `MARBLE_PROMOTE_COUNTERS=on` (`_promote_counter_tops`),
-  which is **off by default**: it does not hold up on real kitchens (2026-11-14: where
-  the labeller found no counter there is no height to promote at, and where it did, the
-  promoted band was the window sill next to the worktop); `absorb_floor_specks` gives
+  did not name are **found in the room** (`_worktop_planes`, on by default,
+  `MARBLE_WORKTOPS=off`): OneFormer calls a concrete worktop on open shelving a
+  "shelf" (mean probability 1.9 against 0.07 for "counter"), so the object pixels'
+  heights above the floor are histogrammed and a horizontal plane is fitted per peak;
+  a candidate must be level, flat (>= 50 % inliers), big (>= 8000 px and >= 1.2 % of
+  the picture) and shaped like a band, and the candidates that stack are one unit
+  (`_keep_topmost`: the shelf boards under a worktop are dropped - the worktop is the
+  higher one). The found pixels are labelled COUNTERTOP (`scan.scan_room`), so the
+  object cut keeps them; the worktops the labeller called "cabinet" are promoted
+  when `MARBLE_PROMOTE_COUNTERS=on` (`_promote_counter_tops`), which is **off by
+  default**: it does not hold up on real kitchens (2026-11-14: where the labeller
+  found no counter there is no height to promote at, and where it did, the promoted
+  band was the window sill next to the worktop); `absorb_floor_specks` gives
   floor-like OBJECT specks on the floor plane back to the floor; `drop_furniture_walls`
   removes "walls" in front of another wall that rises > 300 mm higher (cabinets labelled
   wall) and wall pieces below the countertop (else 900 mm) apart from the wall's largest
@@ -281,6 +292,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `test_straighten.py` (synthetic wobbly edges, notches, rectangles), `test_partition.py`;
   `test_pipeline.py` pins the texture's joints (a continuous slab has none), which
   the browser's grid preview mirrors;
+  `test_layout.py` has the worktops found in the room (a worktop the labeller called
+  an object is found; a box at counter height is not; the shelves under a worktop are
+  not a second worktop), `test_api.py` the same through the API (the scan of such a
+  room has a countertop surface);
   API tests that stub `lasso.apply_loop` must accept its full signature (`geo`, `snap`);
   stubs of `lasso.apply_edge` take `(base, line)`.
 - The split editor's Undo / Redo / line dragging has no unit tests; check it in

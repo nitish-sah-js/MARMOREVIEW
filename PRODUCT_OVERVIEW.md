@@ -117,11 +117,13 @@ product degrades (e.g. to manual editing) rather than breaking.
    recognised as one.) Scores are upsampled to full resolution.
 3. **Planes.** The floor and ceiling are RANSAC planes fitted to their labelled 3D
    points. Wall points are split into up to four vertical walls (numbered left to
-   right). Each countertop gives a horizontal top (600–1200 mm above the floor) plus,
-   if visible, a vertical front edge – the *slab* (20–40 mm), not the cabinet below
-   it. The worktops the labeller called "cabinet" are found from the room instead:
-   the worktops of one kitchen share a height, so where one counter was seen the
-   others are promoted; a wardrobe or a table at another height stays an object. Clean-up rules handle labeller mistakes: floor-like
+   right). Each countertop gives a horizontal top (600-1200 mm above the floor) plus,
+   if visible, a vertical front edge - the *slab* (20-40 mm), not the cabinet below
+   it. **The worktops are also found in the room, not only where the labeller named
+   them**: the label model often calls a kitchen unit "cabinet" or a concrete worktop
+   "shelf", so the depth map looks for a flat horizontal surface at counter height
+   that covers a good part of the picture - a table or a box is left out, and so are
+   the shelves under a worktop. Clean-up rules handle labeller mistakes: floor-like
    specks on the floor are given back to the floor; a "wall" standing in front of a taller
    wall (a kitchen cabinet) becomes an object; wall seen below a countertop stops at the
    worktop.
@@ -255,8 +257,12 @@ weakest link. **One measurement in the UI removes that error.**
   real furnished-room photos is still pending.**
 - Table/chair feet that look like floor can get ~2 cm of tile; the depth gate cannot
   remove an object's lowest few centimetres.
-- Countertops are only found 600–1200 mm above the floor in MoGe's scale (which can be
-  15–30 % off).
+- Countertops are only found 600-1200 mm above the floor in MoGe's scale (which can be
+  15-30 % off), so a worktop seen edge-on is found at the wrong height - but it is
+  still found, and the customer can correct the size with one measurement.
+- A free-standing table or a big box at counter height is left untiled (it is not
+  big enough to be a worktop), but a worktop that is *small* in the picture can be
+  missed.
 - Each selected surface is one flat plane (no L-shaped rooms or stairs in one selection).
 - Intrinsic shading is an estimate; very bright window light is clipped.
 
