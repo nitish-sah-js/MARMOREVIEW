@@ -27,7 +27,7 @@ from . import storage, training
 from .models import Event, Marble, Room, SavedTile, session
 from .pipeline import config, coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, slab_edge, straighten
 # (the render module is not imported as `render`: the /api/render endpoint below is named that)
-from .pipeline.render import apply_edge_lighting, edge_light_params, render_surface
+from .pipeline.render import apply_edge_lighting, edge_light_params, edge_lighting, local_scale, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
 
@@ -866,6 +866,9 @@ class RenderIn(BaseModel):
     grout_color: str = Field(default="#d8d4cc", pattern=r"^#[0-9a-fA-F]{6}$")
     rotation_deg: float = Field(default=0.0, ge=-180, le=180)
     finish: Finish | None = None  # defaults to the marble's finish
+    # the surface that was drawn: a countertop gets its slab's face below the
+    # front edge, as the automatic scan gives it
+    surface: Surface = "floor"
 
 
 @lru_cache(maxsize=16)
@@ -1029,6 +1032,63 @@ def _band_alpha(surf: scan.ScanSurface, thickness_mm: float, photo: np.ndarray,
     return band
 
 
+def _hand_band(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geometry.Plane,
+               thickness_mm: float, f: float) -> list[tuple[np.ndarray, geometry.Plane]]:
+    """The slab's face below a countertop the customer drew by hand.
+
+    The selection's front edge (its lowest row per column) is split into
+    straight runs - one per arm of an L - and each run gives a vertical face
+    plane: the boundary is back-projected onto the top's plane (which is well
+    conditioned) and a vertical plane is fitted through it. The depth is no
+    help here: a face seen edge-on scatters over centimetres.
+
+    Returns the band's alpha and its plane (for the texture), one per arm.
+    """
+    geo = _load_geometry(room.id)
+    if geo is None:
+        return []
+    pts = geometry.sample_points(geo.points, geo.valid, geo.stride, mask, erode=False)
+    if len(pts) < 30:
+        return []
+    fit = geometry.fit_plane(pts)
+    if fit is None:
+        return []
+    top_normal, top_distance, _ = fit
+    down = top_normal  # a worktop's plane is horizontal: its normal is the gravity
+    cols, rows = slab_edge.front_boundary(mask)
+    if not len(cols):
+        return []
+    rng = np.random.default_rng(0)
+    runs = slab_edge.straight_runs(np.column_stack([cols, rows]).astype(np.float64), rng)
+    h, w = img.shape[:2]
+    cx, cy = w / 2, h / 2
+    out = []
+    for run in runs:
+        run_cols = np.unique(run[:, 0].astype(int))
+        if len(run_cols) < 30:
+            continue
+        face = slab_edge.face_from_boundary(run[:, 1].astype(np.float64), run_cols.astype(np.float64),
+                                            top_normal, top_distance, f, cx, cy, down)
+        if face is None:
+            continue
+        normal, distance = face
+        band = slab_edge.band_mask(top_normal, top_distance, normal, distance, run_cols,
+                                   (h, w), f, cx, cy, down, thickness_mm)
+        if not band.any():
+            continue
+        band = band.astype(np.float32)
+        # the objects in front of the worktop keep their own pixels
+        labels_map = scan.load_labels(room.id)
+        if labels_map is not None:
+            band *= 1.0 - coverage.object_alpha(img, labels_map, {labels.OBJECT})
+        plane = geometry.plane_from_fit(img, band >= 0.5, "wall", f, normal, distance,
+                                        down=down, min_edge_px=geometry.MIN_EDGE_QUAD_PX)
+        if plane is None:
+            continue
+        out.append((band, plane))
+    return out
+
+
 @app.post("/api/render")
 def render(body: RenderIn):
     room = _get_room(body.room_id)
@@ -1045,6 +1105,25 @@ def render(body: RenderIn):
                          shading=intrinsic.load_shading(body.room_id), grout_mm=body.grout_mm,
                          shading_key=intrinsic.shading_key(body.room_id),
                          covered=_covered(room_labels, mask.shape))
+    # A countertop drawn by hand gets its slab's face too, as the automatic scan
+    # gives it: the front edge, the face below it and the light on it.
+    if body.surface == "countertop" and config.slab_edge_enabled():
+        with session() as s:
+            marble = s.get(Marble, body.marble_id)
+        thickness = marble.thickness_mm if marble is not None else DEFAULT_THICKNESS_MM
+        geo = _load_geometry(room.id)
+        focal = geo.focal_px if geo is not None else room.focal_px
+        for band, band_plane in _hand_band(room, img, mask, plane, thickness, focal):
+            offset = slab_edge.transfer(plane, (0.0, 0.0), band_plane)
+            out = render_surface(out, band, band_plane, texture, body.finish or marble_finish,
+                                 body.rotation_deg, offset,
+                                 shading=intrinsic.load_shading(body.room_id), grout_mm=body.grout_mm,
+                                 shading_key=intrinsic.shading_key(body.room_id),
+                                 covered=_covered(room_labels, mask.shape),
+                                 shading_gain=config.EDGE_BAND_TONE)
+            scale = local_scale(band_plane)
+            out = edge_lighting(out, band, np.full(band.shape, scale, np.float32),
+                                profile=config.EDGE_PROFILE, shadow_allowed=None)
     log.info("render %s in %.2fs", body.room_id, time.perf_counter() - t)
     name = f"{storage.new_id()}.jpg"
     storage.save_image("renders", name, out)

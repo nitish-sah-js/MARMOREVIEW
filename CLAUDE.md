@@ -158,8 +158,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `scripts/finetune_labeler.py` trains the label model through the app's own `_load` /
   `_scores` / `code_scores` (ADE20K head kept, loss on the 6 codes), so its output folder
   works as `MARBLE_LABEL_MODEL` as long as its name keeps the family (`labeler_class`).
-- `lasso.py` `apply_loop` "Fix a surface" loop edits (`redraw` / `add` / `cut`; `apply_edge`
-  for the Edge tool, below): GrabCut in the
+- `lasso.py` `apply_loop` "Fix a surface" loop edits (`redraw` / `add` / `cut`; `apply_edge`  for the Edge tool, below): GrabCut in the
   loop's box, outside the loop fixed (the selection / not), inside the user's intent as prior
   (redraw: OBJECT labels probably not, unless they fill most of the loop); SAM 2
   (`predict_boxes`, box + spread points) as prior and fixed core, its candidate chosen by
@@ -199,6 +198,17 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `render_surface(..., alpha, plane, ..., offset_mm, covered=OBJECT labels)`;
   `POST .../scan/surfaces` adds or replaces a hand-made surface (alpha cut by the stored
   labels); `GET /api/rooms/{id}` returns a room with its scan (the room link).
+- `slab_edge.py` owns the slab's edge: the seam between a worktop's top and its front
+  face (`seam_rows`), the band below it (`band_mask`), the front edge and its straight
+  runs (`front_boundary`, `straight_runs`) and the vertical face plane (`vertical_plane`,
+  `face_from_boundary`). The scan uses it for the automatic band (the face plane from
+  the depth, the band at the scan's thickness); the manual editor (`main._hand_band`)
+  uses it for a countertop the customer drew by hand (the face plane from the selection's
+  own boundary, the band at the **product's** thickness). Both go through the same
+  `band_mask`, so the two paths cannot drift apart. The fitted face is tilted by a few
+  degrees, so the seam **slopes in 3D**: the band is measured from the seam *line*, per
+  pixel - one height for the whole arm left the band's top edge wandering up to 17 px
+  below the seam (the wobbly line along a worktop).
 
 ## Conventions that must not break
 - Camera frame: x right, y down, z forward, millimetres. `Camera.down` is gravity.

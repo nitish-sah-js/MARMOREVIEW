@@ -20,6 +20,13 @@ from __future__ import annotations
 
 import numpy as np
 
+# The front edge of a worktop: a straight run is a front face (an L-shaped
+# worktop has one per arm).
+RUN_TOL_PX = 8.0  # the boundary's noise: a run's points are within this of its line
+MIN_RUN_PTS = 30  # a shorter piece is not a front face
+MAX_RUNS = 4  # a worktop with a corner has one front face per arm
+MIN_FIT_PTS = 100  # the points a plane is fitted to (the scan's own minimum)
+
 
 def seam_rows(top_normal: np.ndarray, top_distance: float, edge_normal: np.ndarray,
               edge_distance: float, f: float, cx: float, cy: float, w: int) -> np.ndarray:
@@ -102,3 +109,106 @@ def columns_from_ranges(ranges) -> np.ndarray:
     if not len(ranges):
         return np.empty(0, int)
     return np.concatenate([np.arange(int(a), int(b) + 1) for a, b in ranges])
+
+
+# ---------------------------------------------------------------- the face
+
+
+def front_boundary(support: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The surface's front edge in the picture: its lowest row per column.
+
+    A worktop is seen from above, so its near edge is the lower boundary of its
+    surface. Returns (columns, rows).
+    """
+    cols = np.nonzero(support.any(axis=0))[0]
+    if not len(cols):
+        return cols, np.empty(0, float)
+    rows = support.shape[0] - 1 - np.argmax(support[::-1][:, cols], axis=0)
+    return cols, rows.astype(float)
+
+
+def straight_runs(pts: np.ndarray, rng) -> list[np.ndarray]:
+    """The straight runs of an open polyline.
+
+    A worktop's front edge is straight; an L-shaped one has one run per front
+    face (they meet at the corner), so the runs are found one at a time: the
+    line with the most points, then the next one.
+    """
+    runs: list[np.ndarray] = []
+    rest = pts
+    for _ in range(MAX_RUNS):
+        if len(rest) < MIN_RUN_PTS:
+            break
+        best = None
+        for _ in range(200):
+            i, j = rng.choice(len(rest), 2, replace=False)
+            p, d = rest[i], rest[j] - rest[i]
+            n = float(np.linalg.norm(d))
+            if n < 2 * RUN_TOL_PX:
+                continue
+            d /= n
+            dist = np.abs((rest - p) @ np.array([-d[1], d[0]]))
+            inl = dist < RUN_TOL_PX
+            if best is None or int(inl.sum()) > int(best[0].sum()):
+                best = (inl, p, d)
+        if best is None or int(best[0].sum()) < MIN_RUN_PTS:
+            break
+        runs.append(rest[best[0]])
+        rest = rest[~best[0]]
+    return runs
+
+
+def vertical_plane(pts: np.ndarray, down: np.ndarray, band: float):
+    """A plane with a horizontal normal (a vertical face), fitted to `pts`.
+
+    The points of a slab's edge are spread over its thickness and are noisy, so
+    a free plane fit picks the thickness instead of the face. The gravity
+    direction is known, so the normal is constrained to be horizontal: the
+    points' gravity component is dropped and a line is fitted to what is left.
+
+    Returns (normal, distance) or None when there is nothing to fit.
+    """
+    if len(pts) < MIN_FIT_PTS:
+        return None
+    h = pts - np.outer(pts @ down, down)  # the horizontal part of the points
+    c = h.mean(0)
+    try:
+        _, _, vt = np.linalg.svd(h - c)
+    except np.linalg.LinAlgError:
+        return None
+    normal = np.cross(vt[0], down)
+    norm = np.linalg.norm(normal)
+    if norm < 1e-9:
+        return None
+    normal = normal / norm
+    d = float(normal @ c)
+    if d < 0:
+        normal, d = -normal, -d
+    return normal, d
+
+
+def face_from_boundary(rows: np.ndarray, cols: np.ndarray, top_normal: np.ndarray,
+                       top_distance: float, f: float, cx: float, cy: float,
+                       down: np.ndarray):
+    """The vertical face along a front edge, from the edge itself.
+
+    The boundary is back-projected onto the top's plane (which is well
+    conditioned) and a vertical plane is fitted through those points: the depth
+    is no help here, the face is seen edge-on.
+    """
+    if not len(rows):
+        return None
+    ray = np.stack([(cols - cx) / f, (rows - cy) / f, np.ones_like(rows)], -1)
+    cos = ray @ top_normal
+    ok = np.isfinite(cos) & (np.abs(cos) > 1e-6)
+    if int(ok.sum()) < MIN_FIT_PTS:
+        return None
+    pts = ray[ok] * (top_distance / cos[ok])[:, None]
+    return vertical_plane(pts, down, 0.0)
+
+
+def transfer(src, uv, dst) -> np.ndarray:
+    """The coordinates on `dst` of the point (u, v) of `src` that lies on both
+    planes: the tile grid's origin carried from one surface to another."""
+    q = np.linalg.inv(dst.homography()) @ src.homography() @ np.array([uv[0], uv[1], 1.0])
+    return q[:2] / q[2]

@@ -455,23 +455,11 @@ def _fit_vertical_plane(pts: np.ndarray, down: np.ndarray, band: float) -> _Fit 
     the points' gravity component is dropped and a line is fitted to what is
     left. Returns None if there is nothing to fit.
     """
-    if len(pts) < MIN_POINTS:
+    got = slab_edge.vertical_plane(pts, down, band)
+    if got is None:
         return None
-    h = pts - np.outer(pts @ down, down)  # the horizontal part of the points
-    c = h.mean(0)
-    try:
-        _, _, vt = np.linalg.svd(h - c)
-    except np.linalg.LinAlgError:
-        return None
-    normal = np.cross(vt[0], down)
-    norm = np.linalg.norm(normal)
-    if norm < 1e-9:
-        return None
-    normal = normal / norm
-    d = float(normal @ c)
-    if d < 0:
-        normal, d = -normal, -d
-    return _Fit(normal, d, band)
+    normal, distance = got
+    return _Fit(normal, distance, band)
 
 
 def _in_front_of(edge: _Fit, top: _Fit, pts: np.ndarray) -> bool:
@@ -816,28 +804,7 @@ def _straight_runs(pts: np.ndarray, rng) -> list[np.ndarray]:
     A worktop's front edge is straight; an L-shaped one has one run per front
     face (they meet at the corner), so the runs are found one at a time: the
     line with the most points, then the next one."""
-    runs: list[np.ndarray] = []
-    rest = pts
-    for _ in range(MAX_COUNTER_EDGES):
-        if len(rest) < EDGE_RUN_MIN_PTS:
-            break
-        best = None
-        for _ in range(200):
-            i, j = rng.choice(len(rest), 2, replace=False)
-            p, d = rest[i], rest[j] - rest[i]
-            n = float(np.linalg.norm(d))
-            if n < 2 * EDGE_RUN_TOL_PX:
-                continue
-            d /= n
-            dist = np.abs((rest - p) @ np.array([-d[1], d[0]]))
-            inl = dist < EDGE_RUN_TOL_PX
-            if best is None or int(inl.sum()) > int(best[0].sum()):
-                best = (inl, p, d)
-        if best is None or int(best[0].sum()) < EDGE_RUN_MIN_PTS:
-            break
-        runs.append(rest[best[0]])
-        rest = rest[~best[0]]
-    return runs
+    return slab_edge.straight_runs(pts, rng)
 
 
 def _seam_row(top: _Fit, edge: _Fit, f: float, cx: float, cy: float, w: int) -> np.ndarray:

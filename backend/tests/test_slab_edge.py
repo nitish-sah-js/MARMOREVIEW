@@ -24,6 +24,34 @@ from .render_cases import render_case
 COUNTER = (-1500.0, 1500.0, 2600.0, 3200.0, 500.0)
 
 
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """The API, with the models off (the scan is stubbed where it is needed)."""
+    monkeypatch.setenv("MARBLE_SEGMENTER", "classic")
+    monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
+    monkeypatch.setenv("MARBLE_LABELER", "off")
+    monkeypatch.setenv("MARBLE_INTRINSIC", "off")
+    monkeypatch.delenv("MARBLE_SHOP_KEY", raising=False)
+    from app import models, storage
+    from app.pipeline import depth, intrinsic, labels, segment
+
+    monkeypatch.setattr(storage, "ROOT", tmp_path)
+    monkeypatch.setattr(models, "_engine", None)
+    monkeypatch.setattr(segment, "_segmenter", None)
+    monkeypatch.setattr(depth, "_estimator", None)
+    monkeypatch.setattr(depth, "_failed", False)
+    monkeypatch.setattr(labels, "_labeler", None)
+    monkeypatch.setattr(labels, "_failed", False)
+    monkeypatch.setattr(intrinsic, "_decomposer", None)
+    monkeypatch.setattr(intrinsic, "_failed", False)
+    from fastapi.testclient import TestClient
+
+    from app.main import _texture, app
+
+    _texture.cache_clear()
+    return TestClient(app)
+
+
 @pytest.fixture(scope="module")
 def kitchen():
     from .synthetic import Scene
@@ -198,3 +226,85 @@ def test_the_shadow_never_darkens_a_tiled_surface(monkeypatch):
     bot_row = int(np.nonzero((edge.alpha >= 0.5)[:, c])[0].max())
     for y in range(bot_row + 1, min(gray.shape[0], bot_row + 12)):
         assert not tiled[y, c], "the shadow falls on a tiled surface"
+
+
+# ------------------------------------------------------------------ by hand
+
+
+def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, monkeypatch):
+    """A countertop the customer selected by hand gets its slab's face too.
+
+    The automatic scan gives it; the manual editor must as well, or the same
+    worktop would look different depending on how it was picked.
+    """
+    from app import storage
+    from app.main import _save_mask
+    from app.pipeline import scan as scan_mod
+
+    from . import synthetic as syn
+
+    class _StubLabeler:
+        name = "stub"
+
+        def __init__(self, labels):
+            self.labels = labels
+
+        def label(self, image_bgr):
+            return self.labels
+
+    class _StubEstimator:
+        name = "stub"
+
+        def __init__(self, geo):
+            self.geo = geo
+
+        def estimate(self, image_bgr, focal_px=None):
+            return self.geo
+
+    from app.pipeline import depth, labels
+
+    s = syn.Scene(yaw_deg=30, side_wall_x=-2000.0,
+                  counter=(-1500.0, 1500.0, 2600.0, 3200.0, 500.0))
+    monkeypatch.setattr(labels, "get_labeler", lambda: _StubLabeler(s.labels))
+    monkeypatch.setattr(depth, "get_estimator", lambda: _StubEstimator(s.geometry(stride=4)))
+    png = cv2.imencode(".png", s.image)[1].tobytes()
+    r = client.post("/api/rooms", files={"image": ("r.png", png, "image/png")})
+    assert r.status_code == 200, r.text
+    room = r.json()
+    room_scan = scan_mod.load_scan(room["id"])
+    top = next(x for x in room_scan.surfaces if x.kind == "countertop")
+
+    # a marble for the countertop
+    r = client.post("/api/marbles", files={"image": ("m.png", cv2.imencode(".png", np.full((60, 90, 3), 210, np.uint8))[1].tobytes(), "image/png")},
+                    data={"name": "Slab", "width_mm": "600", "height_mm": "600",
+                          "surfaces": "countertop", "thickness_mm": "20"})
+    assert r.status_code == 200, r.text
+    marble_id = r.json()["id"]
+
+    # the selection: the countertop's top, as the customer would draw it
+    mask_id = _save_mask(room["id"], (top.alpha >= 0.5), {"origin": "scan", "surface": "countertop"})
+    body = {"room_id": room["id"], "mask_id": mask_id, "marble_id": marble_id,
+            "quad": [list(map(float, p)) for p in top.plane.quad],
+            "quad_width_mm": top.plane.width_mm, "quad_height_mm": top.plane.height_mm,
+            "layout": "continuous", "grout_mm": 2.0, "grout_color": "#d8d4cc",
+            "rotation_deg": 0.0, "surface": "countertop"}
+
+    def render():
+        r = client.post("/api/render", json=body)
+        assert r.status_code == 200, r.text
+        name = r.json()["image_url"].rsplit("/", 1)[1]
+        return cv2.imdecode(np.fromfile(str(storage.root() / "renders" / name), np.uint8),
+                            cv2.IMREAD_COLOR)
+
+    # the slab's edge (the ground truth): the pixels below the top's front edge
+    slab = (s.part == s.C_SLAB)
+    assert slab.any()
+
+    # the top's own outline already reaches the seam, so the band is what the
+    # slab edge adds: the face below it
+    monkeypatch.setenv("MARBLE_SLAB_EDGE", "off")
+    plain = render()
+    monkeypatch.setenv("MARBLE_SLAB_EDGE", "on")
+    out = render()
+    band = np.abs(out.astype(int) - plain.astype(int)).max(axis=2) > 8
+    assert (band & slab).sum() > 0.3 * slab.sum(), "the slab's face was not tiled"

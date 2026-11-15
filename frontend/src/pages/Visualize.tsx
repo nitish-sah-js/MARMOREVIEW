@@ -368,6 +368,8 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
           grout_mm: groutMm,
           grout_color: groutColor,
           rotation_deg: rotation,
+          // a countertop drawn by hand gets its slab's face (the front edge)
+          surface,
         });
         if (seq === renderSeq.current) {
           setResult(r.image_url);

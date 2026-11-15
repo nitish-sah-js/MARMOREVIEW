@@ -90,8 +90,7 @@ browser would otherwise put the chosen file back into the input).
 1. Pick the surface type. Fixing a scanned surface starts from the scan's own
    outline of it (and its quad); adding a missing one starts empty.
 2. Correct the outline with rough loops; the model draws the exact edge inside each
-   loop (SAM 2 + GrabCut, see `pipeline/lasso.py`):
-   - **Add** – circle a part that is missing (a corner, a strip along the wall); what
+   loop (SAM 2 + GrabCut, see `pipeline/lasso.py`):   - **Add** – circle a part that is missing (a corner, a strip along the wall); what
      looks like the surface is added. An object circled whole (a rug, a loose board) is
      added whole, to tile over it; an object the loop only crosses (the bucket next to
      the gap) stays out. What you add stays even where the scan called it an object.
@@ -215,6 +214,10 @@ the customer gets the manual editor.
    sharpens it; objects in an Add / Cut loop are told apart with SAM point prompts and
    count as circled whole (meant) or crossed (drawn over). Without the AI packages a
    flood-fill + GrabCut fallback is used.
+   A **countertop drawn by hand** gets its slab's face too, as the automatic scan
+   gives it: the selection's front edge is split into straight runs (one per arm
+   of an L), each run gives a vertical face plane, and the slab's thickness
+   (the product's own) is drawn below it (`pipeline/slab_edge.py`).
 2. **Surface plane** – the surface is built as a real 3D plane in camera
    coordinates, from the best source available:
    - **points** – MoGe-2 runs once per uploaded room and gives a metric 3D point

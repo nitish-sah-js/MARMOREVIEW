@@ -165,6 +165,8 @@ export interface RenderParams {
   grout_mm: number;
   grout_color: string;
   rotation_deg: number;
+  /** the surface that was drawn: a countertop gets its slab's face below the front edge */
+  surface?: Surface;
 }
 
 /** A failed request; `status` is the HTTP status (403 = shop key missing or wrong). */
