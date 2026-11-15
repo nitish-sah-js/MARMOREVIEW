@@ -25,8 +25,8 @@ from starlette.concurrency import run_in_threadpool
 
 from . import storage, training
 from .models import Event, Marble, Room, SavedTile, session
-from .pipeline import config, coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, straighten
-# (the module is not imported as `render`: the /api/render endpoint below is named that)
+from .pipeline import config, coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, slab_edge, straighten
+# (the render module is not imported as `render`: the /api/render endpoint below is named that)
 from .pipeline.render import apply_edge_lighting, edge_light_params, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
@@ -40,6 +40,19 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 Finish = Literal["polished", "honed", "matte"]
 Surface = Literal["floor", "wall", "countertop"]
 Layout = Literal["straight", "staggered", "continuous"]
+EdgeProfile = Literal["square", "eased"]
+
+# The slab's edge: how thick a slab is, how far it reaches over its base, and how
+# its corner is finished. The thickness is what the render draws the front face
+# with; the overhang how deep the contact shadow goes.
+THICKNESS_MM = (12.0, 100.0)
+OVERHANG_MM = (0.0, 40.0)
+DEFAULT_THICKNESS_MM = 20.0
+DEFAULT_OVERHANG_MM = 20.0
+DEFAULT_EDGE_PROFILE = "eased"
+# Below this the photo has fewer pixels than millimetres: the tile cannot show
+# its pattern, and the shop is told so.
+MIN_SOURCE_PX_PER_MM = 1.0
 
 
 # ------------------------------------------------------------------ marbles
@@ -66,6 +79,9 @@ async def create_marble(
     surfaces: str = Form("floor,wall,countertop"),
     source: str = Form("shop"),
     session_id: str | None = Form(None),
+    thickness_mm: float | None = Form(None),
+    overhang_mm: float | None = Form(None),
+    edge_profile: str | None = Form(None),
     x_shop_key: str | None = Header(None),
 ):
     surface_list = _parse_surfaces(surfaces)
@@ -76,6 +92,7 @@ async def create_marble(
     session_id = (session_id or "").strip() or None
     if source == "customer" and not session_id:
         raise HTTPException(400, "session_id is required for customer uploads")
+    thickness, overhang, profile = _edge_details(thickness_mm, overhang_mm, edge_profile)
     try:
         img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
     except ValueError as e:
@@ -86,11 +103,17 @@ async def create_marble(
     marble = Marble(id=mid, name=name.strip() or "Marble", width_mm=width_mm,
                     height_mm=height_mm, finish=finish, image=fname,
                     surfaces=",".join(surface_list), source=source,
-                    session_id=session_id if source == "customer" else None)
+                    session_id=session_id if source == "customer" else None,
+                    thickness_mm=thickness, overhang_mm=overhang, edge_profile=profile,
+                    source_px_per_mm=_source_px_per_mm(img, width_mm, height_mm))
     with session() as s:
         s.add(marble)
         s.commit()
         s.refresh(marble)
+    if marble.source_px_per_mm is not None and marble.source_px_per_mm < MIN_SOURCE_PX_PER_MM:
+        log.info("marble %s: the photo has only %.2f px per mm (%dx%d for %gx%g mm)",
+                 marble.id, marble.source_px_per_mm, img.shape[1], img.shape[0],
+                 marble.width_mm, marble.height_mm)
     return _marble_out(marble)
 
 
@@ -129,6 +152,9 @@ class MarbleIn(BaseModel):
     height_mm: float | None = Field(default=None, gt=0, le=5000)
     finish: Finish | None = None
     surfaces: str | None = None
+    thickness_mm: float | None = None
+    overhang_mm: float | None = None
+    edge_profile: EdgeProfile | None = None
 
 
 @app.put("/api/marbles/{marble_id}")
@@ -159,6 +185,20 @@ def update_marble(marble_id: str, body: MarbleIn, x_shop_key: str | None = Heade
             if surfaces != m.surfaces:
                 m.surfaces = surfaces
                 changed.append("surfaces")
+        if body.thickness_mm is not None or body.overhang_mm is not None or body.edge_profile is not None:
+            thickness, overhang, profile = _edge_details(
+                body.thickness_mm if body.thickness_mm is not None else m.thickness_mm,
+                body.overhang_mm if body.overhang_mm is not None else m.overhang_mm,
+                body.edge_profile if body.edge_profile is not None else m.edge_profile)
+            if thickness != m.thickness_mm:
+                m.thickness_mm = thickness
+                changed.append("thickness")
+            if overhang != m.overhang_mm:
+                m.overhang_mm = overhang
+                changed.append("overhang")
+            if profile != m.edge_profile:
+                m.edge_profile = profile
+                changed.append("edge")
         s.add(m)
         s.commit()
         s.refresh(m)
@@ -224,11 +264,40 @@ def _parse_surfaces(raw: str) -> list[str]:
     return [s for s in _SURFACES if s in parts]
 
 
+def _edge_details(thickness_mm: float | None, overhang_mm: float | None,
+                  edge_profile: str | None) -> tuple[float, float, str]:
+    """The slab's edge, with the defaults and the limits checked."""
+    thickness = DEFAULT_THICKNESS_MM if thickness_mm is None else thickness_mm
+    overhang = DEFAULT_OVERHANG_MM if overhang_mm is None else overhang_mm
+    profile = DEFAULT_EDGE_PROFILE if edge_profile is None else edge_profile
+    if not THICKNESS_MM[0] <= thickness <= THICKNESS_MM[1]:
+        raise HTTPException(422, f"thickness_mm must be between {THICKNESS_MM[0]:g} and {THICKNESS_MM[1]:g}")
+    if not OVERHANG_MM[0] <= overhang <= OVERHANG_MM[1]:
+        raise HTTPException(422, f"overhang_mm must be between {OVERHANG_MM[0]:g} and {OVERHANG_MM[1]:g}")
+    if profile not in ("square", "eased"):
+        raise HTTPException(422, "edge_profile must be 'square' or 'eased'")
+    return thickness, overhang, profile
+
+
+def _source_px_per_mm(image: np.ndarray, width_mm: float, height_mm: float) -> float:
+    """The photo's own resolution in pixels per millimetre.
+
+    The texture is cropped to the slab's proportions first, so this is the
+    resolution the renderer really works with.
+    """
+    from .pipeline.texture import crop_to_aspect
+
+    cropped = crop_to_aspect(image, width_mm / max(height_mm, 1e-6))
+    return float(cropped.shape[1] / max(width_mm, 1e-6))
+
+
 def _marble_out(m: Marble) -> dict:
     return {
         "surfaces": [s for s in m.surfaces.split(",") if s], "source": m.source,
         "id": m.id, "name": m.name, "width_mm": m.width_mm, "height_mm": m.height_mm,
         "finish": m.finish, "image_url": storage.url("marbles", m.image),
+        "thickness_mm": m.thickness_mm, "overhang_mm": m.overhang_mm,
+        "edge_profile": m.edge_profile, "source_px_per_mm": m.source_px_per_mm,
     }
 
 
@@ -256,11 +325,15 @@ async def create_saved_tile(
     height_mm: float = Form(..., gt=0, le=5000),
     finish: Finish = Form("polished"),
     surfaces: str = Form("floor,wall,countertop"),
+    thickness_mm: float | None = Form(None),
+    overhang_mm: float | None = Form(None),
+    edge_profile: str | None = Form(None),
     x_shop_key: str | None = Header(None),
 ):
     """Keep a tile in the shop's library: its photo and its details, to be published later."""
     _require_shop(x_shop_key)
     surface_list = _parse_surfaces(surfaces)
+    thickness, overhang, profile = _edge_details(thickness_mm, overhang_mm, edge_profile)
     try:
         img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
     except ValueError as e:
@@ -269,7 +342,8 @@ async def create_saved_tile(
     fname = f"{tid}.jpg"
     storage.save_image("tiles", fname, img, quality=95)
     tile = SavedTile(id=tid, name=name.strip() or "Marble", width_mm=width_mm, height_mm=height_mm,
-                     finish=finish, image=fname, surfaces=",".join(surface_list))
+                     finish=finish, image=fname, surfaces=",".join(surface_list),
+                     thickness_mm=thickness, overhang_mm=overhang, edge_profile=profile)
     with session() as s:
         s.add(tile)
         s.commit()
@@ -287,6 +361,9 @@ class SavedTileIn(BaseModel):
     height_mm: float | None = Field(default=None, gt=0, le=5000)
     finish: Finish | None = None
     surfaces: str | None = None
+    thickness_mm: float | None = None
+    overhang_mm: float | None = None
+    edge_profile: EdgeProfile | None = None
 
 
 @app.put("/api/shop/tiles/{tile_id}")
@@ -315,6 +392,20 @@ def update_saved_tile(tile_id: str, body: SavedTileIn, x_shop_key: str | None = 
             if surfaces != tile.surfaces:
                 tile.surfaces = surfaces
                 changed.append("surfaces")
+        if body.thickness_mm is not None or body.overhang_mm is not None or body.edge_profile is not None:
+            thickness, overhang, profile = _edge_details(
+                body.thickness_mm if body.thickness_mm is not None else tile.thickness_mm,
+                body.overhang_mm if body.overhang_mm is not None else tile.overhang_mm,
+                body.edge_profile if body.edge_profile is not None else tile.edge_profile)
+            if thickness != tile.thickness_mm:
+                tile.thickness_mm = thickness
+                changed.append("thickness")
+            if overhang != tile.overhang_mm:
+                tile.overhang_mm = overhang
+                changed.append("overhang")
+            if profile != tile.edge_profile:
+                tile.edge_profile = profile
+                changed.append("edge")
         s.add(tile)
         s.commit()
         s.refresh(tile)
@@ -395,6 +486,13 @@ def publish_saved_tile(tile_id: str, body: SavedTileIn | None = None,
             image=fname,
             surfaces=",".join(_parse_surfaces(body.surfaces)) if body.surfaces else tile.surfaces,
             source="shop",
+            thickness_mm=body.thickness_mm if body.thickness_mm is not None else tile.thickness_mm,
+            overhang_mm=body.overhang_mm if body.overhang_mm is not None else tile.overhang_mm,
+            edge_profile=body.edge_profile or tile.edge_profile,
+            source_px_per_mm=_source_px_per_mm(
+                storage.load_image("tiles", tile.image),
+                body.width_mm if body.width_mm is not None else tile.width_mm,
+                body.height_mm if body.height_mm is not None else tile.height_mm),
         )
         s.add(marble)
         s.commit()
@@ -412,6 +510,8 @@ def _saved_tile_out(t: SavedTile) -> dict:
         "id": t.id, "name": t.name, "width_mm": t.width_mm, "height_mm": t.height_mm,
         "finish": t.finish, "surfaces": [s for s in t.surfaces.split(",") if s],
         "image_url": storage.url("tiles", t.image),
+        "thickness_mm": t.thickness_mm, "overhang_mm": t.overhang_mm,
+        "edge_profile": t.edge_profile,
     }
 
 
@@ -897,6 +997,38 @@ def _covered(label_map: np.ndarray | None, shape) -> np.ndarray | None:
     return label_map == labels.OBJECT
 
 
+def _band_alpha(surf: scan.ScanSurface, thickness_mm: float, photo: np.ndarray,
+                label_map: np.ndarray | None) -> np.ndarray | None:
+    """A countertop's front face for a slab of this thickness.
+
+    The thickness is the product's, not the room's, so the band is computed when
+    the room is composed: the scan keeps the geometry of the seam (the top's
+    plane, the face's plane, the gravity and the arm's columns) and the band
+    follows from it.
+
+    None for the scans made before the geometry was kept: they keep the band
+    they were made with.
+    """
+    g = surf.edge
+    if not g:
+        return None
+    cols = slab_edge.columns_from_ranges(g.get("col_ranges") or [])
+    if not len(cols):
+        return None
+    h, w = photo.shape[:2]
+    band = slab_edge.band_mask(np.array(g["top_normal"], np.float64), g["top_distance"],
+                               np.array(g["face_normal"], np.float64), g["face_distance"],
+                               cols, (h, w), g["focal_px"], w / 2, h / 2,
+                               np.array(g["down"], np.float64), thickness_mm)
+    if not band.any():
+        return None
+    band = band.astype(np.float32)
+    if label_map is not None:
+        # the objects in front of the worktop keep their own pixels
+        band *= 1.0 - coverage.object_alpha(photo, label_map, {labels.OBJECT})
+    return band
+
+
 @app.post("/api/render")
 def render(body: RenderIn):
     room = _get_room(body.room_id)
@@ -956,12 +1088,14 @@ def compose(room_id: str, body: ComposeIn):
 
     jobs = []  # (layer index, surface)
     seen: set[str] = set()
+    thickness = {}  # layer index: the slab's thickness in mm
     for i, layer in enumerate(body.layers):
         with session() as s:
             m = s.get(Marble, layer.marble_id)
         if not m:
             raise HTTPException(404, "marble not found")
         allowed = set(m.surfaces.split(","))
+        thickness[i] = m.thickness_mm
         for sid in layer.surface_ids:
             if sid not in by_id:
                 raise HTTPException(400, f"unknown surface {sid}")
@@ -992,7 +1126,14 @@ def compose(room_id: str, body: ComposeIn):
     for i, surf in jobs:
         layer = body.layers[i]
         t = time.perf_counter()
-        alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
+        # A slab's front face is the slab's thickness: the band is computed here,
+        # for the product in hand (the scan kept the geometry of the seam).
+        alpha = surf.alpha
+        if surf.kind == "counter_edge":
+            band = _band_alpha(surf, thickness.get(i, DEFAULT_THICKNESS_MM), photo, room_scan.labels)
+            if band is not None:
+                alpha = band
+        alpha = straighten.straighten_alpha(alpha, photo, lines,
                                             _not_this_surface(room_scan.labels, surf.kind))
         # A slab's front face is a shade darker than the top it belongs to (otherwise
         # every surface is lit to its own median and the edge does not read).

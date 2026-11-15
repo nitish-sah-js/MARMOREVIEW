@@ -100,7 +100,16 @@ def render_case(name: str) -> tuple[np.ndarray, list[str]]:
             w_mm, h_mm, layout, grout, finish = TILES[surf.kind]
             textures[surf.kind] = (build_texture(marble, w_mm, h_mm, layout, grout, (200, 200, 200)), finish, grout)
         texture, finish, grout = textures[surf.kind]
-        alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
+        # the band's thickness is the product's: the band is computed when the room
+        # is composed, not when it was scanned (the same as the server's compose)
+        alpha = surf.alpha
+        if surf.kind == "counter_edge":
+            from app.main import DEFAULT_THICKNESS_MM, _band_alpha
+
+            band = _band_alpha(surf, DEFAULT_THICKNESS_MM, photo, result.labels)
+            if band is not None:
+                alpha = band
+        alpha = straighten.straighten_alpha(alpha, photo, lines,
                                             _not_this_surface(result.labels, surf.kind))
         # the same light the server's compose gives a surface
         top = next((x for x in result.surfaces if x.id == surf.id.rsplit("-edge", 1)[0]), None)

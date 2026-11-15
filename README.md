@@ -437,6 +437,7 @@ backend/app/pipeline/layout.py   room planes (floor, ceiling, walls, countertops
 backend/app/pipeline/objects.py  object outlines at full resolution (SAM 2 + GrabCut)
 backend/app/pipeline/coverage.py per-surface alphas: straight seams, objects cut out
 backend/app/pipeline/scan.py     room scan: surfaces as quads + grid origins, cache
+backend/app/pipeline/slab_edge.py  the seam between a worktop's top and its front face, and the band below it
 backend/app/pipeline/geometry.py surface plane estimation, homographies, quad validation
 backend/app/pipeline/config.py   the MARBLE_* switches and the slab edge's constants
 backend/app/pipeline/texture.py  slab photo -> tiled texture at real scale
@@ -463,15 +464,15 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 ## API
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop; default all three), `source` (`shop` / `customer`), `session_id` (required for customer tiles); `source=shop` needs the shop key (`X-Shop-Key`, when `MARBLE_SHOP_KEY` is set) |
+| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop; default all three), `source` (`shop` / `customer`), `session_id` (required for customer tiles); `thickness_mm` (12–100, default 20), `overhang_mm` (0–40, default 20) and `edge_profile` (`square` / `eased`, default `eased`) say how the slab's edge looks; `source=shop` needs the shop key (`X-Shop-Key`, when `MARBLE_SHOP_KEY` is set) |
 | GET | `/api/marbles` | shop products; `?session_id=` adds that session's own tiles; `?all=true` everything (shop view; shop key) |
 | GET | `/api/marbles/{id}` | one product, by its id (the ids are random: the way a photo's URL works) |
-| PUT | `/api/marbles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?}` → change a product of the shop's own (shop key) |
+| PUT | `/api/marbles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?, thickness_mm?, overhang_mm?, edge_profile?}` → change a product of the shop's own (shop key) |
 | POST | `/api/marbles/{id}/photo` | multipart: image → a new photo for a product (the old one goes; shop key) |
 | DELETE | `/api/marbles/{id}` | remove a product (shop key) |
 | GET | `/api/shop/tiles` | the shop's own tiles (its library, not the customers' catalogue; shop key) |
-| POST | `/api/shop/tiles` | multipart: image, name, width_mm, height_mm, finish, surfaces → a saved tile (shop key) |
-| PUT | `/api/shop/tiles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?}` → change a saved tile (shop key) |
+| POST | `/api/shop/tiles` | multipart: image, name, width_mm, height_mm, finish, surfaces, thickness_mm, overhang_mm, edge_profile → a saved tile (shop key) |
+| PUT | `/api/shop/tiles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?, thickness_mm?, overhang_mm?, edge_profile?}` → change a saved tile (shop key) |
 | POST | `/api/shop/tiles/{id}/photo` | multipart: image → a new photo for a saved tile (the old one goes; shop key) |
 | POST | `/api/shop/tiles/{id}/publish` | the same fields as the PUT, optional → a catalogue product (its own copy of the photo; shop key) |
 | DELETE | `/api/shop/tiles/{id}` | forget a saved tile (shop key) |

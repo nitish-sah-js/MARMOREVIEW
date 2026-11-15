@@ -177,6 +177,10 @@ label.check.snap { margin: 0; text-transform: none; color: var(--text); font-siz
 /* The sections a tile is offered for (one or more). */
 .section-picker { margin: 10px 0; }
 .section-picker .hint { display: block; margin-bottom: 6px; }
+/* The slab's edge (a countertop product): its thickness, overhang and corner. */
+.edge-fields { margin: 12px 0; display: grid; gap: 8px; }
+.edge-fields > .hint { margin: 0; }
+.edge-fields label { margin: 0; }
 /* The sections a tile is in, on its card. */
 .tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .tag {

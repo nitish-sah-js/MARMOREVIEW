@@ -3,6 +3,7 @@ import {
   api,
   ApiError,
   setShopKey,
+  type EdgeProfile,
   type Finish,
   type Kind,
   type Marble,
@@ -14,6 +15,10 @@ import {
 import { tileLink } from "../restore";
 
 const SURFACES: Surface[] = ["floor", "wall", "countertop"];
+
+/** The slab's edge: the thicknesses and the overhangs the shop offers. */
+const THICKNESSES = [20, 30, 40, 60];
+const OVERHANGS = [0, 10, 20, 30];
 
 /** The sections the shop can filter by ("all" = every section). */
 const FILTERS: { key: Kind | "all"; label: string }[] = [
@@ -46,6 +51,9 @@ export function ShopUpload({ onChange }: Props) {
   const [height, setHeight] = useState(600);
   const [finish, setFinish] = useState<Finish>("polished");
   const [surfaces, setSurfaces] = useState<Surface[]>(["floor", "wall"]);
+  const [thickness, setThickness] = useState(20);
+  const [overhang, setOverhang] = useState(20);
+  const [profile, setProfile] = useState<EdgeProfile>("eased");
   const [mode, setMode] = useState<Mode>("add");
   const [target, setTarget] = useState<SavedTile | Marble | null>(null);
   const [filter, setFilter] = useState<Kind | "all">("all");
@@ -100,6 +108,9 @@ export function ShopUpload({ onChange }: Props) {
     height_mm: height,
     finish,
     surfaces: surfaces.join(","),
+    thickness_mm: thickness,
+    overhang_mm: overhang,
+    edge_profile: profile,
   });
 
   /** A new tile: its photo and its details, as a form for the API. */
@@ -112,6 +123,9 @@ export function ShopUpload({ onChange }: Props) {
     form.append("height_mm", String(d.height_mm));
     form.append("finish", d.finish as string);
     form.append("surfaces", d.surfaces as string);
+    form.append("thickness_mm", String(d.thickness_mm));
+    form.append("overhang_mm", String(d.overhang_mm));
+    form.append("edge_profile", d.edge_profile as string);
     return form;
   }
 
@@ -122,6 +136,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(600);
     setFinish("polished");
     setSurfaces(["floor", "wall"]);
+    setThickness(20);
+    setOverhang(20);
+    setProfile("eased");
     setMode("add");
     setTarget(null);
   }
@@ -242,6 +259,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(t.height_mm);
     setFinish(t.finish);
     setSurfaces(t.surfaces);
+    setThickness(t.thickness_mm);
+    setOverhang(t.overhang_mm);
+    setProfile(t.edge_profile);
     setTarget(t);
     setMode("edit");
     setError(null);
@@ -255,6 +275,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(t.height_mm);
     setFinish(t.finish);
     setSurfaces(t.surfaces);
+    setThickness(t.thickness_mm);
+    setOverhang(t.overhang_mm);
+    setProfile(t.edge_profile);
     setTarget(t);
     setMode("publish");
     setError(null);
@@ -268,6 +291,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(m.height_mm);
     setFinish(m.finish);
     setSurfaces(m.surfaces);
+    setThickness(m.thickness_mm);
+    setOverhang(m.overhang_mm);
+    setProfile(m.edge_profile);
     setTarget(m);
     setMode("product");
     setError(null);
@@ -414,6 +440,48 @@ export function ShopUpload({ onChange }: Props) {
           </div>
         </div>
         {surfaces.length === 0 && <p className="hint warn">A tile must be offered for at least one section.</p>}
+        {surfaces.includes("countertop") && (
+          <div className="edge-fields">
+            <span className="hint">The slab's edge (how it reads in a room)</span>
+            <label>
+              Thickness
+              <div className="seg-buttons">
+                {THICKNESSES.map((t) => (
+                  <button
+                    type="button"
+                    key={t}
+                    className={thickness === t ? "active" : ""}
+                    onClick={() => setThickness(t)}
+                  >
+                    {t} mm
+                  </button>
+                ))}
+              </div>
+            </label>
+            <label>
+              Overhang (how far it reaches over its base)
+              <div className="seg-buttons">
+                {OVERHANGS.map((o) => (
+                  <button
+                    type="button"
+                    key={o}
+                    className={overhang === o ? "active" : ""}
+                    onClick={() => setOverhang(o)}
+                  >
+                    {o} mm
+                  </button>
+                ))}
+              </div>
+            </label>
+            <label>
+              Edge
+              <select value={profile} onChange={(e) => setProfile(e.target.value as EdgeProfile)}>
+                <option value="eased">Eased (a rounded, lit corner)</option>
+                <option value="square">Square (a crisp corner)</option>
+              </select>
+            </label>
+          </div>
+        )}
         {error && <p className="error">{error}</p>}
         {mode === "add" ? (
           <div className="shop-actions">

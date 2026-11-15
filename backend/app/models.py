@@ -18,6 +18,14 @@ class Marble(SQLModel, table=True):
     surfaces: str = "floor,wall,countertop"  # comma list of allowed surfaces
     source: str = "shop"  # shop | customer
     session_id: str | None = None  # owner session of a customer upload
+    # The slab's edge (countertops only): how thick it is, how far it reaches over
+    # its base, and how its corner is finished.
+    thickness_mm: float = 20.0
+    overhang_mm: float = 20.0
+    edge_profile: str = "eased"  # square | eased
+    # The photo's own resolution in pixels per millimetre: too low and the tile
+    # cannot show its pattern (the shop is told when it is added).
+    source_px_per_mm: float | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -32,6 +40,9 @@ class SavedTile(SQLModel, table=True):
     finish: str = "polished"  # polished | honed | matte
     image: str  # file name under storage/tiles
     surfaces: str = "floor,wall,countertop"  # comma list of the surfaces it is for
+    thickness_mm: float = 20.0
+    overhang_mm: float = 20.0
+    edge_profile: str = "eased"  # square | eased
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -107,3 +118,22 @@ def _migrate(eng) -> None:
             c.exec_driver_sql("ALTER TABLE marble ADD COLUMN source VARCHAR NOT NULL DEFAULT 'shop'")
         if "session_id" not in mcols:
             c.exec_driver_sql("ALTER TABLE marble ADD COLUMN session_id VARCHAR")
+        if "thickness_mm" not in mcols:
+            c.exec_driver_sql("ALTER TABLE marble ADD COLUMN thickness_mm FLOAT NOT NULL DEFAULT 20")
+        if "overhang_mm" not in mcols:
+            c.exec_driver_sql("ALTER TABLE marble ADD COLUMN overhang_mm FLOAT NOT NULL DEFAULT 20")
+        if "edge_profile" not in mcols:
+            c.exec_driver_sql("ALTER TABLE marble ADD COLUMN edge_profile VARCHAR NOT NULL DEFAULT 'eased'")
+        if "source_px_per_mm" not in mcols:
+            c.exec_driver_sql("ALTER TABLE marble ADD COLUMN source_px_per_mm FLOAT")
+
+        # the shop's own tile library has the columns of a product too (a slab can
+        # be published in another size, with another edge)
+        tcols = {row[1] for row in c.exec_driver_sql("PRAGMA table_info(savedtile)")}
+        if tcols:  # the table only exists in the databases that have it
+            if "thickness_mm" not in tcols:
+                c.exec_driver_sql("ALTER TABLE savedtile ADD COLUMN thickness_mm FLOAT NOT NULL DEFAULT 20")
+            if "overhang_mm" not in tcols:
+                c.exec_driver_sql("ALTER TABLE savedtile ADD COLUMN overhang_mm FLOAT NOT NULL DEFAULT 20")
+            if "edge_profile" not in tcols:
+                c.exec_driver_sql("ALTER TABLE savedtile ADD COLUMN edge_profile VARCHAR NOT NULL DEFAULT 'eased'")

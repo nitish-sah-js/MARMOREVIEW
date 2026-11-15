@@ -19,6 +19,10 @@ const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => 
   image_url: `/files/marbles/${id}.jpg`,
   surfaces,
   source: "shop",
+  thickness_mm: 20,
+  overhang_mm: 20,
+  edge_profile: "eased",
+  source_px_per_mm: 1,
 });
 
 const floor = marble("f1", ["floor"], "Floor tile");

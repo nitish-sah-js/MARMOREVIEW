@@ -23,6 +23,27 @@ export interface Marble {
   image_url: string;
   surfaces: Surface[];
   source: "shop" | "customer";
+  /** the slab's edge (countertops): how thick it is, how far it reaches over its base */
+  thickness_mm: number;
+  overhang_mm: number;
+  edge_profile: EdgeProfile;
+  /** the photo's own resolution in pixels per millimetre (too low: the tile cannot show its pattern) */
+  source_px_per_mm: number | null;
+}
+
+/** How a slab's corner is finished. */
+export type EdgeProfile = "square" | "eased";
+
+/** What a tile's details are set to (the surfaces as the API takes them: a comma list). */
+export interface TileDetails {
+  name?: string;
+  width_mm?: number;
+  height_mm?: number;
+  finish?: Finish;
+  surfaces?: string;
+  thickness_mm?: number;
+  overhang_mm?: number;
+  edge_profile?: EdgeProfile;
 }
 
 /** A tile the shop keeps for itself: its photo and its details, not published to
@@ -35,6 +56,9 @@ export interface SavedTile {
   finish: Finish;
   image_url: string;
   surfaces: Surface[];
+  thickness_mm: number;
+  overhang_mm: number;
+  edge_profile: EdgeProfile;
 }
 
 /** A line of the shop's history: what it changed on its photos. */
@@ -54,15 +78,6 @@ export interface ShopEvent {
   tile_id: string | null;
   image_url: string | null;
   details: Record<string, unknown>;
-}
-
-/** What a tile's details are set to (the surfaces as the API takes them: a comma list). */
-export interface TileDetails {
-  name?: string;
-  width_mm?: number;
-  height_mm?: number;
-  finish?: Finish;
-  surfaces?: string;
 }
 
 /** A kind a scanned surface can have: the three kinds plus a countertop's front edge. */

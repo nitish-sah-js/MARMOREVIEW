@@ -143,6 +143,12 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   A countertop can have more than one front face (`counter-1-edge`, `counter-1-edge2`,
   … - an L-shaped worktop); the compose renders every edge of a top with it, and
   replacing a top by hand drops all of them.
+  A front face also keeps the **geometry of its band** (`ScanSurface.edge`: the top's
+  plane, the face's plane, the gravity, the arm's columns and the focal), because the
+  slab's thickness is the *product's*, not the room's: the band is computed when the
+  room is composed (`main._band_alpha` → `slab_edge.band_mask`), not when it was scanned.
+  `scan.json` says `scan_version: 2`; the scans made before that (no `edge`) keep the
+  band they were made with.
   Cached in `storage/scans/{room_id}/` (`scan.json` written last, `labels.png`, alpha PNGs).
 - `training.py` fine-tuning data log (`MARBLE_TRAINING_LOG`, default on): `save_auto`
   copies the saved scan to `storage/training/{room_id}/auto/` once (fixes overwrite the
@@ -212,7 +218,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   consistent with MoGe's own focal, so never mix them with another focal.
 - New `Room`/`Marble` columns need a line in `models._migrate` (SQLite has no
   auto-migration; existing dev databases must keep working). A **new table**
-  (`SavedTile`) needs nothing: `create_all` makes it.
+  (`SavedTile`) needs nothing: `create_all` makes it - but a column added to it
+  later does (the dev databases have that table).
 - The engine is created once, under a lock (`models.engine`): two requests at the
   same time (the shop page loads the catalogue and the tile library at once) would
   otherwise create the tables twice ("table marble already exists").

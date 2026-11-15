@@ -20,6 +20,7 @@ import numpy as np
 from .depth import RoomGeometry
 from .geometry import CAMERA_HEIGHT_RANGE_MM, MIN_PLANE_INLIERS, intrinsics, sample_points
 from .labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
+from . import slab_edge
 
 # Inlier bands are relative to the plane's distance: a monocular depth error of e % moves
 # a point off its plane by e % of the plane's distance, whatever the viewing angle.
@@ -154,6 +155,9 @@ class ScanPlane:
     # its front seam and the slab's band at the front, where the depth is no
     # evidence (it is unreliable on a surface seen edge-on).
     own: np.ndarray | None = None
+    # The columns a front face runs along (a countertop's edge only): the scan
+    # keeps them, so the band can be computed again for another thickness.
+    columns: np.ndarray | None = None
 
 
 # ---------------------------------------------------------------- robust plane fitting
@@ -837,61 +841,15 @@ def _straight_runs(pts: np.ndarray, rng) -> list[np.ndarray]:
 
 
 def _seam_row(top: _Fit, edge: _Fit, f: float, cx: float, cy: float, w: int) -> np.ndarray:
-    """The row where the top's plane and the edge's plane meet, per column.
-
-    The ray through a pixel crosses both planes at the same distance there, so
-    the seam is the line (d_top * n_edge - d_edge * n_top) . ray = 0."""
-    a = top.distance * edge.normal - edge.distance * top.normal
-    if abs(a[1]) < 1e-6:
-        return np.full(w, np.nan)
-    xs = np.arange(w, dtype=np.float64)
-    return cy - (a[0] * (xs - cx) + a[2] * f) / a[1]
+    """The row where the top's plane and the edge's plane meet, per column."""
+    return slab_edge.seam_rows(top.normal, top.distance, edge.normal, edge.distance, f, cx, cy, w)
 
 
 def _seam_band(top: _Fit, edge: _Fit, cols: np.ndarray, shape, f: float, cx: float, cy: float,
                down: np.ndarray, max_mm: float) -> np.ndarray:
-    """The pixels within `max_mm` below the seam: the slab's thickness at the front.
-
-    The distance is measured along the gravity inside the face's plane, from the
-    seam *line* (where the top's plane and the face's meet) down.
-
-    It cannot be one height for the whole arm: the fitted face is tilted by a
-    few degrees, so the seam slopes in 3D and its height changes along the arm
-    (49 mm over one arm of the brick kitchen). With one height, the band's top
-    edge wandered up to 17 px below the seam - the wobbly line along the front
-    of the worktop.
-    """
-    h, w = shape
-    rows = _seam_row(top, edge, f, cx, cy, w)
-    if not np.isfinite(rows).any():
-        return np.zeros(shape, bool)
-    # the gravity direction within the edge's plane (down along the face)
-    v = down - float(down @ edge.normal) * edge.normal
-    nv = float(np.linalg.norm(v))
-    if nv < 1e-6:
-        return np.zeros(shape, bool)
-    v /= nv
-    # every pixel: where its ray crosses the edge's plane, and how far below the
-    # seam line that point is
-    yy, xx = np.mgrid[0:h, 0:w]
-    ray = np.stack([(xx - cx) / f, (yy - cy) / f, np.ones_like(xx, dtype=np.float64)], -1)
-    cos_e = ray @ edge.normal
-    ok = cos_e > 1e-6
-    t = edge.distance / np.where(ok, cos_e, 1.0)
-    point = ray * t[:, :, None]
-    # the seam is where the top's plane and the face's meet: the distance to it,
-    # along the gravity, is how far the point is off the top's plane
-    slope = float(top.normal @ v)
-    if abs(slope) < 1e-6:
-        return np.zeros(shape, bool)
-    dist = (point @ top.normal - top.distance) / slope
-    dist = np.where(ok, dist, -1e9)
-    in_cols = np.zeros(w, bool)
-    in_cols[cols] = True
-    # The band is half-open: a pixel whose centre is exactly at the thickness
-    # belongs to what is under the slab, not to the slab.
-    return ((dist >= 0) & (dist < max_mm) & in_cols[None, :]
-            & np.isfinite(rows)[None, :] & (yy > rows[None, :]))
+    """The pixels within `max_mm` below the seam: the slab's thickness at the front."""
+    return slab_edge.band_mask(top.normal, top.distance, edge.normal, edge.distance, cols, shape,
+                                f, cx, cy, down, max_mm)
 
 
 def _front_extent(support: np.ndarray, rows: np.ndarray, cols: np.ndarray | None = None
@@ -1040,6 +998,7 @@ class _Counter:
     support: list
     own: list
     mean_x: float
+    columns: list  # the columns of each front face (the arm it runs along)
 
 
 def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, f: float,
@@ -1077,7 +1036,7 @@ def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, 
                  if floor is not None and on_top.any() else 0.0)
         faces = _edge_planes(top, sup[0], pts, on_top, floor, h_top, f, region.shape, down,
                              rng, top.band)
-        edges, supports, own = [], [], []
+        edges, supports, own, columns = [], [], [], []
         if faces:
             K = intrinsics(f, region.shape[1], region.shape[0])
             cx, cy = K[0, 2], K[1, 2]
@@ -1090,6 +1049,7 @@ def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, 
                 edges.append(face)
                 supports.append(band)
                 own.append(band)
+                columns.append(np.asarray(cols, int))
                 top_own |= ext
                 spill |= over
             supports.insert(0, sup[0] & ~spill)
@@ -1099,9 +1059,10 @@ def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, 
             edges = [edge] if edge is not None else []
             supports = [sup[0]] + ([sup[1]] if edge is not None else [])
             own = [np.zeros(region.shape, bool) for _ in supports]
+            columns = [np.empty(0, int)] * len(edges)
         xs = np.nonzero(supports[0])[1]
         counters.append(_Counter(top, edges, supports, own,
-                                 float(xs.mean()) if len(xs) else 0.0))
+                                 float(xs.mean()) if len(xs) else 0.0, columns))
     return counters
 
 
@@ -1117,20 +1078,23 @@ def _merge_counters(counters):
             if _same_plane(c.top, m.top):
                 m.support[0] |= c.support[0]
                 m.own[0] |= c.own[0]
-                for edge, sup, own in zip(c.edges, c.support[1:], c.own[1:]):
+                for j, (edge, sup, own) in enumerate(zip(c.edges, c.support[1:], c.own[1:])):
                     for k, e in enumerate(m.edges):
                         if _same_plane(edge, e):
                             m.support[1 + k] |= sup
                             m.own[1 + k] |= own
+                            m.columns[k] = np.union1d(m.columns[k], c.columns[j])
                             break
                     else:
                         m.edges.append(edge)
                         m.support.append(sup)
                         m.own.append(own)
+                        m.columns.append(c.columns[j])
                 break
         else:
             merged.append(_Counter(c.top, list(c.edges), [s.copy() for s in c.support],
-                                   [o.copy() for o in c.own], c.mean_x))
+                                   [o.copy() for o in c.own], c.mean_x,
+                                   [x.copy() for x in c.columns]))
     for m in merged:
         xs = np.nonzero(m.support[0])[1]
         m.mean_x = float(xs.mean()) if len(xs) else m.mean_x
@@ -1151,10 +1115,10 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
     pix = _PixelPoints(geo, labels.shape)
     planes: list[ScanPlane] = []
 
-    def add(id_, kind, fit: _Fit, support, own=None):
+    def add(id_, kind, fit: _Fit, support, own=None, columns=None):
         if support.any():
             planes.append(ScanPlane(id_, kind, fit.normal, float(fit.distance), support,
-                                    float(fit.band), own))
+                                    float(fit.band), own, columns))
 
     floor = _fit_floor(_class_points(labels, FLOOR, geo), rng)
     # The floor (one clean surface) measures the depth noise; the other planes use its band.
@@ -1206,7 +1170,8 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
         for j, edge in enumerate(c.edges):
             # the first front face keeps the old id, the others get a number
             eid = f"counter-{k}-edge" + ("" if j == 0 else str(j + 1))
-            add(eid, "counter_edge", edge, c.support[1 + j], own=c.own[1 + j])
+            add(eid, "counter_edge", edge, c.support[1 + j], own=c.own[1 + j],
+                columns=c.columns[j])
     if promoted_out is not None:
         # The surfaces the labeller called something else: they are labelled as
         # surfaces, so the object cut keeps them.

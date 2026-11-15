@@ -33,6 +33,7 @@ from .geometry import MIN_EDGE_QUAD_PX, MIN_QUAD_EDGE_PX, Plane, intrinsics, pla
 from .labels import COUNTERTOP
 from .layout import ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes
 from .objects import refine_objects
+from . import slab_edge
 
 log = logging.getLogger("marble")
 
@@ -54,6 +55,11 @@ class ScanSurface:
     # each part (key -> marble id, or None for no tile); parts not listed take the layer's.
     splits: list[list[float]] = field(default_factory=list)
     parts: dict[str, str | None] = field(default_factory=dict)
+    # A countertop's front face: the geometry of its band (the top's plane, the
+    # face's plane, the gravity and the arm's columns), so the band can be
+    # computed again for another slab thickness. None for the other surfaces,
+    # and for the scans made before this was kept (they keep their band's alpha).
+    edge: dict | None = None
 
 
 @dataclass
@@ -218,7 +224,21 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
             ep = fit(e, "wall", down=down, min_edge_px=MIN_EDGE_QUAD_PX)
             if ep is None:
                 continue
-            add(eid, "counter_edge", f"Countertop {n} edge", e, ep, _transfer(plane, offset, ep))
+            # the band's geometry, so the band can be computed again for another
+            # slab thickness (the thickness is the product's, not the room's)
+            geom = {
+                "top_normal": [float(x) for x in top.normal],
+                "top_distance": float(top.distance),
+                "face_normal": [float(x) for x in e.normal],
+                "face_distance": float(e.distance),
+                "down": [float(x) for x in (down if down is not None else top.normal)],
+                "col_ranges": slab_edge.column_ranges(e.columns) if e.columns is not None else [],
+                # the focal the planes were fitted with (the geometry model's own:
+                # the room's focal may be the photo's, and the two do not mix)
+                "focal_px": float(f),
+            }
+            out.append(ScanSurface(eid, "counter_edge", f"Countertop {n} edge", ep,
+                                   _transfer(plane, offset, ep), alphas[e.id], edge=geom))
     return out
 
 
@@ -292,11 +312,16 @@ def save_scan(room_id: str, scan: RoomScan) -> None:
             png(f"{s.id}.png", np.clip(np.rint(s.alpha * 255), 0, 255).astype(np.uint8))
         meta = {
             "status": scan.status,
+            # 2: a countertop's front face keeps the geometry of its band, so the
+            # band can be computed again for another slab thickness. 1 (or none):
+            # the scans made before that, which keep the band they were made with.
+            "scan_version": 2,
             "surfaces": [
                 {"id": s.id, "kind": s.kind, "label": s.label, "quad": s.plane.quad.tolist(),
                  "width_mm": s.plane.width_mm, "height_mm": s.plane.height_mm, "source": s.plane.source,
                  "focal_px": s.plane.focal_px, "offset_mm": list(s.offset_mm),
-                 "splits": [list(map(float, ln)) for ln in s.splits], "parts": dict(s.parts)}
+                 "splits": [list(map(float, ln)) for ln in s.splits], "parts": dict(s.parts),
+                 "edge": s.edge}
                 for s in scan.surfaces
             ],
         }
@@ -323,7 +348,7 @@ def load_scan(room_id: str) -> RoomScan | None:
             plane = Plane(np.array(m["quad"], np.float64), m["width_mm"], m["height_mm"], m["source"], m["focal_px"])
             alpha = png(f"{m['id']}.png").astype(np.float32) / 255
             surfaces.append(ScanSurface(m["id"], m["kind"], m["label"], plane, tuple(m["offset_mm"]), alpha,
-                                        m.get("splits", []), m.get("parts", {})))
+                                        m.get("splits", []), m.get("parts", {}), m.get("edge")))
         labels = png("labels.png") if (d / "labels.png").exists() else None
     return RoomScan(meta["status"], surfaces, labels)
 

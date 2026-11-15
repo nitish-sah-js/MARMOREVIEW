@@ -134,17 +134,23 @@ def load_marble(marble_id: str):
 
 
 def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_mm: float,
-                        shading, shading_key) -> np.ndarray:
+                        shading, shading_key):
     """The photo with the countertops (and their front edges) tiled, as the
-    server's compose would."""
-    from app.main import _covered, _not_this_surface
+    server's compose would. Returns the image and the alphas it used."""
+    from app.main import DEFAULT_THICKNESS_MM, _band_alpha, _covered, _not_this_surface
 
     out = photo.copy()
     lines = straighten.photo_lines(photo)
     covered = _covered(room_scan.labels, photo.shape[:2])
     tiled = np.zeros(photo.shape[:2], bool)
+    alphas = {}
     for surf in surfaces:
-        alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
+        alpha = surf.alpha
+        if surf.kind == "counter_edge":
+            band = _band_alpha(surf, DEFAULT_THICKNESS_MM, photo, room_scan.labels)
+            if band is not None:
+                alpha = band
+        alpha = straighten.straighten_alpha(alpha, photo, lines,
                                             _not_this_surface(room_scan.labels, surf.kind))
         top = next((x for x in room_scan.surfaces if x.id == surf.id.rsplit("-edge", 1)[0]), None)
         _, gain = render.edge_light_params(surf.kind, top.alpha if top is not None else None)
@@ -154,7 +160,8 @@ def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_
         if surf.kind == "counter_edge":
             out = render.apply_edge_lighting(out, surf, alpha, tiled)
         tiled |= alpha >= 0.5
-    return out
+        alphas[surf.id] = alpha
+    return out, alphas
 
 
 # ---------------------------------------------------------------- the geometry
@@ -221,7 +228,7 @@ def _boundary_above(mask: np.ndarray, cols: np.ndarray, limit: np.ndarray) -> np
     return out
 
 
-def edge_metrics(room_scan) -> list[dict]:
+def edge_metrics(room_scan, alphas: dict) -> list[dict]:
     """What the scan found at each countertop's front edge.
 
     The band's top edge is the seam (where the top's plane meets the front
@@ -229,12 +236,14 @@ def edge_metrics(room_scan) -> list[dict]:
     scan's alpha ends) is where the picture's wobble would show. The *gap*
     between the two is the strip of the old surface that shows through: it must
     be empty, or the front of the worktop is a ragged line.
+
+    `alphas`: the alphas the render used (the band is the slab's thickness).
     """
     out = []
     tops = [s for s in room_scan.surfaces if s.kind == "countertop"]
     for top in tops:
         for edge in [s for s in room_scan.surfaces if s.id.startswith(top.id + "-edge")]:
-            band = edge.alpha >= 0.5
+            band = (alphas.get(edge.id, edge.alpha)) >= 0.5
             cols, first, last = _column_edges(band)
             if not len(cols):
                 continue
@@ -266,13 +275,13 @@ def edge_metrics(room_scan) -> list[dict]:
     return out
 
 
-def contrast_metrics(rendered, room_scan, surfaces) -> list[dict]:
+def contrast_metrics(rendered, room_scan, surfaces, alphas: dict) -> list[dict]:
     """How much the top and the band differ in tone (the band must read)."""
     out = []
     for surf in surfaces:
         if surf.kind != "counter_edge":
             continue
-        band = surf.alpha >= 0.5
+        band = (alphas.get(surf.id, surf.alpha)) >= 0.5
         if not band.any():
             continue
         top_id = surf.id.rsplit("-edge", 1)[0]
@@ -336,15 +345,15 @@ def run(room_id: str, marble_id: str, configs: list[str], out_dir: Path, do_resc
     for name in configs:
         saved = _apply(CONFIGS[name])
         try:
-            rendered = compose_countertops(photo, room_scan, surfaces, texture, marble.finish, 0.0,
-                                           shading, shading_key)
+            rendered, alphas = compose_countertops(photo, room_scan, surfaces, texture, marble.finish,
+                                                   0.0, shading, shading_key)
             top = counters[0]
             sharp = sharpness.measure(rendered, top.alpha, top.plane, texture, shading=shading,
                                        depth=depth_map)
             report["configs"][name] = {
                 "sharpness": sharp,
-                "edges": edge_metrics(room_scan),
-                "contrast": contrast_metrics(rendered, room_scan, surfaces),
+                "edges": edge_metrics(room_scan, alphas),
+                "contrast": contrast_metrics(rendered, room_scan, surfaces, alphas),
             }
             cv2.imwrite(str(out_dir / f"{name}.jpg"), rendered, [cv2.IMWRITE_JPEG_QUALITY, 92])
         finally:

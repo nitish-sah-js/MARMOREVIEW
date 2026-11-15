@@ -16,7 +16,7 @@
    ]
   },
   "kitchen": {
-   "sha256": "b6ca69b922c747592138315e673cf6f42b1f4a6091c9040d161edf805ff50fdd",
+   "sha256": "0ca118a169593527c35b8f6d8e248dd8418698038c5f5a065ec2ec07a88d674c",
    "surfaces": [
     "floor",
     "wall-1",
@@ -26,7 +26,7 @@
    ]
   },
   "portrait": {
-   "sha256": "140ac33aa1cbdb833c952b46dbf826c02c4ed6cafb3f108c6e00a75339db98c1",
+   "sha256": "aa00a2c4afa60aa8b6d2058d7f4ac104a604cab2104509d3b8d4b93c5f717180",
    "surfaces": [
     "floor",
     "wall-1",
