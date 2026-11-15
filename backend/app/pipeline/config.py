@@ -85,6 +85,9 @@ SHADING_LOWFREQ_FRAC = 0.015
 # the surface it belongs to).
 EDGE_BAND_TONE = 0.8
 EDGE_BAND_TONE_MIN = 0.5  # never darker than this share of the top
+# The corner's profile: "eased" (the top corner catches the light) or "square"
+# (a crisp corner). The product's own field overrides it when it exists.
+EDGE_PROFILE = "eased"
 # The eased edge's highlight along the top corner: its width on the plane and
 # how much brighter it is.
 EDGE_HIGHLIGHT_MM = 1.5

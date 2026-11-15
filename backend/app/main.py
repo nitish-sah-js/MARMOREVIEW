@@ -25,8 +25,9 @@ from starlette.concurrency import run_in_threadpool
 
 from . import storage, training
 from .models import Event, Marble, Room, SavedTile, session
-from .pipeline import coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, straighten
-from .pipeline.render import render_surface
+from .pipeline import config, coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, straighten
+# (the module is not imported as `render`: the /api/render endpoint below is named that)
+from .pipeline.render import apply_edge_lighting, edge_light_params, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
 
@@ -987,16 +988,26 @@ def compose(room_id: str, body: ComposeIn):
     covered = _covered(room_scan.labels, out.shape[:2])
     t0 = time.perf_counter()
     spent = [0.0] * len(body.layers)
+    tiled = np.zeros(out.shape[:2], bool)  # where a surface is already laid
     for i, surf in jobs:
         layer = body.layers[i]
         t = time.perf_counter()
         alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
                                             _not_this_surface(room_scan.labels, surf.kind))
+        # A slab's front face is a shade darker than the top it belongs to (otherwise
+        # every surface is lit to its own median and the edge does not read).
+        top = by_id.get(surf.id.rsplit("-edge", 1)[0]) if surf.kind == "counter_edge" else None
+        _, gain = edge_light_params(surf.kind, top.alpha if top is not None else None)
         for marble_id, part in _parts(surf, alpha, layer.marble_id):
             texture, marble_finish = _texture(marble_id, layer.layout, layer.grout_mm, layer.grout_color.lower())
             out = render_surface(out, part, surf.plane, texture, layer.finish or marble_finish,
                                  layer.rotation_deg, surf.offset_mm, shading=shading, grout_mm=layer.grout_mm,
-                                 shading_key=shading_key, covered=covered)
+                                 shading_key=shading_key, covered=covered, shading_gain=gain)
+        if surf.kind == "counter_edge":
+            # the corner's light, the hairline under the slab and the shadow it
+            # casts on the base below
+            out = apply_edge_lighting(out, surf, alpha, tiled)
+        tiled |= alpha >= 0.5
         spent[i] += time.perf_counter() - t
     log.info("compose %s in %.2fs (%s)", room_id, time.perf_counter() - t0,
              ", ".join(f"layer {i + 1}: {s:.2f}s" for i, s in enumerate(spent)))

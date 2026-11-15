@@ -293,6 +293,10 @@ def shading_map(
     The old surface pattern (tiles, grout, wood planks) must not leak into the
     lighting. Its size is constant on the plane, not in the image, so the blur
     radius is ~one tile in real-world mm.
+
+    The light is normalised to the surface's own median, so the surface's own
+    tone does not matter: a slab's face is lit like the top it belongs to (and
+    `shading_gain` makes it a shade darker), not like the old concrete below it.
     """
     L = np.log1p(cv2.cvtColor(room_bgr, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32))
     known = mask & ~covered if covered is not None else mask
@@ -378,22 +382,24 @@ _shading_cache_lock = threading.Lock()
 
 
 def _cached_shading_map(shading, shading_key, mask, plane: Plane, mm_per_px, bbox, blur_mm,
-                        covered: np.ndarray | None = None) -> np.ndarray:
+                        covered: np.ndarray | None = None, gain: float = 1.0) -> np.ndarray:
     """`decomposed_shading_map`, cached by (shading_key, surface, blur). The surface is
     identified by its mask's bytes and its plane (which alone sets `mm_per_px`: tile
-    rotation and offset don't change it)."""
+    rotation and offset don't change it). The gain is part of the key: a slab's face is
+    lit a shade darker than the top it belongs to."""
     if shading_key is None:
-        return decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm, covered)
+        return decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm, covered) * gain
     digest = hashlib.blake2b(np.packbits(mask).tobytes(), digest_size=16)
     if covered is not None:
         digest.update(np.packbits(covered).tobytes())
+    digest.update(f"{gain:.4f}".encode())
     surface = digest.hexdigest()
     key = (shading_key, surface, plane.quad.tobytes(), plane.width_mm, plane.height_mm, bbox, blur_mm)
     with _shading_cache_lock:
         if key in _shading_cache:
             _shading_cache.move_to_end(key)
             return _shading_cache[key]
-    out = decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm, covered)
+    out = decomposed_shading_map(shading, mask, mm_per_px, bbox, blur_mm, covered) * gain
     with _shading_cache_lock:
         _shading_cache[key] = out
         while len(_shading_cache) > SHADING_CACHE_SIZE:
@@ -419,6 +425,105 @@ def reflection_layer(room_bgr: np.ndarray, mask: np.ndarray, strength: float) ->
     return refl, alpha.astype(np.float32)
 
 
+def edge_light_params(kind: str, top_alpha: np.ndarray | None) -> tuple[np.ndarray | None, float]:
+    """How a surface is lit: a slab's front face a shade darker than the top.
+
+    Every surface is lit to its own median, so a face and its top end up the same
+    tone and the edge does not read. A face is a shade darker.
+
+    Nothing changes while the slab edge is switched off.
+    """
+    if not config.slab_edge_enabled():
+        return None, 1.0
+    if kind == "counter_edge" and top_alpha is not None:
+        return None, config.EDGE_BAND_TONE
+    return None, 1.0
+
+
+def apply_edge_lighting(out: np.ndarray, surf, alpha: np.ndarray,
+                         tiled: np.ndarray | None = None) -> np.ndarray:
+    """The light on a slab's front edge: the corner's highlight, the hairline under
+    the slab and the shadow it casts on the base below (see `edge_lighting`)."""
+    if not config.slab_edge_enabled():
+        return out
+    scale = local_scale(surf.plane)
+    return edge_lighting(out, alpha, np.full(alpha.shape, scale, np.float32),
+                         profile=config.EDGE_PROFILE,
+                         shadow_allowed=None if tiled is None else ~tiled)
+
+
+def local_scale(plane: Plane) -> float:
+    """The millimetres one image pixel covers at the plane's centre.
+
+    The scale changes quickly towards a quad's edges (it is a projective map), so
+    it is measured in the middle, where the quad is.
+    """
+    H = plane.homography()
+    Hinv = np.linalg.inv(H)
+    cx, cy = plane.quad.mean(axis=0)
+
+    def uv(px, py):
+        q = Hinv @ np.array([px, py, 1.0])
+        return q[:2] / q[2]
+
+    u0, v0 = uv(cx, cy)
+    u1, v1 = uv(cx + 1, cy)
+    u2, v2 = uv(cx, cy + 1)
+    return float(np.hypot(u1 - u0, v1 - v0) + np.hypot(u2 - u0, v2 - v0)) / 2.0
+
+
+def edge_lighting(out: np.ndarray, band: np.ndarray, mm_per_px: np.ndarray,
+                  profile: str = "eased", shadow_allowed: np.ndarray | None = None) -> np.ndarray:
+    """The light on a slab's front edge: the corner's highlight, the hairline under
+    the slab and the shadow the slab casts on what is below it.
+
+    A slab reads as a slab by its *tone*, not by its height: the face is darker
+    than the top, the top corner catches the light and the slab casts a shadow
+    on the base below. All three are placed from the band's own outline (its top
+    row, its bottom row) and the local scale, so they do not move when the tile
+    changes.
+
+    `band`: the band's alpha (the slab's face). `mm_per_px`: the millimetres one
+    image pixel covers there. `shadow_allowed`: the pixels the shadow may fall on
+    (the ones no surface is tiled on). `profile`: "eased" (the corner catches the
+    light) or "square" (a crisp corner).
+    """
+    mask = band >= 0.5
+    if not mask.any():
+        return out
+    h, w = mask.shape
+    cols = np.nonzero(mask.any(axis=0))[0]
+    if not len(cols):
+        return out
+    scale = float(np.median(mm_per_px[mask]))  # millimetres per image pixel on the band
+    if not np.isfinite(scale) or scale <= 1e-6:
+        return out
+    top_row = np.argmax(mask[:, cols], axis=0)
+    bot_row = h - 1 - np.argmax(mask[::-1][:, cols], axis=0)
+
+    img = out.astype(np.float32)
+    # The eased corner: a line of light along the top of the face.
+    if profile != "square":
+        hi_px = int(np.clip(round(config.EDGE_HIGHLIGHT_MM / scale), 1, 3))
+        for c, t in zip(cols, top_row):
+            img[t:t + hi_px, c] *= (1.0 + config.EDGE_HIGHLIGHT_GAIN)
+    # The hairline under the slab: the shadow its own thickness makes.
+    for c, b in zip(cols, bot_row):
+        img[b, c] *= config.EDGE_HAIRLINE_GAIN
+    # The shadow on what is below: strongest at the slab, fading away.
+    sh_px = int(min(round(config.EDGE_SHADOW_MM / scale), round(config.EDGE_SHADOW_MAX_MM / scale)))
+    if sh_px > 0:
+        shadow = np.zeros((h, w), np.float32)
+        for c, b in zip(cols, bot_row):
+            n = min(sh_px, h - b - 1)
+            if n > 0:
+                shadow[b + 1:b + 1 + n, c] = np.linspace(1.0, 0.0, n)
+        if shadow_allowed is not None:
+            shadow *= shadow_allowed
+        img *= (1.0 - config.EDGE_SHADOW_OPACITY * shadow)[..., None]
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
 def render_surface(
     room_bgr: np.ndarray,
     mask: np.ndarray,
@@ -431,6 +536,7 @@ def render_surface(
     grout_mm: float = 2.0,
     shading_key=None,
     covered: np.ndarray | None = None,
+    shading_gain: float = 1.0,
 ) -> np.ndarray:
     """`mask`: bool (its edge is softened by a 0.8 px blur) or a float alpha 0..1, used
     as is (e.g. a room scan's surface alpha, already anti-aliased and cut around objects).
@@ -441,7 +547,9 @@ def render_surface(
     identifies `shading`: with it the surface's lighting is cached in process, so a
     tile switch on the same surface skips that work. `covered` (bool): pixels where the
     photo shows an object the tile is laid over (the user added it to the surface); their
-    lighting is filled in from the surface around, so the object does not show through."""
+    lighting is filled in from the surface around, so the object does not show through.
+    `shading_gain`: how much light the surface gets (a slab's front face is a shade
+    darker than the top it belongs to)."""
     if np.issubdtype(mask.dtype, np.floating):
         soft = np.clip(mask.astype(np.float32), 0.0, 1.0)
         mask = soft >= 0.5  # where the original surface's lighting and reflections are read
@@ -478,10 +586,12 @@ def render_surface(
             # the tile's own contrast does.
             blur_mm = max(blur_mm, config.SHADING_LOWFREQ_FRAC * min(h, w)
                           * float(np.median(mm_per_px)))
-        marble *= _cached_shading_map(shading, shading_key, mask, plane, mm_per_px, bbox, blur_mm,
-                                      covered)[..., None]
+        factor = _cached_shading_map(shading, shading_key, mask, plane, mm_per_px, bbox, blur_mm,
+                                     covered, gain=shading_gain)
+        marble *= factor[..., None]
     else:
-        marble *= shading_map(room_bgr, mask, mm_per_px, bbox, covered=covered)[..., None]
+        factor = shading_map(room_bgr, mask, mm_per_px, bbox, covered=covered)
+        marble *= (factor * shading_gain)[..., None]
 
     strength = REFLECTION_STRENGTH.get(finish, 0.0) * config.gloss_multiplier()
     if strength > 0:

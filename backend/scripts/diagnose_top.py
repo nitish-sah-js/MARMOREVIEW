@@ -35,7 +35,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.pipeline import depth, intrinsic, render, scan, sharpness, straighten  # noqa: E402
+from app.pipeline import config, depth, intrinsic, render, scan, sharpness, straighten  # noqa: E402
 from app.pipeline.texture import build_texture  # noqa: E402
 
 # The configurations of the experiment: the four candidates, one at a time, and
@@ -49,6 +49,9 @@ CONFIGS = {
     "aniso_flat": {"MARBLE_MIP": "aniso", "MARBLE_SHADING_MODE": "flat"},
     "aniso_lowfreq": {"MARBLE_MIP": "aniso", "MARBLE_SHADING_MODE": "lowfreq"},
     "no_gloss_aniso": {"MARBLE_GLOSS": "off", "MARBLE_MIP": "aniso"},
+    # the slab edge (the band's tone, the corner's light, the contact shadow)
+    "slab_edge": {"MARBLE_SLAB_EDGE": "on"},
+    "slab_edge_aniso": {"MARBLE_SLAB_EDGE": "on", "MARBLE_MIP": "aniso"},
 }
 
 
@@ -69,6 +72,22 @@ def list_rooms() -> list[dict]:
             continue
         out.append({"id": r.id, "created": str(r.created_at), "surfaces": surfaces})
     return out
+
+
+def rescan(room_id: str, photo: np.ndarray) -> None:
+    """Re-scan the room and save it (the cached scan is from the old code).
+
+    The labels and the geometry are read from the cache (they do not change);
+    the object outlines are redrawn with the model, as at upload.
+    """
+    from app.pipeline import objects
+
+    geo = depth.RoomGeometry.load(storage.path("geometry", f"{room_id}.npz"))
+    labels_path = storage.path("scans", room_id) / "labels.png"
+    label_map = cv2.imdecode(np.fromfile(str(labels_path), np.uint8), cv2.IMREAD_GRAYSCALE)
+    result = scan.scan_room(photo, label_map, geo, geo.focal_px, objects.get_refiner(room_id))
+    scan.save_scan(room_id, result)
+    print(f"re-scanned {room_id}: {', '.join(x.id for x in result.surfaces)}")
 
 
 def load_room(room_id: str):
@@ -123,12 +142,18 @@ def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_
     out = photo.copy()
     lines = straighten.photo_lines(photo)
     covered = _covered(room_scan.labels, photo.shape[:2])
+    tiled = np.zeros(photo.shape[:2], bool)
     for surf in surfaces:
         alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
                                             _not_this_surface(room_scan.labels, surf.kind))
+        top = next((x for x in room_scan.surfaces if x.id == surf.id.rsplit("-edge", 1)[0]), None)
+        _, gain = render.edge_light_params(surf.kind, top.alpha if top is not None else None)
         out = render.render_surface(out, alpha, surf.plane, texture, finish, 0.0, surf.offset_mm,
                                     shading=shading, grout_mm=grout_mm, shading_key=shading_key,
-                                    covered=covered)
+                                    covered=covered, shading_gain=gain)
+        if surf.kind == "counter_edge":
+            out = render.apply_edge_lighting(out, surf, alpha, tiled)
+        tiled |= alpha >= 0.5
     return out
 
 
@@ -158,19 +183,42 @@ def _line_residual(xs: np.ndarray, ys: np.ndarray) -> float:
     return float(np.sqrt((r ** 2).mean()))
 
 
-def _mm_per_px(plane, x: float, y: float) -> float:
-    """The local scale of the plane: millimetres per image pixel."""
+def _mm_per_px(plane) -> float:
+    """The local scale of the plane: millimetres per image pixel.
+
+    Measured at the quad's centre (in image pixels): the scale changes quickly
+    towards the quad's edges (it is a projective map), and the quad covers only
+    the middle of the surface.
+    """
     H = plane.homography()
     Hinv = np.linalg.inv(H)
+    cx, cy = plane.quad.mean(axis=0)
 
     def uv(px, py):
         q = Hinv @ np.array([px, py, 1.0])
         return q[:2] / q[2]
 
-    u0, v0 = uv(x, y)
-    u1, v1 = uv(x + 1, y)
-    u2, v2 = uv(x, y + 1)
+    u0, v0 = uv(cx, cy)
+    u1, v1 = uv(cx + 1, cy)
+    u2, v2 = uv(cx, cy + 1)
     return float(np.hypot(u1 - u0, v1 - v0) + np.hypot(u2 - u0, v2 - v0)) / 2.0
+
+
+def _boundary_above(mask: np.ndarray, cols: np.ndarray, limit: np.ndarray) -> np.ndarray:
+    """The mask's last row *above* the given row, per column.
+
+    The top's own boundary must be looked for above the band: on an L-shaped
+    worktop the top's lowest row in a column may belong to the other arm.
+    """
+    out = np.full(len(cols), np.nan)
+    for i, c in enumerate(cols):
+        rows = np.nonzero(mask[:, int(c)])[0]
+        if not len(rows):
+            continue
+        above = rows[rows < limit[i]]
+        if len(above):
+            out[i] = above[-1]
+    return out
 
 
 def edge_metrics(room_scan) -> list[dict]:
@@ -178,7 +226,9 @@ def edge_metrics(room_scan) -> list[dict]:
 
     The band's top edge is the seam (where the top's plane meets the front
     face's) - it should be a straight line. The top's own boundary (where the
-    scan's alpha ends) is where the picture's wobble would show.
+    scan's alpha ends) is where the picture's wobble would show. The *gap*
+    between the two is the strip of the old surface that shows through: it must
+    be empty, or the front of the worktop is a ragged line.
     """
     out = []
     tops = [s for s in room_scan.surfaces if s.kind == "countertop"]
@@ -188,19 +238,15 @@ def edge_metrics(room_scan) -> list[dict]:
             cols, first, last = _column_edges(band)
             if not len(cols):
                 continue
-            # the top's own boundary over the same columns
+            # the top's own boundary over the same columns (just above the band)
             top_mask = top.alpha >= 0.5
-            tcols, _, tlast = _column_edges(top_mask)
-            top_rows = np.full(len(cols), np.nan)
-            for i, c in enumerate(cols):
-                hit = np.nonzero(tcols == c)[0]
-                if len(hit):
-                    top_rows[i] = tlast[hit[0]]
+            top_rows = _boundary_above(top_mask, cols, first)
             have = np.isfinite(top_rows)
+            # the gap: the band should start where the top ends
+            gap = first - top_rows - 1
+            gaps = gap[have]
             height = last - first + 1
-            mid_x = float(cols[len(cols) // 2])
-            mid_y = float(first[len(first) // 2])
-            mm_per_px = _mm_per_px(edge.plane, mid_x, mid_y)
+            mm_per_px = _mm_per_px(edge.plane)
             out.append({
                 "top": top.id,
                 "edge": edge.id,
@@ -208,6 +254,10 @@ def edge_metrics(room_scan) -> list[dict]:
                 "band_top_residual_px": round(_line_residual(cols.astype(float), first), 3),
                 "band_bottom_residual_px": round(_line_residual(cols.astype(float), last), 3),
                 "top_boundary_residual_px": round(_line_residual(cols[have].astype(float), top_rows[have]), 3),
+                # a positive gap is the old surface showing through between the two
+                "gap_px": round(float(np.median(gaps)), 2) if len(gaps) else 0.0,
+                "gap_max_px": round(float(gaps.max()), 1) if len(gaps) else 0.0,
+                "columns_with_a_gap": int((gaps > 1).sum()),
                 "band_height_px": round(float(np.median(height)), 2),
                 "mm_per_px": round(mm_per_px, 3),
                 # the band's height in millimetres: the pixels times the local scale
@@ -258,8 +308,11 @@ def _restore(saved: dict[str, str | None]) -> None:
             os.environ[name] = value
 
 
-def run(room_id: str, marble_id: str, configs: list[str], out_dir: Path) -> dict:
+def run(room_id: str, marble_id: str, configs: list[str], out_dir: Path, do_rescan: bool = False) -> dict:
     room, photo, room_scan, shading = load_room(room_id)
+    if do_rescan:
+        rescan(room_id, photo)
+        room, photo, room_scan, shading = load_room(room_id)
     marble, slab = load_marble(marble_id)
     shading_key = intrinsic.shading_key(room_id)
     depth_map = load_depth(room_id, photo.shape[:2])
@@ -327,6 +380,7 @@ def main() -> None:
     ap.add_argument("--configs", nargs="*", default=None, help="the configurations to run")
     ap.add_argument("--list-rooms", action="store_true", help="the rooms with a countertop")
     ap.add_argument("--out", type=Path, default=None, help="where the images and the report go")
+    ap.add_argument("--rescan", action="store_true", help="re-scan the room first (the cached scan is old)")
     args = ap.parse_args()
 
     if args.list_rooms:
@@ -338,7 +392,7 @@ def main() -> None:
 
     configs = args.configs or (list(CONFIGS) if args.matrix else ["base"])
     out_dir = args.out or (storage.root() / "diag" / time.strftime("%Y%m%d-%H%M%S"))
-    report = run(args.room, args.marble, configs, out_dir)
+    report = run(args.room, args.marble, configs, out_dir, args.rescan)
     report_path = out_dir / "report.json"
     report_path.write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(_table(report))
@@ -346,7 +400,8 @@ def main() -> None:
         for edge in data["edges"]:
             print(f"  {name}/{edge['edge']}: seam residual {edge['band_top_residual_px']} px, "
                   f"top boundary {edge['top_boundary_residual_px']} px, band {edge['band_height_px']} px "
-                  f"({edge['implied_thickness_mm']} mm)")
+                  f"({edge['implied_thickness_mm']} mm), gap {edge['gap_px']} px "
+                  f"(max {edge['gap_max_px']}, {edge['columns_with_a_gap']} columns)")
         for c in data["contrast"]:
             print(f"  {name}/{c['edge']}: top/band contrast {c['contrast'] * 100:.1f} %")
     print(f"report and images in {out_dir}")

@@ -852,8 +852,15 @@ def _seam_band(top: _Fit, edge: _Fit, cols: np.ndarray, shape, f: float, cx: flo
                down: np.ndarray, max_mm: float) -> np.ndarray:
     """The pixels within `max_mm` below the seam: the slab's thickness at the front.
 
-    The distance is measured on the edge's plane (the face is vertical, so it is
-    the height below the seam), and only along the edge's own columns."""
+    The distance is measured along the gravity inside the face's plane, from the
+    seam *line* (where the top's plane and the face's meet) down.
+
+    It cannot be one height for the whole arm: the fitted face is tilted by a
+    few degrees, so the seam slopes in 3D and its height changes along the arm
+    (49 mm over one arm of the brick kitchen). With one height, the band's top
+    edge wandered up to 17 px below the seam - the wobbly line along the front
+    of the worktop.
+    """
     h, w = shape
     rows = _seam_row(top, edge, f, cx, cy, w)
     if not np.isfinite(rows).any():
@@ -864,30 +871,27 @@ def _seam_band(top: _Fit, edge: _Fit, cols: np.ndarray, shape, f: float, cx: flo
     if nv < 1e-6:
         return np.zeros(shape, bool)
     v /= nv
-    # a point of the seam: the ray through the middle column at the seam's row
-    x0 = int(cols[len(cols) // 2])
-    if not np.isfinite(rows[x0]):
-        good = np.nonzero(np.isfinite(rows))[0]
-        if not len(good):
-            return np.zeros(shape, bool)
-        x0 = int(good[len(good) // 2])
-    ray0 = np.array([(x0 - cx) / f, (rows[x0] - cy) / f, 1.0])
-    cos0 = float(ray0 @ top.normal)
-    if abs(cos0) < 1e-6:
-        return np.zeros(shape, bool)
-    seam_level = float(v @ (ray0 * (top.distance / cos0)))
-    # every pixel: where its ray crosses the edge's plane
+    # every pixel: where its ray crosses the edge's plane, and how far below the
+    # seam line that point is
     yy, xx = np.mgrid[0:h, 0:w]
     ray = np.stack([(xx - cx) / f, (yy - cy) / f, np.ones_like(xx, dtype=np.float64)], -1)
     cos_e = ray @ edge.normal
     ok = cos_e > 1e-6
     t = edge.distance / np.where(ok, cos_e, 1.0)
-    below = np.sum((ray * t[:, :, None]) * v, axis=-1)
-    below = np.where(ok, below, -1e9)
-    dist = below - seam_level
+    point = ray * t[:, :, None]
+    # the seam is where the top's plane and the face's meet: the distance to it,
+    # along the gravity, is how far the point is off the top's plane
+    slope = float(top.normal @ v)
+    if abs(slope) < 1e-6:
+        return np.zeros(shape, bool)
+    dist = (point @ top.normal - top.distance) / slope
+    dist = np.where(ok, dist, -1e9)
     in_cols = np.zeros(w, bool)
     in_cols[cols] = True
-    return (dist >= 0) & (dist <= max_mm) & in_cols[None, :] & np.isfinite(rows)[None, :] & (yy > rows[None, :])
+    # The band is half-open: a pixel whose centre is exactly at the thickness
+    # belongs to what is under the slab, not to the slab.
+    return ((dist >= 0) & (dist < max_mm) & in_cols[None, :]
+            & np.isfinite(rows)[None, :] & (yy > rows[None, :]))
 
 
 def _front_extent(support: np.ndarray, rows: np.ndarray, cols: np.ndarray | None = None

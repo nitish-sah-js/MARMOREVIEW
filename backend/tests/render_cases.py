@@ -94,6 +94,7 @@ def render_case(name: str) -> tuple[np.ndarray, list[str]]:
     out = photo
     marble = make_marble(seed=1)
     textures = {}
+    tiled = np.zeros(photo.shape[:2], bool)
     for surf in sorted(result.surfaces, key=lambda x: RENDER_ORDER[x.kind]):
         if surf.kind not in textures:
             w_mm, h_mm, layout, grout, finish = TILES[surf.kind]
@@ -101,6 +102,13 @@ def render_case(name: str) -> tuple[np.ndarray, list[str]]:
         texture, finish, grout = textures[surf.kind]
         alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
                                             _not_this_surface(result.labels, surf.kind))
+        # the same light the server's compose gives a surface
+        top = next((x for x in result.surfaces if x.id == surf.id.rsplit("-edge", 1)[0]), None)
+        _, gain = render.edge_light_params(surf.kind, top.alpha if top is not None else None)
         out = render.render_surface(out, alpha, surf.plane, texture, finish, 0.0, surf.offset_mm,
-                                    shading=None, grout_mm=grout, covered=covered)
+                                    shading=None, grout_mm=grout, covered=covered,
+                                    shading_gain=gain)
+        if surf.kind == "counter_edge":
+            out = render.apply_edge_lighting(out, surf, alpha, tiled)
+        tiled |= alpha >= 0.5
     return out, [x.id for x in result.surfaces]

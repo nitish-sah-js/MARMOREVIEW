@@ -95,17 +95,46 @@ the tile: the old pattern showing through. That is the `residue` column.)
   unsharp mask are not justified by the measurements; the gloss split is kept
   only as a switch.
 - **Phase 2 (the band must read) is confirmed as the main visual work**: the
-  measured top/band contrast is 1.1 % on one arm of the brick kitchen and
-  8.6 % on the other, against the plan's target of 10–25 %. The band is there
-  (11–21 px tall, 30–66 mm), it just does not read.
+  measured top/band contrast is 0.5 % on one arm of the brick kitchen and
+  8.8–9.3 % on the marble kitchen's, against the plan's target of 10–25 %. The
+  band is there (11–21 px tall, 30–66 mm), it just does not read.
 - **The wobble is in the seam, not in the top's outline.** The top's own alpha
-  boundary is straight to 0.28–0.45 px, but the *seam* (the band's top edge,
-  where the tile of the top meets the tile of the face) is off by 1.3–2.3 px.
-  The gap between the two is a ragged strip of the old concrete along the
-  front — that is the wobbly line. So Phase 3 must make the band start exactly
-  where the top ends (the object cut must not eat into the band's top edge).
+  boundary is straight to 0.28–0.45 px, but the *seam* (the band's top edge)
+  was off by 1.3–2.3 px. The gap between the two was a ragged strip of the old
+  concrete along the front — that is the wobbly line.
 - **The band's thickness is right** (40 mm as coded; the 30–66 mm spread across
   the arms is the depth model's metric error, 15–30 %, as known).
+
+## What the edge work found (Phase 2 and 3, done)
+
+**The wobbly line was a bug, not a wobble.** The fitted front face is tilted by
+a few degrees (4.2° on the brick kitchen), so the seam — where the top's plane
+and the face's meet — *slopes in 3D* and its height changes along the arm (49 mm
+over one arm). The band was computed against **one height for the whole arm**,
+so its top edge wandered up to 17 px below the seam. The band is now measured
+from the seam line itself, per pixel:
+
+| | before | after |
+|---|---|---|
+| the seam's residual (brick kitchen, two arms) | 2.23 / 1.17 px | **0.30 / 0.29 px** |
+| the seam's residual (marble kitchen, four arms) | 1.3–2.3 px | **0.27–0.32 px** |
+| the band's thickness | 17 / 16 px (short) | 19 / 16 px (the full 40 mm) |
+
+**The band did not read because every surface is lit to its own median** — so a
+face and its top ended up the same tone, whatever the photo said. A face is now
+a shade darker than the top it belongs to (0.8), with the corner's highlight, the
+hairline under the slab and the shadow the slab casts on the base below it:
+
+| | before | after |
+|---|---|---|
+| the top/band contrast (brick kitchen) | 0.5 % / 5.3 % | **16.6 % / 13.9 %** |
+| the top/band contrast (marble kitchen) | 8.8–9.3 % | **11.1–15.6 %** |
+
+(the target is 10–25 %).
+
+The shadow falls on what is below the slab — the cabinet — and never on a
+surface that is tiled. All of it is behind `MARBLE_SLAB_EDGE` (off by default);
+with it off the render is byte for byte what it was.
 
 ## Reproducing it
 
