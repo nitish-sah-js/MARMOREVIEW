@@ -16,6 +16,9 @@ User-facing docs, setup and API are in README.md – read it first.
   (or `-k keyword`). No linter is configured; `npm run build` (tsc) is the only static check.
 - The render path's reference images: `cd backend && .venv/Scripts/python scripts/freeze_reference.py`
   (writes them), `--check` (compares), `--update` (re-freezes after a deliberate change).
+- The countertop's diagnosis: `cd backend && .venv/Scripts/python scripts/diagnose_top.py --list-rooms`,
+  then `... --room <id> --marble <id> --matrix` (the sharpness, the edge's straightness, the band's
+  height and the top/band contrast; the result is in `docs/e1-sharpness.md`).
 - Model/behaviour switches are `MARBLE_*` env vars (`SEGMENTER`, `GEOMETRY`, `LABELER`,
   `LABEL_MODEL`, `INTRINSIC`, `WORKTOPS`, `SLAB_EDGE`, `GLOSS`, `SHADING_MODE`, `MIP`,
   `STORAGE`, `SHOP_KEY`, ...); the README lists them all.
@@ -250,6 +253,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
 - The behaviour switches and the slab edge's constants live in `pipeline/config.py`, and
   are read when they are asked for (not at import), so a test can set them with
   `monkeypatch.setenv`.
+- The sharpness of a surface is measured against **the slab's own texture, resampled to the
+  density the surface is rendered at** (`pipeline/sharpness.py`): a soft marble must not be
+  blamed for being soft, and a graphic tile must not be credited for being sharp. A ratio
+  above 1 means the *lighting* carries more structure than the tile (the old pattern showing
+  through) — that is the `residue` column, not sharpness.
 
 ## Frontend behaviour worth knowing
 - Customer flow: `Catalogue` → `RoomView` (upload, scan, compose, chips, `AdjustPanel`)

@@ -38,22 +38,13 @@ def _mip_pyramid(tex: np.ndarray) -> list[np.ndarray]:
     return levels
 
 
-def sample_plane(
-    plane: Plane,
-    texture: TiledTexture,
-    shape: tuple[int, int],
-    bbox: tuple[int, int, int, int],
-    rotation_deg: float = 0.0,
-    offset_mm: tuple[float, float] = (0.0, 0.0),
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Render the infinite tiled plane into the image region `bbox` (x0, y0, x1, y1).
+def plane_coords(plane: Plane, bbox: tuple[int, int, int, int], rotation_deg: float = 0.0,
+                 offset_mm: tuple[float, float] = (0.0, 0.0)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The plane coordinates (u, v) in millimetres of every pixel of the bbox,
+    and which of them are in front of the camera.
 
-    `offset_mm`: plane coordinates (u, v) of the tile grid's origin, i.e. where a joint
-    corner lies (the grid rotates around it).
-
-    Returns (bgr float32 image of bbox size, valid bool mask, mm covered by
-    each pixel). Uses inverse
-    mapping with trilinear mip-mapping so far-away tiles don't shimmer/moiré.
+    `offset_mm` and `rotation_deg` move the plane's frame the way the tile grid
+    is moved, so the coordinates are the ones the texture is sampled at.
     """
     x0, y0, x1, y1 = bbox
     H = plane.homography()
@@ -67,14 +58,36 @@ def sample_plane(
     w = np.where(valid, w, side)
     u = (Hinv[0, 0] * xs + Hinv[0, 1] * ys + Hinv[0, 2]) / w
     v = (Hinv[1, 0] * xs + Hinv[1, 1] * ys + Hinv[1, 2]) / w
-
     du, dv = offset_mm
     if du or dv:
         u, v = u - du, v - dv
     if rotation_deg:
         a = np.radians(rotation_deg)
         u, v = u * np.cos(a) - v * np.sin(a), u * np.sin(a) + v * np.cos(a)
+    return u, v, valid
 
+
+def sample_plane(
+    plane: Plane,
+    texture: TiledTexture,
+    shape: tuple[int, int],
+    bbox: tuple[int, int, int, int],
+    rotation_deg: float = 0.0,
+    offset_mm: tuple[float, float] = (0.0, 0.0),
+    mip: str | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Render the infinite tiled plane into the image region `bbox` (x0, y0, x1, y1).
+
+    `offset_mm`: plane coordinates (u, v) of the tile grid's origin, i.e. where a joint
+    corner lies (the grid rotates around it).
+
+    `mip`: "tri" or "aniso" (the anisotropic sampler); None = the MARBLE_MIP switch.
+
+    Returns (bgr float32 image of bbox size, valid bool mask, mm covered by
+    each pixel). Uses inverse
+    mapping with trilinear mip-mapping so far-away tiles don't shimmer/moiré.
+    """
+    u, v, valid = plane_coords(plane, bbox, rotation_deg, offset_mm)
     tx = u * texture.px_per_mm
     ty = v * texture.px_per_mm
     # The pixel's footprint on the texture: the two image axes and the lengths
@@ -91,7 +104,7 @@ def sample_plane(
     pyramid = _mip_pyramid(texture.image)
     th, tw = texture.image.shape[:2]
 
-    if config.mip_mode() == "aniso":
+    if (mip or config.mip_mode()) == "aniso":
         # The blur comes from the footprint's *minor* axis (the surface keeps its
         # detail across), and the texture is sampled along the major one. The
         # texel is never finer than the taps can cover, or the surface aliases.

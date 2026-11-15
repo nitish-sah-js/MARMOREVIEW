@@ -441,8 +441,11 @@ backend/app/pipeline/geometry.py surface plane estimation, homographies, quad va
 backend/app/pipeline/config.py   the MARBLE_* switches and the slab edge's constants
 backend/app/pipeline/texture.py  slab photo -> tiled texture at real scale
 backend/app/pipeline/render.py   texture onto the masked surface with lighting
+backend/app/pipeline/sharpness.py how sharp is the tile, against the slab's own texture
 backend/scripts/bench_scan.py    timing benchmark through the API (see above)
 backend/scripts/freeze_reference.py  the reference renders: what the render path produces today
+backend/scripts/diagnose_top.py    the countertop: how straight is its edge, how thick is its band,
+                                   and how sharp is the tile on it (against the slab's own texture)
 backend/scripts/make_scenes.py   renders samples/rooms/scene_*.jpg
 backend/scripts/make_parity.py  the backend's maths as fixtures for the browser's tests
 backend/scripts/compare_foldings.py  the two ways of folding the labeller's classes, side by side
