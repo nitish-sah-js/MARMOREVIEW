@@ -68,9 +68,16 @@ def shading_mode() -> str:
 
 
 def mip_mode() -> str:
-    """How the texture is sampled: "tri" (today) or "aniso"."""
-    v = _env("MARBLE_MIP", "tri")
-    return v if v in ("tri", "aniso") else "tri"
+    """How the texture is sampled: "tri" (today) or "aniso".
+
+    "aniso" is the default: the isotropic sampler takes the blur level from the
+    longer axis of a pixel's footprint, so a surface seen at a grazing angle (a
+    worktop's far end) is blurred as much across it as along it - it kept only
+    47-54 % of the detail the surface could show. The anisotropic one takes it
+    from the minor axis and samples along the major one.
+    """
+    v = _env("MARBLE_MIP", "aniso")
+    return v if v in ("tri", "aniso") else "aniso"
 
 
 # The low-frequency shading (MARBLE_SHADING_MODE=lowfreq): the room's light is

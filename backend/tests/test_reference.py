@@ -129,10 +129,12 @@ def test_switches_read_the_environment(monkeypatch):
     assert config.gloss_multiplier() == 0.5
     monkeypatch.setenv("MARBLE_SHADING_MODE", "lowfreq")
     assert config.shading_mode() == "lowfreq"
-    monkeypatch.setenv("MARBLE_MIP", "aniso")
+    # the anisotropic sampler is the default (it is a pure quality change)
     assert config.mip_mode() == "aniso"
-    # a nonsense value falls back to today's behaviour
-    monkeypatch.setenv("MARBLE_MIP", "sideways")
+    monkeypatch.setenv("MARBLE_MIP", "tri")
     assert config.mip_mode() == "tri"
+    # a nonsense value falls back to the default
+    monkeypatch.setenv("MARBLE_MIP", "sideways")
+    assert config.mip_mode() == "aniso"
     monkeypatch.setenv("MARBLE_SHADING_MODE", "sideways")
     assert config.shading_mode() == "full"

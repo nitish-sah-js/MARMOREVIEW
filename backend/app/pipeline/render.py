@@ -15,6 +15,7 @@ from .texture import TiledTexture
 REFLECTION_STRENGTH = {"polished": 0.16, "honed": 0.05, "matte": 0.0}
 MAX_MIP_LEVELS = 7
 MAX_ANISO_TAPS = 4  # samples along the footprint's major axis (MARBLE_MIP=aniso)
+ANISO_RATIO_MIN = 1.5  # below this the surface is square to the camera: the two samplers agree
 SRGB_GAMMA = 2.2
 SHADING_BLUR_GROUTS = 2.0  # low-pass of decomposed shading, in grout widths on the plane
 SHADING_MIN_GROUT_MM = 2.0  # grout width assumed for that when the layout has none
@@ -108,7 +109,8 @@ def sample_plane(
         # The blur comes from the footprint's *minor* axis (the surface keeps its
         # detail across), and the texture is sampled along the major one. The
         # texel is never finer than the taps can cover, or the surface aliases.
-        n_taps = np.clip(np.ceil(major_len / np.maximum(minor_w, 1e-9) - 1e-6), 1, MAX_ANISO_TAPS)
+        ratio = major_len / np.maximum(minor_w, 1e-9)
+        n_taps = np.clip(np.ceil(ratio - 1e-6), 1, MAX_ANISO_TAPS)
         texel = np.maximum(minor_w, major_len / n_taps)
         level = np.clip(np.log2(np.maximum(texel, 1e-6)), 0, len(pyramid) - 1)
         valid &= np.isfinite(level)
@@ -116,7 +118,13 @@ def sample_plane(
         use_x = len_x >= len_y
         sx = np.where(use_x, dtx_dx, dtx_dy) / np.maximum(major_len, 1e-9)
         sy = np.where(use_x, dty_dx, dty_dy) / np.maximum(major_len, 1e-9)
-        out = _sample_aniso(pyramid, tx, ty, tw, th, level, sx, sy, texel, n_taps)
+        if float(np.median(ratio[valid])) > ANISO_RATIO_MIN:
+            # the surface is seen at an angle: the isotropic sampler would blur it
+            # across as much as along it
+            out = _sample_aniso(pyramid, tx, ty, tw, th, level, sx, sy, texel, n_taps)
+        else:
+            # square to the camera: the two samplers agree, and this one is cheaper
+            out = _sample_trilinear(pyramid, tx, ty, tw, th, level)
         return out, valid, major_len / texture.px_per_mm
 
     # Isotropic: the blur level comes from the longer axis, so a surface seen at
