@@ -66,6 +66,25 @@ User-facing docs, setup and API are in README.md – read it first.
   user tiled over with "add", grown by their rim / cast shadow) take their lighting from the
   surface around (`_fill_covered`: blur guess + Laplace relaxation on a small grid), so the
   object does not show through; compose and `/api/render` pass the stored labels.
+  The texture is sampled **anisotropically** by default (`MARBLE_MIP=aniso`,
+  `_sample_aniso`): the blur level comes from the *minor* axis of the pixel's footprint
+  (the Jacobian `sample_plane` already computes) and the texture is sampled along the
+  major one. The isotropic sampler kept only 47–54 % of the detail a surface seen at
+  a grazing angle could show - the far end of a worktop missed the sharpness target
+  because of it. It is only used where the surface is actually seen at an angle
+  (`ANISO_RATIO_MIN`): a surface square to the camera is sampled the cheap way.
+  `render.edge_lighting` adds the light on a slab's edge (its tone, the corner's
+  crease or lit corner, the hairline under it, the shadow it casts on the base) -
+  all placed from the band's own outline, so they do not move when the tile changes;
+  `MARBLE_SLAB_EDGE` (off by default) turns it on.
+- `config.py` the `MARBLE_*` switches and the slab edge's constants, read when they
+  are asked for (not at import), so a test can set them with `monkeypatch.setenv`.
+- `sharpness.py` how sharp the tile is, **against the slab's own texture** resampled
+  to the density the surface is rendered at (`measure`): a soft marble must not be
+  blamed for being soft. `scripts/diagnose_top.py` runs it over a room (the sharpness
+  at near/mid/far, the edge's straightness, the band's height, the top/band
+  contrast); the results are in `docs/e1-sharpness.md` and
+  `docs/acceptance-countertop.md`.
 
 The contract between estimation and rendering is only the quad + its mm size; the
 render path never sees the camera model. Change `render.py` / `texture.py` without
@@ -98,8 +117,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   short - it is unreliable on a surface seen edge-on) and the pixels that spilled
   over it. Those pixels are the plane's `own` mask: they are labelled COUNTERTOP
   (`scan.scan_room`), not gated away, and are the front edge's alpha
-  (`coverage.surface_alphas`). A countertop's edge is the *slab* (20-40 mm) under
-  the top's front, not the cabinet below it. Counters on the same plane are merged
+  (`coverage.surface_alphas`). A countertop's edge is the *slab* under the top's
+  front (the product's `thickness_mm`, 12-100 mm), not the cabinet below it. The
+  scan builds the band with `SLAB_BAND_MM` (40 mm) as the fallback; the band the
+  customer sees is recomputed at compose time for the product's thickness.
+  Counters on the same plane are merged
   into one surface (`_merge_counters`: a worktop the labeller split by a sink is one
   plane, and as two surfaces it would get two tile grids that do not line up); the
   worktops the labeller did not name are **found in the room** (`_worktop_planes`, on
@@ -230,6 +252,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   auto-migration; existing dev databases must keep working). A **new table**
   (`SavedTile`) needs nothing: `create_all` makes it - but a column added to it
   later does (the dev databases have that table).
+- **A slab's edge belongs to the product, not to the room.** `thickness_mm`,
+  `overhang_mm` and `edge_profile` are on `Marble` *and* `SavedTile` (publishing
+  copies them); the band of a countertop is computed **when the room is composed**
+  (`main._band_alpha`), not when it was scanned, so one room can be shown with a
+  20 mm and a 40 mm slab. The scan only keeps the geometry of the seam
+  (`ScanSurface.edge`: the top's plane, the face's plane, the gravity, the arm's
+  columns and the focal the planes were fitted with). `scan.json` says
+  `scan_version: 2`; the scans made before that keep the band they were made with.
+  The focal in the edge geometry is the **geometry model's** own, not the room's
+  (`Room.focal_px` may be the photo's) - the two must not be mixed.
 - The engine is created once, under a lock (`models.engine`): two requests at the
   same time (the shop page loads the catalogue and the tile library at once) would
   otherwise create the tables twice ("table marble already exists").
@@ -292,6 +324,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   each. The *History* panel (the same page) lists what the shop changed on its
   photos. *See it in a room* on a catalogue card links `#tile=<id>`, which the
   App opens in the room view (`restore.ts`'s `tileLink` / `parseTileLink`).
+  The form shows the slab's edge (thickness, overhang, edge profile) only when
+  the tile is offered for **countertop**; the fields travel with the product and
+  with a saved tile, and publishing copies them. The editor's render request
+  carries the `surface` it drew, because only a countertop has a slab's face.
 - Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
   first point / Finish shape). The editor canvas fits the screen height (no scrolling on
   phones, where its `touch-action: none` would block it).
@@ -348,6 +384,20 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   room has a countertop surface);
   API tests that stub `lasso.apply_loop` must accept its full signature (`geo`, `snap`);
   stubs of `lasso.apply_edge` take `(base, line)`.
+- **The render path is guarded by reference images.** `tests/reference/*.png` is
+  what the render path produced at the time it was frozen;
+  `tests/test_reference.py` renders the same ray-cast scenes
+  (`tests/render_cases.py`) and compares them **pixel by pixel**. Any change to
+  `render.py`, `layout.py`, `coverage.py` or `scan.py` that moves a pixel fails
+  that test. When the change is deliberate, re-freeze with
+  `scripts/freeze_reference.py --update` and say so in the commit; the images
+  are the record of what the renderer did.
+- `test_slab_edge.py` (the slab's edge: the seam's straightness, the band's
+  thickness, the light on the band, the corner's crease, the shadow, and a
+  countertop drawn by hand), `test_sharpness.py` (the sharpness metric itself:
+  1.0 on an unblurred texture, ordered by the blur), `test_product_fields.py`
+  (the product's edge fields, their limits, the migration, and the band
+  following the product's thickness).
 - The split editor's Undo / Redo / line dragging has no unit tests; check it in
   headless Edge (draw, drag an end past the other, Ctrl+Z / Ctrl+Y). The frontend
   has vitest (`frontend/src/__tests__/`) for the maths it reimplements and for the
@@ -355,6 +405,13 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   is mocked); `backend/scripts/make_parity.py` writes the backend's own answers as
   fixtures (`frontend/src/__fixtures__/parity.json`), so `homography.ts` and `geometry.py`
   (and `partition.ts` and `partition.py`) cannot drift apart unnoticed.
+- **The real rooms are the acceptance.** `scripts/diagnose_top.py --room <id>
+  --marble <id> --matrix` measures the sharpness (against the slab's own
+  texture), the edge's straightness, the band's height and the top/band
+  contrast, and writes the images and the numbers to `storage/diag/`. The
+  results are in `docs/e1-sharpness.md` (what makes the countertop soft) and
+  `docs/acceptance-countertop.md` (the acceptance). The side by side with a
+  reference island is a **human** check: the numbers cannot judge it.
 - The `/files` mount is created when the app is imported, so in the API tests it
   serves the first test's temporary folder: check the files on disk
   (`storage.root() / "tiles" / ...`), not over HTTP.
@@ -366,6 +423,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
 ## Gotchas
 - Python `Path.read_text()` defaults to cp1252 here; pass `encoding="utf-8"` (the
   README contains non-ASCII characters).
+- **`main.py` has an endpoint named `render`** (`POST /api/render`), so the
+  `render` *module* cannot be imported under that name: import the functions
+  (`from .pipeline.render import edge_lighting, local_scale, render_surface`).
 - `backend/storage/` (database, uploads, renders, geometry cache) is gitignored dev
   data; test runs add rooms there.
 - First MoGe-2 use downloads ~1.3 GB of weights and takes ~90 s to load; OneFormer

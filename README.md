@@ -15,7 +15,16 @@ browser) – upload a straight, evenly lit photo of one slab or tile with:
 - its real size in mm (this sets how big the pattern appears in rooms),
 - its finish (polished / honed / matte),
 - **the sections it is offered for** – floor, wall and/or countertop (one tile can
-  be in more than one; the customers see it under each of them).
+  be in more than one; the customers see it under each of them),
+- for a **countertop**, how its edge looks: the **thickness** (12–100 mm, the form
+  offers 20 / 30 / 40 / 60), the **overhang** (how far the slab reaches over its
+  base, 0–40 mm; it decides how deep the shadow under it falls) and the **edge
+  profile** (*eased* – a rounded, lit corner – or *square*). The thickness is
+  what the countertop's front face is drawn with.
+
+The shop is told when a photo is too coarse to show its pattern (fewer pixels
+than millimetres): the slab's detail is spread over the surface, and a bigger
+photo would show it better.
 
 Two ways to add it:
 - **Add to catalog** – the tile goes straight to the catalogue the customers see.
@@ -203,6 +212,35 @@ stay as they are. A **split** surface is rendered part by part
 line, anti-aliased, so two tiles meet on a clean straight edge without a seam, and all
 parts share the surface's plane and grid origin.
 
+**A countertop's edge** (`pipeline/slab_edge.py`) is the part that makes a worktop read
+as a slab rather than a decal:
+- the **seam** is where the top's plane and the front face's meet – a straight line in
+  the picture. The fitted face is tilted by a few degrees, so the seam *slopes* in 3D;
+  the band is therefore measured from the seam line itself, per pixel (one height for
+  the whole arm left the band's top edge wandering up to 17 px below the seam – the
+  wobbly line along a worktop);
+- the **band** is the slab's thickness below the seam, and the thickness is the
+  **product's**: the scan keeps the geometry of the seam and the band is computed when
+  the room is composed, so the same room can be shown with a 20 mm and a 40 mm slab
+  without being scanned again;
+- the face is **lit a shade darker** than the top it belongs to (every surface is lit
+  to its own median, so a face and its top would otherwise end up the same tone), the
+  top corner **catches the light**, a **hairline** sits under the slab and it casts a
+  **shadow** on the base below (deeper with the overhang);
+- where two arms of a worktop meet, the corner is drawn: a **crease** where the
+  material wraps around it (the inside corner of an L), a **lit corner** where the two
+  faces stand away from each other (the tip of a peninsula).
+
+`MARBLE_SLAB_EDGE=on` turns this on; it is off by default until the side-by-side
+with the reference island is signed off (`docs/acceptance-countertop.md`).
+
+The texture is sampled **anisotropically** by default (`MARBLE_MIP=aniso`): the blur
+level comes from the *minor* axis of a pixel's footprint and the texture is sampled
+along the major one, so a surface seen at a grazing angle (the far end of a worktop)
+keeps its detail across. The isotropic sampler kept only 47–54 % of the detail such a
+surface could show. It is only used where the surface is actually seen at an angle; a
+surface square to the camera is sampled the cheap way.
+
 Without the label model or MoGe-2 (or if the scan fails) the room has no scan and
 the customer gets the manual editor.
 
@@ -370,19 +408,23 @@ Env vars:
 - `MARBLE_INTRINSIC=off` – skip the intrinsic decomposition (renders light the tile
   from the blurred photo instead); `MARBLE_INTRINSIC_WEIGHTS` – the release passed
   to `intrinsic.pipeline.load_models` (default `v2.1`).
-- `MARBLE_SLAB_EDGE=on` – the new slab-edge rendering (a countertop's front face
-  reads as a slab: its own tone, a highlight on the top corner, a contact shadow
-  on the base below). Off by default until the acceptance passes.
+- `MARBLE_SLAB_EDGE=on` – the slab-edge rendering (a countertop's front face reads
+  as a slab: its own tone, a highlight on the top corner, the crease where two
+  arms meet, a contact shadow on the base below). **Off by default** until the
+  side-by-side with the reference island is signed off
+  (`docs/acceptance-countertop.md`); the numbers are in there, the judgement is
+  yours;
 - `MARBLE_GLOSS` – the soft reflection: `on` (default) is the finish's own
-  strength, `off` is none, a number in [0, 1] is a multiplier of it.
+  strength, `off` is none, a number in [0, 1] is a multiplier of it;
 - `MARBLE_SHADING_MODE` – how the room's light is applied to the tile: `full`
   (default) is the decomposed shading, cleaned and blurred a little; `lowfreq`
   blurs it much harder (the old pattern's residue cannot survive it); `flat`
-  lights the tile evenly (the diagnostic).
-- `MARBLE_MIP` – how the texture is sampled: `tri` (default) is the isotropic
-  trilinear (the blur level from the longer axis of a pixel's footprint);
-  `aniso` takes it from the footprint's minor axis and samples along the major
-  one, so a surface seen at a grazing angle keeps its detail across.
+  lights the tile evenly (the diagnostic);
+- `MARBLE_MIP` – how the texture is sampled: `aniso` (default) takes the blur
+  level from the *minor* axis of a pixel's footprint and samples along the major
+  one, so a surface seen at a grazing angle keeps its detail across; `tri` is the
+  isotropic trilinear (the blur level from the longer axis), which kept only
+  47–54 % of the detail such a surface could show.
 - `MARBLE_LABEL_FOLDING` – how the labeller's classes become the app's six codes:
   `top1` (default) – every query votes for the code of its *best* class, so the classes it
   hedges with are dropped; `sum` – every class votes for its code and a code's classes are
@@ -462,6 +504,8 @@ frontend/src/roomUpload.ts      shrinking the photo and sending its EXIF head
 frontend/src/__tests__/         the browser's tests (vitest)
 frontend/src/partition.ts        browser twin of partition.py: part keys, part map, line snapping
 samples/                         synthetic marbles and rooms (scene_*.jpg: ray-cast, not real photos)
+docs/e1-sharpness.md             the experiment: what makes the countertop soft (the mip choice)
+docs/acceptance-countertop.md    the countertop's acceptance: the numbers, on the two real kitchens
 ```
 
 ## API
@@ -490,7 +534,7 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
 | POST | `/api/rooms/{id}/segment/edge` | `{line: [x1, y1, x2, y2], base_mask_id, surface}`: the Edge tool – beside the drawn segment the selection's edge is made exactly straight (past the line trimmed up to 6 % of the photo's short side, gaps up to it filled up to 3 %, the side with more of the selection kept) → the same answer as `/segment`; 400 for a line too short or far from the selection, 422 if nothing changed. What it fills is kept at save like an add |
 | PUT | `/api/rooms/{id}/scan/surfaces/{surface_id}/splits` | `{lines: [[x1, y1, x2, y2]…] (≤ 12), parts: {key: marble_id \| null}}`: split a surface with straight lines into parts (key: one `+`/`-` per line, the side of each line) and set each part's tile (null = none; unlisted = the layer's) → the new scan |
 | POST | `/api/rooms/{id}/scan/surfaces/{surface_id}/selection` | a scanned surface as an editable selection: its outline as a mask, its own quad and size (the start of "Fix a surface") |
-| POST | `/api/render` | room, mask, marble, quad, `quad_width_mm` (+ optional `quad_height_mm`), layout, grout, rotation → result image URL; 400 for a crossed or degenerate quad |
+| POST | `/api/render` | room, mask, marble, quad, `quad_width_mm` (+ optional `quad_height_mm`), layout, grout, rotation, `surface` → result image URL; 400 for a crossed or degenerate quad. A `surface` of `countertop` also draws the slab's face below the front edge (as the automatic scan does) |
 
 ## Known limits
 - **The scan still needs validation on real furnished-room photos.** So far it has
@@ -529,10 +573,21 @@ samples/                         synthetic marbles and rooms (scene_*.jpg: ray-c
   free-standing table or a box is left out, and so are the shelves under a
   worktop. Its front edge is read off the photo and straightened (an L-shaped
   worktop gets one face per arm), and the tile wraps it by the **slab's
-  thickness** (20–40 mm): the cabinet or the concrete below keeps the photo. The
-  height range is wide (the depth's metric scale is off by 15–30 %), so the
-  counter's *size* is an estimate like the floor's, and the edge can be a few
-  millimetres off the real one (the depth of a surface seen edge-on is unreliable).
+  thickness** (the product's own, 12–100 mm): the cabinet or the concrete below
+  keeps the photo. The height range is wide (the depth's metric scale is off by
+  15–30 %), so the counter's *size* is an estimate like the floor's, and the edge
+  can be a few millimetres off the real one (the depth of a surface seen edge-on is
+  unreliable).
+  A countertop's **open end** (where the worktop stops and the slab's end face
+  would show) is not drawn: it needs the worktop's depth at that end, which
+  nothing measures, and a face drawn where there is none is worse than a missing
+  one.
+- **The slab's edge is behind a switch** (`MARBLE_SLAB_EDGE`, off by default)
+  until the side-by-side with a reference island is signed off; the measurements
+  are in `docs/acceptance-countertop.md`.
+- **A slab's photo can be too coarse to show its pattern.** The shop is told when
+  the photo has fewer pixels than millimetres; the detail is then spread over the
+  surface and no renderer can bring it back.
 - Without MoGe-2 the floor scale assumes the photo was taken from ~1.4 m; the
   measure tool corrects it. The photo's own focal length is used when the file
   carries one (the browser sends the photo's first 64 KB, where the EXIF block
