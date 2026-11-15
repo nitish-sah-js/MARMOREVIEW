@@ -212,3 +212,52 @@ def transfer(src, uv, dst) -> np.ndarray:
     planes: the tile grid's origin carried from one surface to another."""
     q = np.linalg.inv(dst.homography()) @ src.homography() @ np.array([uv[0], uv[1], 1.0])
     return q[:2] / q[2]
+
+
+# ---------------------------------------------------------------- the corners
+
+
+def corner_between(face_a, face_b, top_normal: np.ndarray, top_distance: float,
+                   f: float, cx: float, cy: float, top_alpha=None) -> dict | None:
+    """Where two front faces of the same worktop meet.
+
+    The three planes (the top's and the two faces') meet in one point: the
+    corner of the L.
+
+    Whether it is an **inside** corner (the material wraps around it - the crease
+    of a corner) or an **outside** one (the two faces stand away from each other
+    - the lit corner of a peninsula) is decided by the material: a point just
+    behind one of the faces is material at an inside corner (the material wraps)
+    and empty at an outside one (the material is behind both). The faces' normals
+    cannot tell them apart: at a right angle their dot product is zero either way.
+
+    Returns {"point": (x, y), "inside": bool} in image pixels, or None when the
+    planes do not meet in front of the camera.
+    """
+    n1, d1 = np.asarray(face_a[0], np.float64), float(face_a[1])
+    n2, d2 = np.asarray(face_b[0], np.float64), float(face_b[1])
+    A = np.stack([np.asarray(top_normal, np.float64), n1, n2])
+    b = np.array([top_distance, d1, d2])
+    if abs(np.linalg.det(A)) < 1e-9:
+        return None
+    X = np.linalg.solve(A, b)
+    if X[2] <= 1e-6:
+        return None
+    # the faces' normals point away from the material: towards the camera
+    if float(n1 @ (-X)) < 0:
+        n1, d1 = -n1, -d1
+    if float(n2 @ (-X)) < 0:
+        n2, d2 = -n2, -d2
+    x = f * X[0] / X[2] + cx
+    y = f * X[1] / X[2] + cy
+    inside = True
+    if top_alpha is not None:
+        # A point just behind the first face (and in front of the second): it is
+        # material at an inside corner (the material wraps around the corner) and
+        # empty at an outside one (there the material is behind both faces).
+        q = X - 20.0 * n1 + 20.0 * n2
+        qx = int(round(f * q[0] / q[2] + cx))
+        qy = int(round(f * q[1] / q[2] + cy))
+        h, w = top_alpha.shape
+        inside = bool(0 <= qx < w and 0 <= qy < h and top_alpha[qy, qx])
+    return {"point": (float(x), float(y)), "inside": inside}

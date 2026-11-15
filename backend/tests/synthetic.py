@@ -93,7 +93,8 @@ class Scene:
 
     def __init__(self, f=F, cam_h=1400.0, pitch_deg=25.0, roll_deg=0.0, yaw_deg=15.0,
                  wall_z=5000.0, tile=600.0, wall_tile=400.0, size=(W, H), seed=0,
-                 side_wall_x=None, ceiling_y=None, counter=None, obj=None, rug=None, shadow=None):
+                 side_wall_x=None, ceiling_y=None, counter=None, counter2=None, obj=None,
+                 rug=None, shadow=None):
         self.w, self.h = size
         self.f, self.cam_h, self.tile = f, cam_h, tile
         self.K = geometry.intrinsics(f, self.w, self.h)
@@ -134,6 +135,15 @@ class Scene:
             add(tb, np.where(axis == 1, C_TOP, C_SLAB).astype(np.uint8))
             tb, axis = _box_hit(d, (x0 + self.OVER_MM, slab_bottom, z0 + self.OVER_MM),
                                  (x1 - self.OVER_MM, cam_h, z1))
+            add(tb, np.where(axis == 1, C_FRONT, C_FRONT).astype(np.uint8))
+        if counter2 is not None:
+            # a second arm: an L-shaped worktop (the two arms meet at a corner)
+            x0, x1, z0, z1, top = counter2
+            slab_bottom = top + self.SLAB_MM
+            tb, axis = _box_hit(d, (x0, top, z0), (x1, slab_bottom, z1))
+            add(tb, np.where(axis == 1, C_TOP, C_SLAB).astype(np.uint8))
+            tb, axis = _box_hit(d, (x0 + self.OVER_MM, slab_bottom, z0 + self.OVER_MM),
+                                (x1 - self.OVER_MM, cam_h, z1))
             add(tb, np.where(axis == 1, C_FRONT, C_FRONT).astype(np.uint8))
         if obj is not None:
             x0, x1, z0, z1, top = obj

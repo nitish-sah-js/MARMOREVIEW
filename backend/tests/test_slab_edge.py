@@ -231,6 +231,107 @@ def test_the_shadow_never_darkens_a_tiled_surface(monkeypatch):
 # ------------------------------------------------------------------ by hand
 
 
+def test_the_corner_between_two_faces_is_where_they_meet():
+    """Two vertical faces and a horizontal top meet in one point.
+
+    The corner is where the faces and the top meet - and whether it is an inside
+    corner (the material wraps around it) or an outside one is decided by the
+    material, not by the faces' normals (at a right angle their dot product is
+    zero either way).
+    """
+    from app.pipeline import slab_edge
+
+    f = 1000.0
+    cx, cy = 400.0, 300.0
+    shape = (1200, 1600)
+    # the top's plane: 900 mm below the camera
+    top_n, top_d = np.array([0.0, 1.0, 0.0]), 900.0
+    # face A: the plane z = 2000; face B: the plane x = 1500
+    face_a = (np.array([0.0, 0.0, 1.0]), 2000.0)
+    face_b = (np.array([-1.0, 0.0, 0.0]), -1500.0)
+    corner = slab_edge.corner_between(face_a, face_b, top_n, top_d, f, cx, cy, None)
+    assert corner is not None
+    # the corner is at (1500, 900, 2000) in the camera frame
+    x, y = corner["point"]
+    assert x == pytest.approx(f * 1500 / 2000 + cx, abs=0.5)
+    assert y == pytest.approx(f * 900 / 2000 + cy, abs=0.5)
+
+    def material(behind_a: bool, behind_b: bool) -> np.ndarray:
+        """The material on the top's plane: behind the first face, behind the
+        second, or both. The faces' outward normals point towards the camera."""
+        h, w = shape
+        ys, xs = np.mgrid[0:h, 0:w]
+        rays = np.stack([(xs - cx) / f, (ys - cy) / f, np.ones_like(xs, dtype=float)], -1)
+        cos = rays @ top_n
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pts = rays * np.where(np.abs(cos) > 1e-9, top_d / np.where(cos == 0, 1, cos), 0.0)[..., None]
+        # behind a face: on the far side from the camera
+        a = pts @ np.array([0.0, 0.0, -1.0]) + 2000.0
+        b = pts @ np.array([-1.0, 0.0, 0.0]) + 1500.0
+        if behind_a and behind_b:
+            return (a < 0) & (b < 0)
+        if behind_a:
+            return (a < 0) & (b >= 0)
+        if behind_b:
+            return (a >= 0) & (b < 0)
+        return (a >= 0) & (b >= 0)
+
+    # the material wraps around the corner (behind either face): an inside corner
+    inside = slab_edge.corner_between(face_a, face_b, top_n, top_d, f, cx, cy,
+                                       material(True, True) | material(True, False))
+    assert inside["inside"] is True
+    # the material is only the wedge behind both faces: an outside corner
+    outside = slab_edge.corner_between(face_a, face_b, top_n, top_d, f, cx, cy,
+                                        material(True, True))
+    assert outside["inside"] is False
+
+
+def test_the_overhang_deepens_the_shadow():
+    """How far the slab reaches over its base decides how deep its shadow is."""
+    from app.pipeline import render
+
+    band = np.zeros((200, 300), bool)
+    band[100:112, 40:260] = True
+    img = np.full((200, 300, 3), 180, np.uint8)
+    mm_per_px = np.full((200, 300), 3.0, np.float32)
+    shallow = cv2.cvtColor(render.edge_lighting(img, band, mm_per_px, overhang_mm=0.0),
+                            cv2.COLOR_BGR2GRAY).astype(float)
+    deep = cv2.cvtColor(render.edge_lighting(img, band, mm_per_px, overhang_mm=40.0),
+                         cv2.COLOR_BGR2GRAY).astype(float)
+    # the shadow reaches further down with a bigger overhang
+    assert deep[118, 150] < shallow[118, 150], "the overhang does not deepen the shadow"
+    assert deep[125, 150] < 180, "the shadow reaches too far"
+    # and the slab's own face is the same either way
+    assert deep[105, 150] == shallow[105, 150]
+
+
+def test_the_corner_is_drawn_once_and_dark():
+    """An inside corner gets a crease, an outside one a lit corner.
+
+    The line is placed from the band's own outline, so it sits on the face and
+    not somewhere else.
+    """
+    from app.pipeline import render
+
+    band = np.zeros((200, 300), bool)
+    band[100:112, 40:260] = True  # the band: 12 rows tall
+    img = np.full((200, 300, 3), 180, np.uint8)
+    mm_per_px = np.full((200, 300), 3.0, np.float32)
+    corner = {"point": (150.0, 100.0), "inside": True}
+    out = render.edge_lighting(img, band, mm_per_px, corners=[corner])
+    gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).astype(float)
+    # the crease: the corner's column is darker than its neighbours
+    assert gray[104, 150] < gray[104, 149] - 5, "no crease at the corner"
+    assert gray[104, 151] > gray[104, 150], "the crease is more than one column"
+    # an outside corner is lit instead
+    out = render.edge_lighting(img, band, mm_per_px, corners=[{"point": (150.0, 100.0), "inside": False}])
+    gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).astype(float)
+    assert gray[104, 150] > gray[104, 149] + 5, "no lit corner"
+    # and without a corner, the band's middle is untouched by it
+    out = render.edge_lighting(img, band, mm_per_px, corners=[])
+    gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).astype(float)
+    assert abs(gray[104, 150] - 180) < 1
+
 def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, monkeypatch):
     """A countertop the customer selected by hand gets its slab's face too.
 

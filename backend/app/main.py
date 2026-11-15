@@ -992,6 +992,57 @@ def _not_this_surface(label_map: np.ndarray | None, kind: str) -> np.ndarray | N
     return cv2.dilate(np.isin(label_map, codes).astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
 
 
+def _corners(room_scan, shape) -> dict[str, list[dict]]:
+    """Where two arms of the same worktop meet, per worktop.
+
+    An inside corner (the material wraps around it) gets a dark crease, an
+    outside corner a lit one. The two faces' planes and the top's meet in one
+    point; the corner is only a corner if it falls on the arms themselves.
+    """
+    h, w = shape
+    cx, cy = w / 2, h / 2
+    arms: dict[str, list] = {}
+    for s in room_scan.surfaces:
+        if s.kind == "counter_edge" and s.edge:
+            arms.setdefault(s.id.rsplit("-edge", 1)[0], []).append(s)
+    out: dict[str, list[dict]] = {}
+    for top_id, group in arms.items():
+        top = next((s for s in room_scan.surfaces if s.id == top_id), None)
+        top_alpha = top.alpha >= 0.5 if top is not None else None
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                corner = slab_edge.corner_between(
+                    (a.edge["face_normal"], a.edge["face_distance"]),
+                    (b.edge["face_normal"], b.edge["face_distance"]),
+                    a.edge["top_normal"], a.edge["top_distance"],
+                    a.edge["focal_px"], cx, cy, top_alpha)
+                if corner is None:
+                    continue
+                x = corner["point"][0]
+                # it must fall at the end of both arms, or the faces do not meet
+                if not all(_at_the_end(ranges, x) for ranges in
+                           (a.edge.get("col_ranges") or [], b.edge.get("col_ranges") or [])):
+                    continue
+                out.setdefault(top_id, []).append(corner)
+    return out
+
+
+def _at_the_end(ranges, x: float, slack: float = 40.0) -> bool:
+    """Whether an image column is at one of the ends of a run of columns.
+
+    Two arms of a worktop meet where one of them ends: the corner is at the end
+    of the first arm and at the start (or the end) of the second. The slack
+    covers the faces' planes being fitted a few pixels off.
+    """
+    if not len(ranges):
+        return False
+    for lo, hi in ranges:
+        if min(abs(x - lo), abs(x - hi)) <= slack:
+            return True
+    return False
+
+
 def _covered(label_map: np.ndarray | None, shape) -> np.ndarray | None:
     """Pixels the scan calls objects: where a surface still covers them, the user tiled over
     the object ("add"), and its lighting must come from the surface around it."""
@@ -1123,7 +1174,8 @@ def render(body: RenderIn):
                                  shading_gain=config.EDGE_BAND_TONE)
             scale = local_scale(band_plane)
             out = edge_lighting(out, band, np.full(band.shape, scale, np.float32),
-                                profile=config.EDGE_PROFILE, shadow_allowed=None)
+                                profile=config.EDGE_PROFILE, shadow_allowed=None,
+                                overhang_mm=marble.overhang_mm if marble is not None else DEFAULT_OVERHANG_MM)
     log.info("render %s in %.2fs", body.room_id, time.perf_counter() - t)
     name = f"{storage.new_id()}.jpg"
     storage.save_image("renders", name, out)
@@ -1168,6 +1220,7 @@ def compose(room_id: str, body: ComposeIn):
     jobs = []  # (layer index, surface)
     seen: set[str] = set()
     thickness = {}  # layer index: the slab's thickness in mm
+    overhang = {}  # layer index: how far the slab reaches over its base, in mm
     for i, layer in enumerate(body.layers):
         with session() as s:
             m = s.get(Marble, layer.marble_id)
@@ -1175,6 +1228,7 @@ def compose(room_id: str, body: ComposeIn):
             raise HTTPException(404, "marble not found")
         allowed = set(m.surfaces.split(","))
         thickness[i] = m.thickness_mm
+        overhang[i] = m.overhang_mm
         for sid in layer.surface_ids:
             if sid not in by_id:
                 raise HTTPException(400, f"unknown surface {sid}")
@@ -1202,6 +1256,7 @@ def compose(room_id: str, body: ComposeIn):
     t0 = time.perf_counter()
     spent = [0.0] * len(body.layers)
     tiled = np.zeros(out.shape[:2], bool)  # where a surface is already laid
+    corners = _corners(room_scan, out.shape[:2]) if config.slab_edge_enabled() else {}
     for i, surf in jobs:
         layer = body.layers[i]
         t = time.perf_counter()
@@ -1226,7 +1281,9 @@ def compose(room_id: str, body: ComposeIn):
         if surf.kind == "counter_edge":
             # the corner's light, the hairline under the slab and the shadow it
             # casts on the base below
-            out = apply_edge_lighting(out, surf, alpha, tiled)
+            out = apply_edge_lighting(out, surf, alpha, tiled,
+                                      corners=corners.get(surf.id.rsplit("-edge", 1)[0]),
+                                      overhang_mm=overhang.get(i, DEFAULT_OVERHANG_MM))
         tiled |= alpha >= 0.5
         spent[i] += time.perf_counter() - t
     log.info("compose %s in %.2fs (%s)", room_id, time.perf_counter() - t0,

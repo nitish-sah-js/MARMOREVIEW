@@ -441,7 +441,8 @@ def edge_light_params(kind: str, top_alpha: np.ndarray | None) -> tuple[np.ndarr
 
 
 def apply_edge_lighting(out: np.ndarray, surf, alpha: np.ndarray,
-                         tiled: np.ndarray | None = None) -> np.ndarray:
+                         tiled: np.ndarray | None = None, corners: list | None = None,
+                         overhang_mm: float = 0.0) -> np.ndarray:
     """The light on a slab's front edge: the corner's highlight, the hairline under
     the slab and the shadow it casts on the base below (see `edge_lighting`)."""
     if not config.slab_edge_enabled():
@@ -449,7 +450,8 @@ def apply_edge_lighting(out: np.ndarray, surf, alpha: np.ndarray,
     scale = local_scale(surf.plane)
     return edge_lighting(out, alpha, np.full(alpha.shape, scale, np.float32),
                          profile=config.EDGE_PROFILE,
-                         shadow_allowed=None if tiled is None else ~tiled)
+                         shadow_allowed=None if tiled is None else ~tiled,
+                         corners=corners, overhang_mm=overhang_mm)
 
 
 def local_scale(plane: Plane) -> float:
@@ -473,7 +475,8 @@ def local_scale(plane: Plane) -> float:
 
 
 def edge_lighting(out: np.ndarray, band: np.ndarray, mm_per_px: np.ndarray,
-                  profile: str = "eased", shadow_allowed: np.ndarray | None = None) -> np.ndarray:
+                  profile: str = "eased", shadow_allowed: np.ndarray | None = None,
+                  corners: list | None = None, overhang_mm: float = 0.0) -> np.ndarray:
     """The light on a slab's front edge: the corner's highlight, the hairline under
     the slab and the shadow the slab casts on what is below it.
 
@@ -486,7 +489,10 @@ def edge_lighting(out: np.ndarray, band: np.ndarray, mm_per_px: np.ndarray,
     `band`: the band's alpha (the slab's face). `mm_per_px`: the millimetres one
     image pixel covers there. `shadow_allowed`: the pixels the shadow may fall on
     (the ones no surface is tiled on). `profile`: "eased" (the corner catches the
-    light) or "square" (a crisp corner).
+    light) or "square" (a crisp corner). `corners`: where two arms of the worktop
+    meet - an inside corner gets a dark crease, an outside corner a lit one.
+    `overhang_mm`: how far the slab reaches over its base - the deeper it
+    reaches, the deeper the shadow under it.
     """
     mask = band >= 0.5
     if not mask.any():
@@ -510,8 +516,27 @@ def edge_lighting(out: np.ndarray, band: np.ndarray, mm_per_px: np.ndarray,
     # The hairline under the slab: the shadow its own thickness makes.
     for c, b in zip(cols, bot_row):
         img[b, c] *= config.EDGE_HAIRLINE_GAIN
-    # The shadow on what is below: strongest at the slab, fading away.
-    sh_px = int(min(round(config.EDGE_SHADOW_MM / scale), round(config.EDGE_SHADOW_MAX_MM / scale)))
+    # Where two arms of the worktop meet: a dark crease inside, a lit corner outside.
+    for corner in corners or []:
+        x, y = corner["point"]
+        c = int(round(x))
+        if not 0 <= c < w:
+            continue
+        near = np.nonzero(np.abs(cols - c) <= 1)[0]
+        if not len(near):
+            continue
+        t = int(top_row[near[0]])
+        b = int(bot_row[near[-1]])
+        if b <= t:
+            continue
+        if corner["inside"]:
+            img[t:b + 1, c] *= config.EDGE_CREASE_GAIN
+        else:
+            img[t:b + 1, c] *= (1.0 + config.EDGE_CORNER_GAIN)
+    # The shadow on what is below: strongest at the slab, fading away. How far the
+    # slab reaches over its base decides how deep the shadow is.
+    shadow_mm = min(config.EDGE_SHADOW_MM + 0.5 * max(overhang_mm, 0.0), config.EDGE_SHADOW_MAX_MM)
+    sh_px = int(round(shadow_mm / scale))
     if sh_px > 0:
         shadow = np.zeros((h, w), np.float32)
         for c, b in zip(cols, bot_row):

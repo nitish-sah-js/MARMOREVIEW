@@ -35,6 +35,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
+from app.main import _corners  # noqa: E402
 from app.pipeline import config, depth, intrinsic, render, scan, sharpness, straighten  # noqa: E402
 from app.pipeline.texture import build_texture  # noqa: E402
 
@@ -144,6 +145,7 @@ def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_
     covered = _covered(room_scan.labels, photo.shape[:2])
     tiled = np.zeros(photo.shape[:2], bool)
     alphas = {}
+    corners = _corners(room_scan, photo.shape[:2]) if config.slab_edge_enabled() else {}
     for surf in surfaces:
         alpha = surf.alpha
         if surf.kind == "counter_edge":
@@ -158,7 +160,8 @@ def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_
                                     shading=shading, grout_mm=grout_mm, shading_key=shading_key,
                                     covered=covered, shading_gain=gain)
         if surf.kind == "counter_edge":
-            out = render.apply_edge_lighting(out, surf, alpha, tiled)
+            out = render.apply_edge_lighting(out, surf, alpha, tiled,
+                                            corners=corners.get(surf.id.rsplit("-edge", 1)[0]))
         tiled |= alpha >= 0.5
         alphas[surf.id] = alpha
     return out, alphas
