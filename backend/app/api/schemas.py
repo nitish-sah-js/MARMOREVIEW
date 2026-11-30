@@ -95,6 +95,6 @@ class ScanSurfaceIn(BaseModel):
     # one surface per face (`faces.py`), grouped as one "Box N". Walls only.
     clad: bool = False
     # The customer typed or measured `quad_width_mm` ("Width of yellow area"): it sets
-    # the scale of the whole room (`_in_room_scale`). False: it is the editor's own
+    # the scale of the whole room (`scaling.in_room_scale`). False: it is the editor's own
     # estimate sent back, and says nothing.
     width_set: bool = False

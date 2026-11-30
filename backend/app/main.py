@@ -34,6 +34,7 @@ from .pipeline import (band, config, countertop, coverage, depth, faces, geometr
 from .pipeline.render import SRGB_GAMMA, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
+from .services import scaling
 from .services import geometry_cache
 from .services import scanning
 from .api import schemas
@@ -142,71 +143,6 @@ async def create_room(image: UploadFile = File(...),
         s.commit()
     return {"id": rid, "image_url": storage.url("rooms", fname), "width": w, "height": h,
             "scan": scan.scan_block(room_scan)}
-
-
-def _room_scale(room: Room) -> float:
-    """The room's scale: real mm per mm of the depth model (`pipeline/roomscale.py`)."""
-    return float(room.scale or 1.0)
-
-
-def _measure(room: Room, kind: str, mask: np.ndarray, quad) -> float | None:
-    """What the depth model takes a quad's width for on the surface under `mask` (its
-    own mm), None when the room cannot measure it (`roomscale.measure`)."""
-    geo = geometry_cache.room_geometry(room.id)
-    if geo is None:
-        return None
-    down, floor = geometry_cache.room_down(room.id, geo) if kind in ("wall", "floor") else (None, None)
-    return roomscale.measure(kind, mask, quad, geo, down, floor)
-
-
-def _in_room_scale(room: Room, kind: str, mask: np.ndarray, quad, width_mm: float,
-                   width_set: bool) -> tuple[float, float]:
-    """A saved selection in the room's one scale: (its width in the model's mm, the
-    room's scale after the save).
-
-    The room measures the yellow area itself. A width the customer typed (or measured:
-    `width_set`) is then a statement about the whole room - its scale becomes what was
-    typed over what the model measured - and a width nobody typed (the field's own
-    estimate, rounded to 10 cm) is not used at all. Only where the room cannot measure
-    (no depth points, or not one plane under the selection) is the width the surface's
-    own, stored so that it is drawn as typed."""
-    k = _room_scale(room)
-    model = _measure(room, kind, mask, quad)
-    if model is None:
-        return width_mm / k, k
-    if not width_set:
-        return model, k
-    new = width_mm / model
-    if not roomscale.MIN_SCALE <= new <= roomscale.MAX_SCALE:
-        raise HTTPException(400, f"{width_mm / 1000:g} m would make the room {new:.2g} times the size the photo "
-                                 "shows. Check the number: it is the width of the yellow area, in metres.")
-    return model, (k if abs(new / k - 1.0) <= roomscale.SAME else new)
-
-
-def _set_room_scale(room_id: str, k: float, room_scan: scan.RoomScan) -> None:
-    """Make `k` the room's scale (call under the room's lock, before the scan is saved).
-
-    The surfaces made by hand before the room had one scale carry a width of their own
-    (a floor drawn with it, a wall never): where the room can measure them, they join
-    its scale now - the customer has just said how large the room is."""
-    with session() as s:
-        r = s.get(Room, room_id)
-        r.scale = float(k)
-        s.add(r)
-        s.commit()
-    geo = geometry_cache.room_geometry(room_id)
-    if geo is None:
-        return
-    down, floor = geometry_cache.room_down(room_id, geo)
-    for x in room_scan.surfaces:
-        if x.source != "hand" or x.group or x.kind not in scanning.SURFACE_NAMES or x.plane.source != "quad":
-            continue
-        model = roomscale.measure(x.kind, x.alpha >= scan.ALPHA_ON, x.plane.quad, geo, down, floor)
-        if model is not None and abs(x.plane.width_mm / model - 1.0) > roomscale.OFF:
-            ratio = model / x.plane.width_mm
-            x.plane = roomscale.resized(x.plane, model)
-            x.offset_mm = (x.offset_mm[0] * ratio, x.offset_mm[1] * ratio)
-    log.info("room %s: scale %.3f (the customer's measurement)", room_id, k)
 
 
 @app.get("/api/rooms/{room_id}")
@@ -373,7 +309,7 @@ def _selection(room: Room, img: np.ndarray, mask: np.ndarray, surface: str, segm
             s.add(r)
             s.commit()
     log.info("plane %s via %s (f=%.0f)", room.id, plane.source, plane.focal_px or room.focal_px)
-    return _selection_block(mask_id, mask, segmenter, plane, room.focal_px, _room_scale(room))
+    return _selection_block(mask_id, mask, segmenter, plane, room.focal_px, scaling.room_scale(room))
 
 
 def _selection_block(mask_id: str, mask: np.ndarray, segmenter: str, plane: geometry.Plane,
@@ -465,10 +401,10 @@ def surface_selection(room_id: str, surface_id: str):
         # A surface made by hand: the size the room gives its yellow area is the one it
         # is saved with again (and, for a wall, the one it is drawn with) - not a width
         # of its own from before the room had one scale.
-        model = _measure(room, surf.kind, mask, plane.quad)
+        model = scaling.measure(room, surf.kind, mask, plane.quad)
         if model is not None:
             plane = roomscale.resized(plane, model)
-    return _selection_block(mask_id, mask, get_segmenter().name, plane, room.focal_px, _room_scale(room))
+    return _selection_block(mask_id, mask, get_segmenter().name, plane, room.focal_px, scaling.room_scale(room))
 
 
 def _overlay_png(mask: np.ndarray) -> str:
@@ -727,11 +663,11 @@ def render(body: schemas.RenderIn, request: Request,
     auth.owned_marble(user, body.marble_id, auth.customer_session_id(request))
     img = storage.load_image("rooms", room.image)
     mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
-    # The surface as the room would be drawn after a save (`_in_room_scale`): in the
+    # The surface as the room would be drawn after a save (`scaling.in_room_scale`): in the
     # scale the typed width gives the room, or - nothing typed - at the room's own
     # size for the yellow area, not the rounded number the field holds.
-    k = _room_scale(room)
-    model = _measure(room, body.surface, mask, body.quad)
+    k = scaling.room_scale(room)
+    model = scaling.measure(room, body.surface, mask, body.quad)
     if model is not None:
         if body.width_set:
             k = body.quad_width_mm / model
@@ -794,7 +730,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     # surface's plane, grid origin and seam geometry is in real mm, like the products.
     # This is the only place the scale enters the room view, so no kind of surface
     # can be left out of it.
-    k = _room_scale(room)
+    k = scaling.room_scale(room)
     model_scan = scanning.ok_scan(room_id)
     room_scan = roomscale.scaled_scan(model_scan, k)
     by_id = {s.id: s for s in room_scan.surfaces}
@@ -1233,9 +1169,9 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
     mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
     # The surface is stored in the model's mm, and the room's scale says how large that
     # is: a typed width changes the scale (for every surface), not this surface alone.
-    width, k = _in_room_scale(room, body.kind, mask, body.quad, body.quad_width_mm, body.width_set)
+    width, k = scaling.in_room_scale(room, body.kind, mask, body.quad, body.quad_width_mm, body.width_set)
     plane = roomscale.resized(plane, width)
-    rescaled = k != _room_scale(room)
+    rescaled = k != scaling.room_scale(room)
     real = roomscale.scaled_plane(plane, k)  # as the customer sees it: what the log keeps
     edits = _edits(room, body.mask_id, mask)
     clad_note = None
@@ -1255,7 +1191,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
                     room_scan = scan.RoomScan("ok", [], room_scan.labels if room_scan else None)
                 group, replaced = _save_clad(room_scan, body, clad)
                 if rescaled:
-                    _set_room_scale(room_id, k, room_scan)
+                    scaling.set_room_scale(room_id, k, room_scan)
                 scan.save_scan(room_id, room_scan)
             training.log_fix(room_id, room.image, body.kind, group, replaced, mask, body.quad,
                              real.width_mm, real.height_mm, origin=edits.origin, start=edits.start,
@@ -1340,7 +1276,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
                     face.plane, face.offset_mm, band, edge=face.edge, source="hand"))
         surfaces.sort(key=_render_key)  # stable: keeps the scan's order per kind
         if rescaled:
-            _set_room_scale(room_id, k, room_scan)
+            scaling.set_room_scale(room_id, k, room_scan)
         scan.save_scan(room_id, room_scan)
     training.log_fix(room_id, room.image, body.kind, sid, sid if index is not None else None,
                      mask, body.quad, real.width_mm, real.height_mm,

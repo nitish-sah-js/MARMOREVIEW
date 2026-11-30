@@ -224,7 +224,7 @@ User-facing docs, setup and API are in README.md – read it first.
 - `roomscale.py` **a room has one scale, and the customer's measurement sets it.** `Room.scale` is
   real mm per mm of the depth model (1 until the customer measures). "Width of yellow area" typed
   in Fix a surface (or a measured line: the save's `width_set: true`) is a statement about the
-  whole room: `main._in_room_scale` asks what the model takes that quad's width for
+  whole room: `scaling.in_room_scale` asks what the model takes that quad's width for
   (`roomscale.measure`: the quad's top and bottom edge on the surface's plane - a wall's the
   upright plane it is drawn on, the floor's the room's one floor) and the scale becomes typed /
   measured. A width nobody typed (the field's own estimate, rounded to 10 cm) is not used: the
@@ -239,7 +239,7 @@ User-facing docs, setup and API are in README.md – read it first.
   outside `MIN_SCALE`-`MAX_SCALE` (0.2-5) is refused (400: 15 typed for 1.5). Without depth
   points, or where the selection is not one plane, the room cannot measure: the typed width is
   that surface's own, as before. When the scale is set, hand-made surfaces saved with a width of
-  their own (before this) join the room's (`main._set_room_scale`).
+  their own (before this) join the room's (`scaling.set_room_scale`).
 - `sharpness.py` how sharp the tile is, **against the slab's own texture** resampled
   to the density the surface is rendered at (`measure`): a soft marble must not be
   blamed for being soft.
