@@ -87,11 +87,12 @@ label small { display: block; margin-top: 4px; }
   padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
 }
 .brand { font-weight: 650; letter-spacing: 0.01em; }
-/* The shop's page is at #shop: the icon in the top bar takes the shopkeeper there. */
+/* Signed out: the way in, at the bar's right end. It was a 34 px square for an icon;
+   it holds the words "Sign in" now, which wrapped onto two lines in that square. */
 .shop-link {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 8px;
-  color: var(--muted); text-decoration: none;
+  padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px;
+  color: var(--muted); text-decoration: none; white-space: nowrap;
 }
 .shop-link:hover { color: var(--accent); border-color: var(--accent); }
 /* Signed in: the way out, at the bar's right end on every page. */

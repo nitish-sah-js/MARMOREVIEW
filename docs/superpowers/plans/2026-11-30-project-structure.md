@@ -76,13 +76,18 @@
 - Not checked in the browser: a phone-width layout (the window would not resize; no CSS
   file changed in this plan), the countertop's slab controls, the Edge tool, deleting
   with the crosses, the benchmark button.
-- Found while clicking, both older than this plan (same code in the baseline commit), left
-  for the owner:
+- Found while clicking, both older than this plan (same code in the baseline commit), and
+  fixed on the owner's word on 2026-12-01, each seen fixed in the browser:
   - A room link opened by someone who can see no tile shows the empty catalogue and no
     reason: the message ("This room link needs a tile we can't see") is set, then cleared
     by the catalogue's own refresh when the sign-in state arrives. An admin with no
     products of their own cannot open a room from the admin page's *Open* link.
-  - The visitor's *Sign in* link in the top bar wraps onto two lines.
+    Fixed: why a link could not be opened is kept apart from the catalogue's own error
+    (`useCatalogue`'s `setNotice`), lasts until the address changes or a tile is picked,
+    and the admin's room link falls back to every seller's products
+    (`roomLinkNotice.test.tsx`).
+  - The visitor's *Sign in* link in the top bar wraps onto two lines. Fixed: `.shop-link`
+    was a 34 px square from when it held an icon.
 - Phase 3 result: `src/api/`, `src/lib/`, `src/hooks/`; the app's state is one tested
   reducer; no page or component calls the API and no page passes 500 lines
   (`src/__tests__/layers.test.ts`). RoomView 826 lines to 440, SellerConsole 785 to 392,

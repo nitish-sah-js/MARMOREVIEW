@@ -25,10 +25,16 @@ export function App() {
   const [shell, dispatch] = useReducer(shellReducer, window.location.hash, initialShell);
   const { page, catalogueKind, ownTile, picked, browsing, fixing, scanPatch, restore } = shell;
   const catalogue = useCatalogue(user?.id);
-  const { products, error, refresh } = catalogue;
+  const { products, error, refresh, setNotice } = catalogue;
   useLinks(catalogue, dispatch);
 
-  const pick = useCallback((product: Marble, kind: Kind) => dispatch({ type: "pick", product, kind }), []);
+  const pick = useCallback(
+    (product: Marble, kind: Kind) => {
+      setNotice(null); // a link that could not be opened said "pick a tile": one is picked
+      dispatch({ type: "pick", product, kind });
+    },
+    [setNotice],
+  );
   /** A room the admin deleted: if it is the one open in the room view, close it. */
   const roomDeleted = useCallback((id: string) => dispatch({ type: "roomDeleted", id }), []);
 

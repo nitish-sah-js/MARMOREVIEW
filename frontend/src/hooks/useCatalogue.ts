@@ -5,9 +5,12 @@ import { api, type Marble } from "../api";
 export interface Catalogue {
   /** The products the signed-in person may use (a visitor: the tiles they uploaded). */
   products: Marble[];
-  /** What went wrong reading them, or reopening a link. */
+  /** What to tell the person: why a link could not be opened, else what went wrong
+   *  reading the catalogue. */
   error: string | null;
-  setError: (message: string | null) => void;
+  /** Why a link could not be opened (null: nothing to say any more). It is kept apart
+   *  from the catalogue's own failure: reading the catalogue again must not wipe it. */
+  setNotice: (message: string | null) => void;
   /** Read the catalogue again. */
   refresh: () => void;
   /** A product that is not in the list yet (a tile opened from its link). */
@@ -23,15 +26,16 @@ export interface Catalogue {
  */
 export function useCatalogue(userId: string | undefined): Catalogue {
   const [products, setProducts] = useState<Marble[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     api.listMarbles().then(
       (mine) => {
         setProducts(mine);
-        setError(null);
+        setReadError(null);
       },
-      (e: Error) => setError(e.message),
+      (e: Error) => setReadError(e.message),
     );
   }, []);
   useEffect(refresh, [refresh, userId]);
@@ -41,5 +45,5 @@ export function useCatalogue(userId: string | undefined): Catalogue {
     [],
   );
 
-  return { products, error, setError, refresh, add, replace: setProducts };
+  return { products, error: notice ?? readError, setNotice, refresh, add, replace: setProducts };
 }

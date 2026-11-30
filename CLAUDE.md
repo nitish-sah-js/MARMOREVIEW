@@ -582,6 +582,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   empty catalogue, and the next visitor saw the seller's tiles); `RoomView`'s layers take the fresh
   product when the catalogue is read again; the admin's lists show each as it arrives. A state copied
   from a prop or the server needs a key or an effect that follows its source.
+  Why a link could not be opened is said by `useCatalogue`'s `setNotice`, kept apart from the
+  catalogue's own read error: reading the catalogue again (it is, once the signed-in person is
+  known) wiped the reason and left an empty page. The notice lasts until the address changes or a
+  tile is picked. A room link the admin opens with no product of their own takes one of the
+  sellers' (`useLinks`: the admin page's *Open*; `roomLinkNotice.test.tsx`).
 - **Deleting**: the cross (`components/DeleteCross.tsx`) in a card's corner or at a history line's
   end, always after `window.confirm`. The admin's page: a room (`DELETE /api/admin/rooms/{id}`:
   photo, depth points, scan, its selections and its fine-tuning log; the benchmark keeps its own

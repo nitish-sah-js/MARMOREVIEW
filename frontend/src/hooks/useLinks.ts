@@ -1,9 +1,18 @@
 import { useCallback, useEffect, type Dispatch } from "react";
 
-import { api, type Kind } from "../api";
-import { parseRoomLink, parseTileLink, pickRestore, type RoomLink } from "../lib/restore";
+import { api, type Kind, type Marble } from "../api";
+import { parseRoomLink, parseTileLink, pickRestore, type RestoreChoice, type RoomLink } from "../lib/restore";
 import { pageOf, type ShellAction } from "../lib/shell";
 import type { Catalogue } from "./useCatalogue";
+
+/** Every seller's products, for the admin; nothing for anybody else (asked only when a
+ *  room link found no tile among the person's own). */
+function everySellers(): Promise<Marble[]> {
+  return api
+    .me()
+    .then((who) => (who.role === "admin" ? api.listAllMarbles() : []))
+    .catch(() => []);
+}
 
 /**
  * Follows the address: the page it names, and the room (`#room=...`) or the tile
@@ -11,7 +20,7 @@ import type { Catalogue } from "./useCatalogue";
  * pasted room link opens its room, not only the page).
  */
 export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>): void {
-  const { add, replace, setError } = catalogue;
+  const { add, replace, setNotice } = catalogue;
 
   /** Reopen the room a link points at, with a tile that fits it. */
   const restoreRoom = useCallback(
@@ -19,20 +28,28 @@ export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>):
       Promise.all([api.getRoom(link.id), api.listMarbles()]).then(
         ([room, mine]) => {
           replace(mine);
-          const choice = pickRestore(mine, link);
-          if (!choice.product || !choice.kind) {
-            setError("This room link needs a tile we can't see. Pick a tile and upload the photo again.");
-            return;
-          }
-          dispatch({ type: "restore", room, layers: choice.layers, product: choice.product, kind: choice.kind });
+          const open = (choice: RestoreChoice) => {
+            if (!choice.product || !choice.kind) return false;
+            setNotice(null);
+            dispatch({ type: "restore", room, layers: choice.layers, product: choice.product, kind: choice.kind });
+            return true;
+          };
+          if (open(pickRestore(mine, link))) return;
+          // The admin may lay any seller's product ("Open" on a room of the admin's page):
+          // with none of their own that fits, one of those, and the ones the link names.
+          everySellers().then((all) => {
+            const choice = pickRestore(all, link);
+            for (const p of all) if (p.id === choice.product?.id || link.layers.some((l) => l.p === p.id)) add(p);
+            if (!open(choice)) setNotice("This room link needs a tile we can't see. Pick a tile and upload the photo again.");
+          });
         },
         () => {
-          setError("This room link no longer works. Pick a tile and upload the photo again.");
+          setNotice("This room link no longer works. Pick a tile and upload the photo again.");
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
         },
       );
     },
-    [dispatch, replace, setError],
+    [add, dispatch, replace, setNotice],
   );
 
   /** Open a tile in the room view: the seller's own "see it in a room". */
@@ -41,16 +58,17 @@ export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>):
       api.getMarble(id).then(
         (m) => {
           add(m);
+          setNotice(null);
           dispatch({
             type: "openTile",
             product: m,
             kind: kind && m.surfaces.includes(kind) ? kind : (m.surfaces[0] as Kind),
           });
         },
-        () => setError("That tile is not in the catalog any more."),
+        () => setNotice("That tile is not in the catalog any more."),
       );
     },
-    [add, dispatch, setError],
+    [add, dispatch, setNotice],
   );
 
   const follow = useCallback(
@@ -73,9 +91,10 @@ export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>):
   useEffect(() => {
     const onHash = () => {
       dispatch({ type: "page", page: pageOf(window.location.hash) });
+      setNotice(null); // what was said about the address before is not about this one
       follow(window.location.hash);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [dispatch, follow]);
+  }, [dispatch, follow, setNotice]);
 }
