@@ -9,6 +9,8 @@ the automatically found floor / walls / countertops in correct perspective and s
 surfaces can be split into parts with their own tiles, and wrong surfaces fixed in
 the manual editor (loops, points, clicks).
 User-facing docs, setup and API are in README.md – read it first.
+Where things are and where new code goes is one page: `docs/PROJECT.md` (the folder map,
+the layers, the error / state / naming rules, the gates).
 
 ## Commands (Windows, run from repo root)
 - Backend tests: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings`

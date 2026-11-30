@@ -599,86 +599,8 @@ that photo on the CPU (the next photo uses the GPU again); a lighting model that
 cannot be loaded on the GPU stays on the CPU until the server restarts.
 
 ## Project layout
-```
-backend/app/__init__.py          the settings file (.env.local), read before any module
-backend/app/main.py              the app only: middleware, error handler, model warm-up, routers, frontend/dist
-backend/app/errors.py            the one answer to an error nobody planned for (logged, 500 {detail})
-backend/app/schemas.py           the request bodies of the room endpoints
-backend/app/products.py          what a product may be: finishes, surfaces, the slab edge's limits, the texture cache
-backend/app/api/accounts.py      the accounts: signup, login, logout, the profile
-backend/app/auth.py              passwords, sessions, and who may see what
-backend/app/api/catalogue.py     the catalogues: the sellers' products, libraries, the admin's views
-backend/app/api/rooms.py         a room: upload, scan, the surfaces a customer adds, splits or removes
-backend/app/api/editor.py        the manual editor: segment, loops, the edge, and its preview (/api/render)
-backend/app/api/compose.py       the room view: every chosen surface drawn with its tile
-backend/app/api/admin_rooms.py   the admin's rooms and the real-room benchmark
-backend/app/api/files.py         /files (who may have a file) and the health check
-backend/app/services/scanning.py the upload's models; finding a room and its scan again
-backend/app/services/geometry_cache.py  the depth points, the floor and the walls' frame, cached
-backend/app/services/scaling.py  the room's one scale, as the endpoints use it
-backend/app/services/selections.py  the editor's masks, their records, what an edit added and cut
-backend/app/services/drawing.py  what the room view and the preview draw with (order, parts, a worktop's faces)
-backend/app/services/cladding.py a clad object: its faces, their grid and their light
-backend/app/seller_training.py   the sellers' training corpus (uploads, revisions, edits)
-backend/app/models.py            SQLModel tables (Marble, SavedTile, Event, Room, User, AuthSession) + tiny SQLite migration
-backend/app/storage.py           local file storage under backend/storage (a BlobStore, so it can move to a bucket)
-backend/app/training.py          the training-data log of the room scans and the hand fixes
-backend/app/benchmark.py         the real-room benchmark's rooms (a corrected room frozen as ground truth)
-backend/app/pipeline/segment.py  SAM 2 / classical click segmentation
-backend/app/pipeline/lasso.py    loop edits of a selection (redraw / add / cut): SAM 2 + GrabCut inside the loop
-backend/app/pipeline/partition.py  split lines -> parts of a surface, anti-aliased part alphas
-backend/app/pipeline/straighten.py straight, clean surface edges at render time (snapped to the photo's lines)
-backend/app/pipeline/depth.py    MoGe-2 metric point map per room (optional)
-backend/app/pipeline/labels.py   OneFormer / Mask2Former / SegFormer labels -> floor/wall/ceiling/countertop/object (optional)
-backend/app/pipeline/intrinsic.py intrinsic decomposition (Marigold) -> room shading map
-backend/app/pipeline/layout.py   room planes (floor, ceiling, walls, countertops) from labels + points
-backend/app/pipeline/objects.py  object outlines at full resolution (SAM 2 + GrabCut)
-backend/app/pipeline/coverage.py per-surface alphas: straight seams, objects cut out
-backend/app/pipeline/scan.py     room scan: surfaces as quads + grid origins, cache
-backend/app/pipeline/slab_edge.py  the seam between a worktop's top and its front face, and the band below it
-backend/app/pipeline/geometry.py surface plane estimation, homographies, quad validation
-backend/app/pipeline/config.py   the MARBLE_* switches and the slab edge's constants
-backend/app/pipeline/texture.py  slab photo -> tiled texture at real scale
-backend/app/pipeline/render.py   texture onto the masked surface with lighting
-backend/app/pipeline/band.py     the rim of old surface around objects, re-toned to the new tile (last step of compose)
-backend/app/pipeline/sharpness.py how sharp is the tile, against the slab's own texture
-backend/scripts/bench_scan.py    timing benchmark through the API (see above)
-backend/scripts/compare_foldings.py  the two ways of folding the labeller's classes, side by side
-backend/scripts/compare_intrinsic.py  side-by-side model vs license-safe fallback comparison
-backend/scripts/create_admin.py  the admin account, and the rows it takes over
-backend/scripts/audit_isolation.py  walks the API as one seller with another seller's ids
-backend/scripts/export_seller_dataset.py  the sellers' corpus as a dataset
-backend/scripts/export_training.py  the room fixes as a fine-tuning dataset
-backend/scripts/finetune_labeler.py  fine-tunes the label model on that dataset
-backend/scripts/benchmark.py     the scan against rooms a person corrected, per stage
-backend/scripts/freeze_reference.py  the reference renders: what the render path produces today
-backend/scripts/diagnose_top.py    the countertop: how straight is its edge, how thick is its band,
-                                   and how sharp is the tile on it (against the slab's own texture)
-backend/scripts/band_acceptance.py  the rim around objects in the room view, off and on, on real rooms:
-                                   the old surface left in it, and a 4x crop pair per object
-backend/scripts/make_scenes.py   renders samples/rooms/scene_*.jpg
-backend/scripts/make_parity.py  the backend's maths as fixtures for the browser's tests
-frontend/src/pages/              Catalogue (the customer's own tiles), RoomView (result, split mode, room link),
-                                 Visualize (manual editor), Login, SellerConsole, Admin
-frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm, EdgeProfilePreview, ProfilePanel, BenchmarkButton, TopBar, ErrorBoundary (the page a failed render falls back to), ErrorNote (the line that says what went wrong), PhotoInput (a photo input that lets the same file be chosen again)
-frontend/src/auth.tsx            the signed-in account (the session is an httpOnly cookie)
-frontend/src/App.tsx              the app: which page is shown, and with what (it only renders)
-frontend/src/lib/shell.ts        the app's own state as one reducer: page, pick, open room, editor
-frontend/src/hooks/              the requests and the state they feed: one hook per page (useRoomView, useVisualize,
-                                 useSellerConsole, useAdmin), useCatalogue, useLinks, useProfile, useBenchmark,
-                                 useOwnTile, and useAsync (busy / error / run, written once). Pages only render
-frontend/src/api/                every call to the API: client.ts (how a request is made, what a failed one says),
-                                 types.ts, one file per subject, index.ts (the `api` object)
-frontend/src/lib/homography.ts       browser twin of geometry.py for the live grid
-frontend/src/lib/scale.ts           image px per screen px (the canvas may have no layout)
-frontend/src/lib/restore.ts         the room link and what it reopens with
-frontend/src/lib/roomUpload.ts      shrinking the photo and sending its EXIF head
-frontend/src/__tests__/         the browser's tests (vitest)
-frontend/src/lib/partition.ts        browser twin of partition.py: part keys, part map, line snapping
-samples/                         synthetic marbles and rooms (scene_*.jpg: ray-cast, not real photos)
-docs/e1-sharpness.md             the experiment: what makes the countertop soft (the mip choice)
-docs/acceptance-countertop.md    the countertop's acceptance: the numbers, on the two real kitchens
-```
+The folder map, where new code goes, the layer rules and the gates before a commit are in
+[`docs/PROJECT.md`](docs/PROJECT.md): one page, kept true by `backend/tests/test_project_doc.py`.
 
 ## API
 | Method | Path | Purpose |
