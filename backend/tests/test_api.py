@@ -155,12 +155,12 @@ def test_room_upload_survives_an_unusable_exif_head(client):
 def test_exif_focal_survives_a_truncated_buffer():
     """The EXIF block sits at the start of a JPEG, so a short head still has it;
     a truncated one must not raise (it only means: no focal length known)."""
-    from app.main import _exif_focal
+    from app.services.scanning import exif_focal
 
     img, _ = syn.make_room()
     data = _exif_jpeg(img)
-    assert _exif_focal(data[:1024], 960, 720) == pytest.approx(26 / 36 * 960)
-    assert _exif_focal(b"\xff\xd8 truncated", 960, 720) is None
+    assert exif_focal(data[:1024], 960, 720) == pytest.approx(26 / 36 * 960)
+    assert exif_focal(b"\xff\xd8 truncated", 960, 720) is None
 
 
 def test_render_rejects_crossed_quad(client):

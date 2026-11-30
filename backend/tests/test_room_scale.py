@@ -81,9 +81,9 @@ def _fix(client, rid, sid, kind, times=1.0, **extra):
 
 
 def _scale(rid) -> float:
-    from app.main import _get_room
+    from app.services.scanning import find_room
 
-    return _get_room(rid).scale
+    return find_room(rid).scale
 
 
 @pytest.mark.parametrize("sid,kind", [("wall-1", "wall"), ("floor", "floor"), ("counter-1", "countertop")])

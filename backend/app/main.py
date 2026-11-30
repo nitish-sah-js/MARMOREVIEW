@@ -34,6 +34,7 @@ from .pipeline import (band, config, countertop, coverage, depth, faces, geometr
 from .pipeline.render import SRGB_GAMMA, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
+from .services import scanning
 from .api import schemas
 
 logging.basicConfig(level=logging.INFO)
@@ -98,17 +99,6 @@ app.include_router(catalogue.router)
 # ------------------------------------------------------------------ rooms
 
 
-def _exif_focal(data: bytes, width: int, height: int) -> float | None:
-    try:
-        exif = Image.open(io.BytesIO(data)).getexif().get_ifd(0x8769)
-        f35 = exif.get(41989)  # FocalLengthIn35mmFilm
-        if f35 and 10 <= float(f35) <= 200:
-            return geometry.focal_from_35mm(float(f35), width, height)
-    except Exception:
-        pass
-    return None
-
-
 @app.post("/api/rooms")
 async def create_room(image: UploadFile = File(...),
                       exif_head: UploadFile | None = File(None)):
@@ -127,19 +117,19 @@ async def create_room(image: UploadFile = File(...),
     rid = storage.new_id()
     fname = f"{rid}.jpg"
     storage.save_image("rooms", fname, img, quality=95)
-    exif_focal = _exif_focal(data, w, h)
+    exif_focal = scanning.exif_focal(data, w, h)
     head_received = False
     if exif_focal is None and exif_head is not None:
         # The EXIF block sits at the start of a JPEG (byte 20 in a normal file),
         # so the head the browser sent still has it.
         head_received = True
-        exif_focal = _exif_focal(await exif_head.read(), w, h)
+        exif_focal = scanning.exif_focal(await exif_head.read(), w, h)
     focal, source = (exif_focal, "exif") if exif_focal else (geometry.default_focal(w, h), "default")
-    geo = await run_in_threadpool(_estimate_geometry, rid, img, exif_focal)
+    geo = await run_in_threadpool(scanning.estimate_geometry, rid, img, exif_focal)
     if geo is not None and not exif_focal:
         focal, source = geo.focal_px, "moge"
-    room_scan = await run_in_threadpool(_scan_room, rid, img, geo)
-    await run_in_threadpool(_decompose_room, rid, img)
+    room_scan = await run_in_threadpool(scanning.scan_room, rid, img, geo)
+    await run_in_threadpool(scanning.decompose_room, rid, img)
     log.info("room %s: focal %.0f px (%s), exif %s, moge %s, head %s", rid, focal, source,
              f"{exif_focal:.0f}" if exif_focal else "none",
              f"{geo.focal_px:.0f}" if geo is not None else "none",
@@ -151,69 +141,6 @@ async def create_room(image: UploadFile = File(...),
         s.commit()
     return {"id": rid, "image_url": storage.url("rooms", fname), "width": w, "height": h,
             "scan": scan.scan_block(room_scan)}
-
-
-def _estimate_geometry(room_id: str, img: np.ndarray, focal: float | None) -> depth.RoomGeometry | None:
-    """Metric 3D points of the room (cached per room), or None without MoGe."""
-    est = depth.get_estimator()
-    if est is None:
-        return None
-    t = time.perf_counter()
-    try:
-        geo = est.estimate(img, focal)
-    except Exception:
-        log.exception("geometry estimation failed for %s", room_id)
-        return None
-    geo.save(storage.path("geometry", f"{room_id}.npz"))
-    log.info("geometry %s via %s in %.2fs (f=%.0f)", room_id, est.name, time.perf_counter() - t, geo.focal_px)
-    return geo
-
-
-def _scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None) -> scan.RoomScan:
-    """Label the photo and find its surfaces (cached per room); "unavailable" without
-    the label model or MoGe geometry, or if anything fails (the manual tools still work)."""
-    if geo is None:
-        return scan.RoomScan("unavailable")
-    labeler = labels.get_labeler()
-    if labeler is None:
-        return scan.RoomScan("unavailable")
-    t = time.perf_counter()
-    try:
-        # The model's classes too, when it gives them: they tell a worktop the
-        # labeller called "shelf" from a basin's rim at the same height.
-        label_full = getattr(labeler, "label_full", None)
-        if label_full is not None:
-            label_map, hints = label_full(img)
-        else:
-            label_map, hints = labeler.label(img), None
-        log.info("labels %s via %s in %.2fs", room_id, labeler.name, time.perf_counter() - t)
-        # MoGe points are only consistent with MoGe's own focal length.
-        # SAM embeds this in-memory photo; later clicks on the room (read back from the
-        # saved JPEG) reuse that embedding, as clicks always did for their first image.
-        result = scan.scan_room(img, label_map, geo, geo.focal_px, objects.get_refiner(room_id),
-                                hints=hints)
-        scan.save_scan(room_id, result)
-        training.save_auto(room_id)
-    except Exception:
-        log.exception("room scan failed for %s", room_id)
-        return scan.RoomScan("unavailable")
-    log.info("scan %s in %.2fs (label + planes + alphas + quads)", room_id, time.perf_counter() - t)
-    return result
-
-
-def _decompose_room(room_id: str, img: np.ndarray) -> None:
-    """Cache the room's lighting (intrinsic shading) for every later render; without the
-    model, or if it fails, renders light the tile from the photo's blurred luminance."""
-    dec = intrinsic.get_decomposer()
-    if dec is None:
-        return
-    t = time.perf_counter()
-    try:
-        intrinsic.save_shading(room_id, dec.shading(img))
-    except Exception:
-        log.exception("intrinsic decomposition failed for %s", room_id)
-        return
-    log.info("shading %s via %s in %.2fs", room_id, dec.name, time.perf_counter() - t)
 
 
 def _load_geometry(room_id: str) -> depth.RoomGeometry | None:
@@ -291,7 +218,7 @@ def _set_room_scale(room_id: str, k: float, room_scan: scan.RoomScan) -> None:
         return
     down, floor = _room_down(room_id, geo)
     for x in room_scan.surfaces:
-        if x.source != "hand" or x.group or x.kind not in _SURFACE_NAMES or x.plane.source != "quad":
+        if x.source != "hand" or x.group or x.kind not in scanning.SURFACE_NAMES or x.plane.source != "quad":
             continue
         model = roomscale.measure(x.kind, x.alpha >= scan.ALPHA_ON, x.plane.quad, geo, down, floor)
         if model is not None and abs(x.plane.width_mm / model - 1.0) > roomscale.OFF:
@@ -301,26 +228,18 @@ def _set_room_scale(room_id: str, k: float, room_scan: scan.RoomScan) -> None:
     log.info("room %s: scale %.3f (the customer's measurement)", room_id, k)
 
 
-def _get_room(room_id: str) -> Room:
-    with session() as s:
-        room = s.get(Room, room_id)
-    if not room:
-        raise HTTPException(404, "room not found")
-    return room
-
-
 @app.get("/api/rooms/{room_id}")
 def get_room(room_id: str):
     """A room as the upload returned it, with its current scan (splits and part tiles
     included): the customer page reopens a room from its link."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     return {"id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
             "height": room.height, "scan": scan.scan_block(scan.load_scan(room_id))}
 
 
 @app.get("/api/rooms/{room_id}/scan")
 def get_scan(room_id: str):
-    _get_room(room_id)
+    scanning.find_room(room_id)
     return scan.scan_block(scan.load_scan(room_id))
 
 
@@ -332,18 +251,6 @@ def _benchmark_block(room_id: str) -> dict:
             "hand_surfaces": meta and meta["hand_surfaces"], "rooms": benchmark.count(),
             # fixed again after it was saved: the saved copy is the older correction
             "changed_since": benchmark.changed_since(room_id, meta)}
-
-
-def _scan_summary(room_id: str) -> dict:
-    """What the room's scan holds, from its scan.json alone (the alphas are not read)."""
-    p = scan._dir(room_id) / "scan.json"
-    try:
-        meta = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"scan_status": "none", "surfaces": 0, "hand_surfaces": 0}
-    surfaces = meta.get("surfaces", [])
-    return {"scan_status": meta.get("status", "none"), "surfaces": len(surfaces),
-            "hand_surfaces": sum(s.get("made_by") == "hand" for s in surfaces)}
 
 
 @app.get("/api/admin/rooms")
@@ -362,7 +269,7 @@ def admin_rooms(limit: int = 200, admin: User = Depends(auth.require_admin)):
             "id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
             "height": room.height, "created_at": room.created_at.replace(tzinfo=timezone.utc).isoformat()
             if room.created_at.tzinfo is None else room.created_at.isoformat(),
-            **_scan_summary(room.id),
+            **scanning.scan_summary(room.id),
             "fixes": sum(1 for f in fixes.glob("*/meta.json")) if fixes.exists() else 0,
             "in_benchmark": meta is not None,
             "changed_since": benchmark.changed_since(room.id, meta),
@@ -379,7 +286,7 @@ def delete_room(room_id: str, admin: User = Depends(auth.require_admin)):
     The benchmark keeps its own frozen copy of a room it holds (`app/benchmark.py`):
     removing the room here does not take it out of the benchmark. The renders are not
     kept per room and stay until the storage is cleaned."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     with scan.room_lock(room_id):
         with session() as s:
             row = s.get(Room, room_id)
@@ -407,7 +314,7 @@ def delete_room(room_id: str, admin: User = Depends(auth.require_admin)):
 @app.get("/api/admin/benchmark/{room_id}")
 def benchmark_status(room_id: str, admin: User = Depends(auth.require_admin)):
     """Whether the room is in the real-room benchmark (`app/benchmark.py`)."""
-    _get_room(room_id)
+    scanning.find_room(room_id)
     return _benchmark_block(room_id)
 
 
@@ -415,7 +322,7 @@ def benchmark_status(room_id: str, admin: User = Depends(auth.require_admin)):
 def benchmark_add(room_id: str, admin: User = Depends(auth.require_admin)):
     """"This room is correct": freeze the room's surfaces, as they are now, as ground truth
     (again, if it is already in: the newer correction replaces the older)."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     geo = storage.path("geometry", f"{room_id}.npz")
     if not geo.exists():
         raise HTTPException(409, "this room has no depth data: it cannot be scanned again")
@@ -445,7 +352,7 @@ def segment_room(room_id: str, body: schemas.SegmentIn):
         raise HTTPException(400, "points and labels must have the same length")
     if 1 not in body.labels:
         raise HTTPException(400, "at least one include point is required")
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     img = storage.load_image("rooms", room.image)
     seg = get_segmenter()
     t = time.perf_counter()
@@ -510,7 +417,7 @@ def _selection_block(mask_id: str, mask: np.ndarray, segmenter: str, plane: geom
 def segment_loop(room_id: str, body: schemas.LoopIn):
     """Edit a selection with a rough loop: redraw it, add to it or cut from it; the model
     draws the exact outline inside the loop (pipeline/lasso.py)."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     if body.mode != "redraw" and not body.base_mask_id:
         raise HTTPException(400, f"{body.mode} needs the selection to change (base_mask_id)")
     base = _load_mask(room, body.base_mask_id) if body.base_mask_id else None
@@ -534,7 +441,7 @@ def segment_edge(room_id: str, body: schemas.EdgeIn):
     """The "Edge" tool: the selection's edge along a drawn straight line made exactly
     straight (trimmed past it, gaps up to it filled; `lasso.apply_edge`). Stored like a
     loop edit (record mode "edge"), so a saved surface keeps what it filled."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     base = _load_mask(room, body.base_mask_id)
     try:
         mask = lasso.apply_edge(base, body.line)
@@ -557,12 +464,12 @@ def segment_edge(room_id: str, body: schemas.EdgeIn):
 def surface_selection(room_id: str, surface_id: str):
     """A scanned surface as an editable selection (its outline as a mask, its own plane),
     the starting point of "Fix a surface"."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     room_scan = scan.load_scan(room_id)
     surf = next((s for s in room_scan.surfaces if s.id == surface_id), None) if room_scan else None
     if surf is None:
         raise HTTPException(404, f"there is no surface {surface_id}")
-    if surf.kind not in _SURFACE_NAMES:
+    if surf.kind not in scanning.SURFACE_NAMES:
         raise HTTPException(400, f"{surf.label} cannot be edited on its own")
     mask = surf.alpha >= scan.ALPHA_ON
     if surf.group:  # a face of a clad object: the object is fixed as a whole
@@ -834,7 +741,7 @@ def _hand_faces(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geomet
 @app.post("/api/render")
 def render(body: schemas.RenderIn, request: Request,
            user: User | None = Depends(auth.current_user)):
-    room = _get_room(body.room_id)
+    room = scanning.find_room(body.room_id)
     # the caller may only lay a product they may see: their own, or the admin's
     auth.owned_marble(user, body.marble_id, auth.customer_session_id(request))
     img = storage.load_image("rooms", room.image)
@@ -897,24 +804,17 @@ _PRODUCT_SURFACE = {"floor": "floor", "wall": "wall", "countertop": "countertop"
 _RENDER_ORDER = {"floor": 0, "wall": 1, "countertop": 2, "counter_edge": 2}
 
 
-def _ok_scan(room_id: str) -> scan.RoomScan:
-    room_scan = scan.load_scan(room_id)
-    if room_scan is None or room_scan.status != "ok":
-        raise HTTPException(409, "this room has no automatic scan")
-    return room_scan
-
-
 @app.post("/api/rooms/{room_id}/compose")
 def compose(room_id: str, body: schemas.ComposeIn, request: Request,
             user: User | None = Depends(auth.current_user)):
     """Render several scanned surfaces (each layer: one product and look) into one image."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     # The room is drawn in its one scale (`pipeline/roomscale.py`): from here on every
     # surface's plane, grid origin and seam geometry is in real mm, like the products.
     # This is the only place the scale enters the room view, so no kind of surface
     # can be left out of it.
     k = _room_scale(room)
-    model_scan = _ok_scan(room_id)
+    model_scan = scanning.ok_scan(room_id)
     room_scan = roomscale.scaled_scan(model_scan, k)
     by_id = {s.id: s for s in room_scan.surfaces}
     customer_sid = auth.customer_session_id(request)
@@ -1075,7 +975,7 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
                user: User | None = Depends(auth.current_user)):
     """Split a scanned surface with straight lines into parts and choose each part's tile
     (`pipeline/partition.py`); an empty list of lines removes the split."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     for x1, y1, x2, y2 in body.lines:
         if not all(np.isfinite([x1, y1, x2, y2])) or np.hypot(x2 - x1, y2 - y1) < partition.MIN_LINE_PX:
             raise HTTPException(400, "a split line needs two different points")
@@ -1090,7 +990,7 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
         surf = next((x for x in room_scan.surfaces if x.id == surface_id), None) if room_scan else None
         if surf is None:
             raise HTTPException(404, f"there is no surface {surface_id}")
-        if surf.kind not in _SURFACE_NAMES:
+        if surf.kind not in scanning.SURFACE_NAMES:
             raise HTTPException(400, f"{surf.label} cannot be split on its own")
         for key, marble_id in body.parts.items():
             if marble_id is None:
@@ -1104,9 +1004,6 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
         scan.save_scan(room_id, room_scan)
     log.info("scan %s: %s split by %d line(s), %d part(s) set", room_id, surface_id, len(body.lines), len(surf.parts))
     return scan.scan_block(room_scan)
-
-
-_SURFACE_NAMES = {"floor": ("floor", "Floor"), "wall": ("wall", "Wall"), "countertop": ("counter", "Countertop")}
 
 
 def _group_light(room_scan: scan.RoomScan, covered: np.ndarray | None,
@@ -1393,7 +1290,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
     """Add a hand-selected surface to the room scan, or replace one of the same kind.
 
     Works without an automatic scan too: the scan then holds just the hand-added surfaces."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     if body.clad and body.kind != "wall":
         raise HTTPException(400, "only a wall can be saved as an object's faces")
     mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
@@ -1434,7 +1331,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
         if room_scan is None or room_scan.status != "ok":
             room_scan = scan.RoomScan("ok", [], room_scan.labels if room_scan else None)
         surfaces = room_scan.surfaces
-        prefix, name = _SURFACE_NAMES[body.kind]
+        prefix, name = scanning.SURFACE_NAMES[body.kind]
         if body.kind == "floor":
             if body.replaces not in (None, "floor"):
                 raise HTTPException(400, "a floor can only replace the floor")
@@ -1524,13 +1421,13 @@ def remove_scan_surface(room_id: str, surface_id: str):
 
     What was made together goes together: a clad object's faces, a countertop's front
     faces. The rest of the scan is left as it is."""
-    room = _get_room(room_id)
+    room = scanning.find_room(room_id)
     with scan.room_lock(room_id):  # load-modify-save: concurrent edits must not lose one
         room_scan = scan.load_scan(room_id)
         surf = next((s for s in room_scan.surfaces if s.id == surface_id), None) if room_scan else None
         if surf is None:
             raise HTTPException(404, f"there is no surface {surface_id}")
-        if surf.kind not in _SURFACE_NAMES:
+        if surf.kind not in scanning.SURFACE_NAMES:
             raise HTTPException(400, f"{surf.label} cannot be removed on its own")
 
         def goes(x) -> bool:

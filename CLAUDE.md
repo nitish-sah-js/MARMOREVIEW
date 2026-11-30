@@ -248,7 +248,7 @@ The contract between estimation and rendering is only the quad + its mm size; th
 render path never sees the camera model. Change `render.py` / `texture.py` without
 touching geometry, and vice versa.
 
-Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._scan_room`):
+Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/scanning.py`'s `scan_room`):
 - `labels.py` ADE20K semantic model → uint8 codes `OTHER FLOOR WALL CEILING COUNTERTOP
   OBJECT` at full size. How the model's classes become those codes is `folding_rule`
   (`MARBLE_LABEL_FOLDING`): "top1" (default) – every query votes for the code of its best

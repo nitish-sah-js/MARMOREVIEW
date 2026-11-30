@@ -158,7 +158,7 @@ ScanFn = Callable[[str, np.ndarray, object], tuple[scan.RoomScan, np.ndarray]]
 
 
 def app_scan(room_id: str, photo: np.ndarray, geo) -> tuple[scan.RoomScan, np.ndarray]:
-    """The upload's scan (`main._scan_room`) without saving anything: the scan and the
+    """The upload's scan (`services.scanning.scan_room`) without saving anything: the scan and the
     label model's own codes."""
     from app.pipeline import labels, objects
 
