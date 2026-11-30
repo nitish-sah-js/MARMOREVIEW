@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, auth, benchmark, catalogue, storage, training
+from . import accounts, auth, benchmark, catalogue, errors, storage, training
 # The product's fields and its limits live with the endpoints that manage them.
 from .catalogue import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
                         EdgeProfile, Finish, MIN_SOURCE_PX_PER_MM, OVERHANG_MM, Surface,
@@ -55,6 +55,8 @@ def _allowed_origins() -> list[str]:
 
 
 app = FastAPI(title="Marble Visualizer")
+# An error nobody planned for is logged and answered in the API's own shape.
+errors.install(app)
 
 # The models an upload uses, in the order it uses them (so the GPU fills the same way).
 _MODELS = (("geometry", depth.get_estimator), ("labels", labels.get_labeler),
