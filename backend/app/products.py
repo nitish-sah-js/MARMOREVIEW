@@ -20,6 +20,8 @@ Surface = Literal["floor", "wall", "countertop"]
 EdgeProfile = Literal["square", "eased", "bevel", "half_bullnose", "full_bullnose"]
 # (the same profiles as `slab_edge.PROFILES`, which draws them)
 EDGE_PROFILES = get_args(EdgeProfile)
+# The kind of product a scanned surface takes: a countertop's front face takes its top's.
+PRODUCT_SURFACE = {"floor": "floor", "wall": "wall", "countertop": "countertop", "counter_edge": "countertop"}
 
 # The slab's edge: how thick a slab is, how far it reaches over its base, and
 # how its corner is finished. The thickness is what the render draws the front

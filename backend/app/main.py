@@ -27,7 +27,8 @@ from starlette.concurrency import run_in_threadpool
 
 from . import accounts, auth, benchmark, catalogue, errors, storage, training
 from .models import Marble, Room, SavedTile, User, session
-from .products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, product_texture
+from .products import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, PRODUCT_SURFACE,
+                       product_texture)
 from .pipeline import (band, config, countertop, coverage, depth, faces, geometry, intrinsic, labels, lasso,
                        layout, level, objects, partition, roomscale, scan, slab_edge, straighten)
 # (the render module is not imported as `render`: the /api/render endpoint below is named that)
@@ -41,6 +42,7 @@ from .services import scaling
 from .services import geometry_cache
 from .services import scanning
 from . import schemas
+from .api import files
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("marble")
@@ -99,6 +101,7 @@ app.add_middleware(
 # products, their libraries, the admin's views).
 app.include_router(accounts.router)
 app.include_router(catalogue.router)
+app.include_router(files.router)
 
 
 # ------------------------------------------------------------------ rooms
@@ -426,7 +429,6 @@ def render(body: schemas.RenderIn, request: Request,
 # ------------------------------------------------------------------ compose (room scan)
 
 # Products are offered per surface (Marble.surfaces); a countertop slab also covers its front edge.
-_PRODUCT_SURFACE = {"floor": "floor", "wall": "wall", "countertop": "countertop", "counter_edge": "countertop"}
 
 
 @app.post("/api/rooms/{room_id}/compose")
@@ -465,7 +467,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
                 ids += [i for i in by_id if i.startswith(f"{sid}-edge")]
             for x in ids:
                 surf = by_id[x]
-                if _PRODUCT_SURFACE[surf.kind] not in allowed:
+                if PRODUCT_SURFACE[surf.kind] not in allowed:
                     raise HTTPException(400, f"{m.name} is not offered for {surf.label.lower()}")
                 if x in seen:
                     if x == sid:
@@ -602,7 +604,7 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
                 continue
             # a part may only be tiled with a product the caller may see
             m = auth.owned_marble(user, marble_id, auth.customer_session_id(request))
-            if _PRODUCT_SURFACE[surf.kind] not in set(m.surfaces.split(",")):
+            if PRODUCT_SURFACE[surf.kind] not in set(m.surfaces.split(",")):
                 raise HTTPException(400, f"{m.name} is not offered for {surf.label.lower()}")
         surf.splits = [list(map(float, ln)) for ln in body.lines]
         surf.parts = dict(body.parts) if body.lines else {}
@@ -771,44 +773,12 @@ def remove_scan_surface(room_id: str, surface_id: str):
     return scan.scan_block(room_scan)
 
 
-@app.get("/api/health")
-def health():
-    return {"ok": True}
-
-
 # ------------------------------------------------------------------ the files
 #
 # One place decides who may have a file. The sellers' own photos are theirs:
 # only the seller and the admin may fetch them. Everything else (a room's
 # photo, its scan, a render, a mask) is addressed by a random id and stays
 # open, the way the customer's room links already are.
-
-
-# The kinds whose files belong to a seller, and the model that owns them.
-_TENANT_FILES = {"marbles": Marble, "tiles": SavedTile}
-
-
-@app.get("/files/{kind}/{name:path}")
-def get_file(kind: str, name: str, request: Request):
-    """The file, if the caller may have it."""
-    root = storage.root().resolve()
-    path = (root / kind / name).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
-        raise HTTPException(404, "not found")
-    model = _TENANT_FILES.get(kind)
-    if model is not None:
-        user = auth.current_user(request)
-        customer_sid = auth.customer_session_id(request)
-        with session() as s:
-            row = s.exec(select(model).where(model.image == Path(name).name)).first()
-        if row is None:
-            raise HTTPException(404, "not found")
-        allowed = (auth.can_see_marble(user, row, customer_sid)
-                   if model is Marble else auth.can_see_tile(user, row))
-        if not allowed:
-            # 404, not 403: the answer must not confirm that the file is there.
-            raise HTTPException(404, "not found")
-    return FileResponse(path)
 
 
 _frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
