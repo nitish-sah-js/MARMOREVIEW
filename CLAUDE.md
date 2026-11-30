@@ -132,7 +132,7 @@ User-facing docs, setup and API are in README.md – read it first.
   redrawn as one straight edge: snapped to an LSD line of the photo when one runs
   along the whole stretch without the outline straying from it (then `SAFE_PX`
   inside it, sub-pixel placed on the photo's edge), else a robust fit that may not
-  tile the scan's objects more than before (`forbid` = `main._not_this_surface`).
+  tile the scan's objects more than before (`forbid` = `drawing.not_this_surface`).
 - `render.py` inverse-maps each masked pixel through `Plane.homography()`; lights the
   tile with the cached shading (`decomposed_shading_map`) or, without it, the blurred
   photo (`shading_map`). The texture is sampled **anisotropically** by default
@@ -327,7 +327,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   A countertop can have more than one front face (`counter-1-edge`, `counter-1-edge2`,
   … - an L-shaped worktop; match them with `countertop.top_id_of`, never a `-edge`
   suffix test); the compose renders every face of a top with it. Replacing a top by
-  hand fits new faces to the customer's outline (`main._hand_faces`, stored with their
+  hand fits new faces to the customer's outline (`drawing.hand_faces`, stored with their
   geometry). Each extra face's tile grid starts on its own seam, at the corner it
   shares with another (non-parallel) face (`scan._arm_origin`).
   A front face also keeps the **geometry of its band** (`ScanSurface.edge`: the top's
@@ -382,11 +382,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   only changes there) - the side is decided at the run's middle, and a pixel on
   a line is on its '+' side, like the backend's `key_at`. Stored per scan
   surface (`ScanSurface.splits` / `.parts`: key -> marble id or None) via `PUT .../splits`;
-  compose (`main._parts`) renders each part with `part_alphas` (anti-aliased, sums to the
+  compose (`drawing.parts`) renders each part with `part_alphas` (anti-aliased, sums to the
   surface alpha) and its tile; unlisted parts take the layer's tile, None = no tile. Fix a
   surface keeps a replaced surface's splits.
 - `POST /api/rooms/{id}/compose` renders layers of scan surfaces: per surface
-  `straighten_alpha`, then `_parts` (split or whole), each with
+  `straighten_alpha`, then `drawing.parts` (split or whole), each with
   `render_surface(..., alpha, plane, ..., offset_mm, covered=OBJECT labels)`;
   `POST .../scan/surfaces` adds or replaces a hand-made surface (alpha cut by the stored
   labels); `GET /api/rooms/{id}` returns a room with its scan (the room link).
@@ -399,7 +399,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   front of the photo's edge, and the profile's light from a closed-form ray /
   cross-section intersection - `PROFILES`, `profile_shape`, `profile_tone`). The scan
   uses it for the automatic band (the face plane from the depth, the band at the
-  scan's thickness); the manual editor (`main._hand_faces`) uses it for a countertop
+  scan's thickness); the manual editor (`drawing.hand_faces`) uses it for a countertop
   the customer drew by hand (the face plane from the selection's
   own boundary, the band at the **product's** thickness). Both paths use the same
   `band_alpha`, so the two cannot drift apart. The fitted face is tilted by a few
@@ -497,7 +497,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `monkeypatch.setenv`.
 - **A clad object's faces** (`ScanSurface.group`, saved in `scan.json`, returned by `scan_block`):
   stored already straightened (the compose does not straighten them: per face it would open the
-  seams), drawn after the plain walls (`main._render_key`, used by both sorts: the wall behind must
+  seams), drawn after the plain walls (`drawing.render_key`, used by both sorts: the wall behind must
   not cover them), with `covered=None` (the object is the surface), without the glossy mirror
   image (`reflect=False`: it mirrored the bare wall above the object and bleached the face), and
   lit by `main._group_light`: the reference is the object's **largest face**
@@ -802,7 +802,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   profile one of `slab_edge.PROFILES` (migrated legacy rows keep `eased`). Compose takes
   at most three layers, each surface once, only products offered for that surface kind;
   edge surfaces cannot be split. A hand-drawn countertop gets a slab face only with
-  MoGe geometry (`main._hand_faces` returns nothing without it).
+  MoGe geometry (`drawing.hand_faces` returns nothing without it).
 - **Worktops the labeller did not name** (`layout._worktop_planes`) come only from
   objects whose class is worktop-like (shelf, cabinet, ...: `labels.WORKTOP_LIKE_NAMES`)
   and never from a fixture (sink, toilet, stove, ...: `FIXTURE_NAMES`), when the label

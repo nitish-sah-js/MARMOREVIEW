@@ -148,11 +148,11 @@ def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_
     """The photo with the countertops (and their front edges) tiled, through the
     same slab renderer as the server's compose (`countertop.render_worktop`).
     Returns the image and the alphas it used."""
-    from app.main import _covered, _not_this_surface
+    from app.services import drawing
 
     out = photo.copy()
     lines = straighten.photo_lines(photo)
-    covered = _covered(room_scan.labels, photo.shape[:2])
+    covered = drawing.covered(room_scan.labels, photo.shape[:2])
     tiled = np.zeros(photo.shape[:2], bool)
     alphas = {}
     spec = countertop.SlabSpec(thickness_mm, overhang_mm, edge_profile)
@@ -173,7 +173,7 @@ def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_
         out = countertop.render_worktop(out, photo, surf, faces, spec, draw,
                                         label_map=room_scan.labels, geo=geo, lines=lines,
                                         tiled=tiled, covered=covered,
-                                        not_this=lambda kind: _not_this_surface(room_scan.labels, kind))
+                                        not_this=lambda kind: drawing.not_this_surface(room_scan.labels, kind))
     return out, alphas
 
 

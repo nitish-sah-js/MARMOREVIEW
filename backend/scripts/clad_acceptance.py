@@ -28,7 +28,8 @@ sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
 from app.api.schemas import ScanSurfaceIn  # noqa: E402
-from app.main import _clad_faces, _covered, _group_light, _not_this_surface, _photo_lines, _render_key, _save_clad  # noqa: E402
+from app.main import _clad_faces, _group_light, _save_clad  # noqa: E402
+from app.services import drawing  # noqa: E402
 from app.services.geometry_cache import load_geometry, room_down  # noqa: E402
 from app.products import product_texture  # noqa: E402
 from app.pipeline import geometry, intrinsic, layout, scan, straighten  # noqa: E402
@@ -44,17 +45,17 @@ def _label(img: np.ndarray, text: str) -> np.ndarray:
 
 def lay_walls(img, room, room_scan, texture, finish, shading) -> np.ndarray:
     """Every wall of the scan (the plain ones and a clad object's faces) laid as the compose lays them."""
-    lines = _photo_lines(room.image)
-    covered = _covered(room_scan.labels, img.shape[:2])
+    lines = drawing.photo_lines(room.image)
+    covered = drawing.covered(room_scan.labels, img.shape[:2])
     light = _group_light(room_scan, covered, shading)
     out = img
-    for surf in sorted((s for s in room_scan.surfaces if s.kind == "wall"), key=_render_key):
+    for surf in sorted((s for s in room_scan.surfaces if s.kind == "wall"), key=drawing.render_key):
         if surf.group:
             ref, gain = light[surf.group]
             out = render_surface(out, surf.alpha, surf.plane, texture, finish, 0.0, surf.offset_mm,
                                  shading=shading, light_ref=ref, shading_gain=gain, reflect=False)
         else:
-            alpha = straighten.straighten_alpha(surf.alpha, img, lines, _not_this_surface(room_scan.labels, "wall"))
+            alpha = straighten.straighten_alpha(surf.alpha, img, lines, drawing.not_this_surface(room_scan.labels, "wall"))
             out = render_surface(out, alpha, surf.plane, texture, finish, 0.0, surf.offset_mm,
                                  shading=shading, covered=covered)
     return out
@@ -127,7 +128,7 @@ def main() -> int:
     group, _ = _save_clad(faced_scan, body, clad)
     faced = lay_walls(img, room, faced_scan, texture, finish, shading)
     if shading is not None:
-        ref_px, gain = _group_light(faced_scan, _covered(faced_scan.labels, img.shape[:2]), shading)[group]
+        ref_px, gain = _group_light(faced_scan, drawing.covered(faced_scan.labels, img.shape[:2]), shading)[group]
         ref = float(np.median(shading[ref_px]))
         print(f"  the object against the wall behind it: drawn {gain:.2f} x")
         for s in faced_scan.surfaces:

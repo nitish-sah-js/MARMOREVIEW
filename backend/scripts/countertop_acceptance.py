@@ -26,7 +26,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.main import _covered, _not_this_surface  # noqa: E402
+from app.services import drawing  # noqa: E402
 from app.services.geometry_cache import load_geometry  # noqa: E402
 from app.pipeline import countertop, labels, render, scan, slab_edge, straighten  # noqa: E402
 from app.pipeline.labels import COUNTERTOP  # noqa: E402
@@ -68,7 +68,7 @@ def _row(images: list[np.ndarray], texts: list[str], height: int = 520) -> np.nd
 def render_counters(photo, room_scan, geo, texture, spec: countertop.SlabSpec) -> np.ndarray:
     """The photo with every countertop of the scan laid, as the compose lays it."""
     lines = straighten.photo_lines(photo)
-    covered = _covered(room_scan.labels, photo.shape[:2])
+    covered = drawing.covered(room_scan.labels, photo.shape[:2])
     tiled = np.zeros(photo.shape[:2], bool)
     out = photo.copy()
 
@@ -81,7 +81,7 @@ def render_counters(photo, room_scan, geo, texture, spec: countertop.SlabSpec) -
         faces = [s for s in room_scan.surfaces if s.kind == "counter_edge" and countertop.top_id_of(s.id) == top.id]
         out = countertop.render_worktop(out, photo, top, faces, spec, draw, label_map=room_scan.labels,
                                         geo=geo, lines=lines, tiled=tiled, covered=covered,
-                                        not_this=lambda k: _not_this_surface(room_scan.labels, k))
+                                        not_this=lambda k: drawing.not_this_surface(room_scan.labels, k))
     return out
 
 

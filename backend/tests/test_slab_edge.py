@@ -169,18 +169,19 @@ def _straightened_band(surface, labels, photo):
     """The band's alpha as the render sees it (straightened at render time)."""
     from app.pipeline import straighten
 
-    from .render_cases import _not_this_surface
+    from app.services import drawing
 
     lines = straighten.photo_lines(photo)
     return straighten.straighten_alpha(surface.alpha, photo, lines,
-                                       _not_this_surface(labels, surface.kind))
+                                       drawing.not_this_surface(labels, surface.kind))
 
 
 def _rendered_band(surface, labels, photo):
     """The band's alpha as the render used it (the slab's thickness, not the scan's)."""
-    from app.main import DEFAULT_THICKNESS_MM, _band_alpha
+    from app.products import DEFAULT_THICKNESS_MM
+    from app.services import drawing
 
-    band = _band_alpha(surface, DEFAULT_THICKNESS_MM, photo, labels)
+    band = drawing.band_alpha(surface, DEFAULT_THICKNESS_MM, photo, labels)
     assert band is not None
     return band
 

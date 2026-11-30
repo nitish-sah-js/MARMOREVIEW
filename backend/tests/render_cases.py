@@ -23,8 +23,8 @@ import numpy as np
 
 # The compose's own render order and helpers, imported, not copied: a copy here went on
 # passing while the real one changed (the copies had the safety margin written in as 1).
-from app.main import _RENDER_ORDER as RENDER_ORDER
-from app.main import _covered, _not_this_surface
+from app.services.drawing import RENDER_ORDER
+from app.services import drawing
 from app.pipeline import countertop, render, scan, straighten
 from app.pipeline.texture import build_texture
 
@@ -105,7 +105,7 @@ def render_case(name: str, edge_profile: str | None = None, thickness_mm: float 
     result = scan.scan_room(s.image, s.labels, geo, s.f, refiner=None)
     photo = s.image.copy()
     lines = straighten.photo_lines(photo)
-    covered = _covered(result.labels, photo.shape[:2])
+    covered = drawing.covered(result.labels, photo.shape[:2])
     out = photo
     marble = make_marble(seed=1)
     textures = {}
@@ -130,10 +130,10 @@ def render_case(name: str, edge_profile: str | None = None, thickness_mm: float 
             out = countertop.render_worktop(out, photo, surf, faces, spec, draw,
                                             label_map=result.labels, geo=geo, lines=lines,
                                             tiled=tiled, covered=covered,
-                                            not_this=lambda kind: _not_this_surface(result.labels, kind))
+                                            not_this=lambda kind: drawing.not_this_surface(result.labels, kind))
             continue
         alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
-                                            _not_this_surface(result.labels, surf.kind))
+                                            drawing.not_this_surface(result.labels, surf.kind))
         out = draw(out, surf, alpha, 1.0, covered)
         tiled |= alpha >= 0.5
     return out, [x.id for x in result.surfaces]

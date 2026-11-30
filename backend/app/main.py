@@ -34,6 +34,7 @@ from .pipeline import (band, config, countertop, coverage, depth, faces, geometr
 from .pipeline.render import SRGB_GAMMA, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
+from .services import drawing
 from .services import selections
 from .services import scaling
 from .services import geometry_cache
@@ -362,143 +363,6 @@ def surface_selection(room_id: str, surface_id: str):
 # ------------------------------------------------------------------ render
 
 
-@lru_cache(maxsize=8)
-def _photo_lines(image_name: str) -> np.ndarray:
-    """The room photo's straight edges, which surface edges snap to (cached per photo)."""
-    return straighten.photo_lines(storage.load_image("rooms", image_name))
-
-
-def _not_this_surface(label_map: np.ndarray | None, kind: str) -> np.ndarray | None:
-    """Pixels a straightened edge without the photo's evidence may not tile more than the
-    surface already does: the scan's objects (and countertops, for floors and walls), with
-    their safety margin, as the surfaces were cut."""
-    if label_map is None:
-        return None
-    codes = [labels.OBJECT] if kind in ("countertop", "counter_edge") else [labels.OBJECT, labels.COUNTERTOP]
-    k = 2 * coverage.SAFETY_PX + 1
-    return cv2.dilate(np.isin(label_map, codes).astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
-
-
-def _corners(room_scan, shape, shift_mm: float = 0.0) -> dict[str, list[dict]]:
-    """Where two arms of the same worktop meet, per worktop (`countertop.corners_of`)."""
-    arms: dict[str, list] = {}
-    for s in room_scan.surfaces:
-        top_id = countertop.top_id_of(s.id) if s.kind == "counter_edge" else None
-        if top_id and countertop.has_geometry(s):
-            arms.setdefault(top_id, []).append(s)
-    out: dict[str, list[dict]] = {}
-    for top_id, group in arms.items():
-        top = next((s for s in room_scan.surfaces if s.id == top_id), None)
-        found = countertop.corners_of(top.alpha >= 0.5 if top is not None else None, group, shape, shift_mm)
-        if found:
-            out[top_id] = found
-    return out
-
-
-def _covered(label_map: np.ndarray | None, shape) -> np.ndarray | None:
-    """Pixels the scan calls objects: where a surface still covers them, the user tiled over
-    the object ("add"), and its lighting must come from the surface around it."""
-    if label_map is None or label_map.shape != tuple(shape):
-        return None
-    return label_map == labels.OBJECT
-
-
-def _band_alpha(surf: scan.ScanSurface, thickness_mm: float, photo: np.ndarray,
-                label_map: np.ndarray | None, geo: depth.RoomGeometry | None = None,
-                overhang_mm: float = DEFAULT_OVERHANG_MM,
-                profile: str = DEFAULT_EDGE_PROFILE) -> np.ndarray | None:
-    """A countertop's front face for a slab of this thickness (`countertop.build_slab`).
-
-    The thickness is the product's, not the room's, so the band is computed when
-    the room is composed: the scan keeps the geometry of the seam (the top's
-    plane, the face's plane, the gravity and the arm's columns) and the band
-    follows from it. With the room's points (`geo`) only what stands in front of
-    the face cuts it.
-
-    None for the scans made before the geometry was kept: they keep the band
-    they were made with.
-    """
-    slab = countertop.build_slab(surf, countertop.SlabSpec(thickness_mm, overhang_mm, profile),
-                                 photo, geo, label_map)
-    return None if slab is None else slab["band"]
-
-
-@dataclass
-class _HandFace:
-    """A front face of a countertop drawn by hand: what the slab is built from
-    (the same geometry a scanned face keeps), and the plane its texture lies on."""
-
-    id: str
-    edge: dict
-    plane: geometry.Plane
-    offset_mm: tuple[float, float]
-    kind: str = "counter_edge"
-    alpha: np.ndarray | None = None
-
-
-def _hand_faces(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geometry.Plane,
-                thickness_mm: float, f: float) -> list[_HandFace]:
-    """The slab's faces below a countertop the customer drew by hand.
-
-    The selection's front edge (its lowest row per column) is split into
-    straight runs - one per arm of an L - and each run gives a vertical face
-    plane: the boundary is back-projected onto the top's plane (which is well
-    conditioned) and a vertical plane is fitted through it. The depth is no
-    help here: a face seen edge-on scatters over centimetres.
-
-    Each face carries the geometry a scanned face keeps (`ScanSurface.edge`), so
-    the slab - its thickness, overhang and profile - is built the same way.
-    """
-    geo = geometry_cache.load_geometry(room.id)
-    if geo is None:
-        return []
-    pts = geometry.sample_points(geo.points, geo.valid, geo.stride, mask, erode=False)
-    if len(pts) < 30:
-        return []
-    fit = geometry.fit_plane(pts)
-    if fit is None:
-        return []
-    top_normal, top_distance, _ = fit
-    down = top_normal  # a worktop's plane is horizontal: its normal is the gravity
-    cols, rows = slab_edge.front_boundary(mask)
-    if not len(cols):
-        return []
-    rng = np.random.default_rng(0)
-    runs = slab_edge.straight_runs(np.column_stack([cols, rows]).astype(np.float64), rng)
-    h, w = img.shape[:2]
-    cx, cy = w / 2, h / 2
-    out = []
-    for run in runs:
-        run_cols = np.unique(run[:, 0].astype(int))
-        if len(run_cols) < 30:
-            continue
-        face = slab_edge.face_from_boundary(run[:, 1].astype(np.float64), run_cols.astype(np.float64),
-                                            top_normal, top_distance, f, cx, cy, down)
-        if face is None:
-            continue
-        normal, distance = face
-        band = slab_edge.band_alpha(top_normal, top_distance, normal, distance, run_cols,
-                                    (h, w), f, cx, cy, down, thickness_mm)
-        if not band.any():
-            continue
-        plane = geometry.plane_from_fit(img, band >= 0.5, "wall", f, normal, distance,
-                                        down=down, min_edge_px=geometry.MIN_EDGE_QUAD_PX)
-        if plane is None:
-            continue
-        edge = {"top_normal": [float(v) for v in top_normal], "top_distance": float(top_distance),
-                "face_normal": [float(v) for v in normal], "face_distance": float(distance),
-                "down": [float(v) for v in down], "focal_px": float(f),
-                "col_ranges": slab_edge.column_ranges(run_cols)}
-        # the face's grid starts on its own seam (the top's grid origin, a corner of
-        # its quad, is not on this face: carried over, it landed kilometres away)
-        A = np.array([top_normal, normal], np.float64)
-        seam_point = np.linalg.lstsq(A, np.array([top_distance, distance]), rcond=None)[0]
-        q = np.linalg.inv(plane.homography()) @ (geometry.intrinsics(f, w, h) @ seam_point)
-        offset = (float(q[0] / q[2]), float(q[1] / q[2]))
-        out.append(_HandFace(f"hand-edge{len(out) + 1}", edge, plane, offset))
-    return out
-
-
 @app.post("/api/render")
 def render(body: schemas.RenderIn, request: Request,
            user: User | None = Depends(auth.current_user)):
@@ -522,9 +386,9 @@ def render(body: schemas.RenderIn, request: Request,
     # The selection's edge softened like render_surface does, then its straight runs straightened.
     room_labels = scan.load_labels(body.room_id)
     alpha = straighten.straighten_alpha(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.8), img,
-                                        _photo_lines(room.image), _not_this_surface(room_labels, "floor"))
+                                        drawing.photo_lines(room.image), drawing.not_this_surface(room_labels, "floor"))
     shading, shading_key = intrinsic.load_shading(body.room_id), intrinsic.shading_key(body.room_id)
-    covered = _covered(room_labels, mask.shape)
+    covered = drawing.covered(room_labels, mask.shape)
     finish = body.finish or marble_finish
 
     def draw(img_, surf, alpha_, gain, cov):
@@ -533,7 +397,7 @@ def render(body: schemas.RenderIn, request: Request,
                               shading_key=shading_key, covered=cov, shading_gain=gain,
                               object_is_surface=surf.kind != "counter_edge")
 
-    top = _HandFace("hand", {}, plane, (0.0, 0.0), kind="countertop", alpha=alpha)
+    top = drawing.HandFace("hand", {}, plane, (0.0, 0.0), kind="countertop", alpha=alpha)
     # A countertop drawn by hand gets its slab too, as the automatic scan gives it:
     # the front edge, the face below it and the light on it - the same slab model.
     if body.surface == "countertop" and config.slab_edge_enabled():
@@ -546,7 +410,7 @@ def render(body: schemas.RenderIn, request: Request,
         focal = geo.focal_px if geo is not None else room.focal_px
         # the faces are fitted in the model's mm, the slab is the product's: real mm
         faces = [roomscale.scaled_surface(f, k)
-                 for f in _hand_faces(room, img, mask, plane, spec.thickness_mm / k, focal)]
+                 for f in drawing.hand_faces(room, img, mask, plane, spec.thickness_mm / k, focal)]
         out = countertop.render_worktop(img, img, top, faces, spec, draw, label_map=room_labels,
                                         geo=roomscale.scaled_geometry(geo, k), covered=covered,
                                         straighten_top=False)
@@ -562,7 +426,6 @@ def render(body: schemas.RenderIn, request: Request,
 
 # Products are offered per surface (Marble.surfaces); a countertop slab also covers its front edge.
 _PRODUCT_SURFACE = {"floor": "floor", "wall": "wall", "countertop": "countertop", "counter_edge": "countertop"}
-_RENDER_ORDER = {"floor": 0, "wall": 1, "countertop": 2, "counter_edge": 2}
 
 
 @app.post("/api/rooms/{room_id}/compose")
@@ -609,13 +472,13 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
                     continue  # an edge listed both directly and with its top
                 seen.add(x)
                 jobs.append((i, surf))
-    jobs.sort(key=lambda job: _render_key(job[1]))  # stable: floor, walls, clad objects, countertops
+    jobs.sort(key=lambda job: drawing.render_key(job[1]))  # stable: floor, walls, clad objects, countertops
 
     out = storage.load_image("rooms", room.image)
     photo = out.copy()
-    lines = _photo_lines(room.image)
+    lines = drawing.photo_lines(room.image)
     shading, shading_key = intrinsic.load_shading(room_id), intrinsic.shading_key(room_id)
-    covered = _covered(room_scan.labels, out.shape[:2])
+    covered = drawing.covered(room_scan.labels, out.shape[:2])
     geo = geometry_cache.room_geometry(room_id)
     t0 = time.perf_counter()
     spent = [0.0] * len(body.layers)
@@ -634,7 +497,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     # closed (`level.join_walls`) and their seam put on their corner
     # (`level.corner_seams`), before any of them is drawn.
     wall_alpha = {surf.id: straighten.straighten_alpha(surf.alpha, photo, lines,
-                                                       _not_this_surface(room_scan.labels, surf.kind))
+                                                       drawing.not_this_surface(room_scan.labels, surf.kind))
                   for _, surf in jobs if surf.kind == "wall" and not surf.group}
     hand_walls = {x.id for x in room_scan.surfaces if x.id in wall_alpha and x.source == "hand"}
     if len(wall_alpha) > 1 and hand_walls:
@@ -656,7 +519,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
         def draw(img, surf, alpha, gain, cov):
             light = group_light.get(getattr(surf, "group", None), (None, 1.0))
             plane, origin = frames.get(surf.id, (surf.plane, surf.offset_mm))
-            for marble_id, part in _parts(surf, alpha, layer.marble_id):
+            for marble_id, part in drawing.parts(surf, alpha, layer.marble_id):
                 texture, marble_finish = product_texture(marble_id, layer.layout, layer.grout_mm,
                                                   layer.grout_color.lower())
                 img = render_surface(img, part, plane, texture, layer.finish or marble_finish,
@@ -684,7 +547,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
             out = countertop.render_worktop(
                 out, photo, top, faces, spec, draw_with(i), render_top=render_top,
                 label_map=room_scan.labels, geo=geo_real, lines=lines, tiled=tiled, covered=covered,
-                not_this=lambda kind: _not_this_surface(room_scan.labels, kind))
+                not_this=lambda kind: drawing.not_this_surface(room_scan.labels, kind))
             done.update(s.id for s in faces)
             if render_top:
                 done.add(top.id)
@@ -696,7 +559,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
             alpha = wall_alpha.get(surf.id)
             if alpha is None:  # the floor
                 alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
-                                                    _not_this_surface(room_scan.labels, surf.kind))
+                                                    drawing.not_this_surface(room_scan.labels, surf.kind))
             out = draw_with(i)(out, surf, alpha, 1.0, covered)
             tiled |= alpha >= 0.5
             done.add(surf.id)
@@ -709,26 +572,6 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     name = f"{storage.new_id()}.jpg"
     storage.save_image("renders", name, out)
     return {"image_url": storage.url("renders", name)}
-
-
-def _parts(surf: scan.ScanSurface, alpha: np.ndarray, layer_marble: str) -> list[tuple[str, np.ndarray]]:
-    """(marble id, alpha) to render for a surface: the whole surface with the layer's tile,
-    or with split lines each part with its own tile (none: left out; not set, or a tile
-    since deleted: the layer's)."""
-    if not surf.splits:
-        return [(layer_marble, alpha)]
-    out = []
-    for key, part in partition.part_alphas(alpha, surf.splits).items():
-        marble_id = surf.parts.get(key, layer_marble)
-        if marble_id is None:
-            continue  # "no tile": the photo stays
-        if marble_id != layer_marble:
-            with session() as s:
-                if s.get(Marble, marble_id) is None:
-                    log.warning("compose: part %s of %s has a deleted tile; using the layer's", key, surf.id)
-                    marble_id = layer_marble
-        out.append((marble_id, part))
-    return out
 
 
 @app.put("/api/rooms/{room_id}/scan/surfaces/{surface_id}/splits")
@@ -818,12 +661,6 @@ GROUP_WALL_MIN_PX = 200  # ... and how much of that wall must be there
 GROUP_GAIN = (0.7, 1.3)  # how much darker / brighter (linear light) than that wall an object is drawn
 
 
-def _render_key(surf) -> tuple[int, int]:
-    """The order surfaces are drawn in: floor, walls, countertops; the faces of a clad
-    object after the plain walls (the wall behind the object must not cover it)."""
-    return _RENDER_ORDER[surf.kind], 1 if getattr(surf, "group", None) else 0
-
-
 @dataclass
 class _Clad:
     sel: np.ndarray  # the object's alpha, straightened once
@@ -868,9 +705,9 @@ def _clad_faces(room: Room, img: np.ndarray, mask: np.ndarray, geo: depth.RoomGe
     h, w = mask.shape
     K = geometry.intrinsics(f, w, h)
     sel = straighten.straighten_alpha(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.8), img,
-                                      _photo_lines(room.image))
+                                      drawing.photo_lines(room.image))
     down, floor = geometry_cache.room_down(room.id, geo)
-    lines = _photo_lines(room.image)
+    lines = drawing.photo_lines(room.image)
     found = faces.split_faces(sel, geo, down,
                               usable=lambda n, d, m: _face_plane(img, m, n, d, f, down, None) is not None,
                               image_bgr=img, lines=lines)
@@ -998,7 +835,7 @@ def _save_clad(room_scan: scan.RoomScan, body: schemas.ScanSurfaceIn, clad: _Cla
         label = f"{box_label} {face.role}" + ("" if seen[face.role] == 1 else f" {seen[face.role]}")
         surfaces.append(scan.ScanSurface(f"wall-{n}", "wall", label, plane, offset, face.alpha,
                                          source="hand", group=group))
-    surfaces.sort(key=_render_key)  # stable: keeps the scan's order per kind
+    surfaces.sort(key=drawing.render_key)  # stable: keeps the scan's order per kind
     return group, replaced
 
 
@@ -1108,7 +945,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
             geo = geometry_cache.load_geometry(room.id)
             focal = geo.focal_px if geo is not None else room.focal_px
             img = storage.load_image("rooms", room.image)
-            for j, face in enumerate(_hand_faces(room, img, mask, plane, layout.SLAB_BAND_MM, focal)):
+            for j, face in enumerate(drawing.hand_faces(room, img, mask, plane, layout.SLAB_BAND_MM, focal)):
                 band = slab_edge.band_alpha(np.array(face.edge["top_normal"]), face.edge["top_distance"],
                                             np.array(face.edge["face_normal"]), face.edge["face_distance"],
                                             slab_edge.columns_from_ranges(face.edge["col_ranges"]),
@@ -1118,7 +955,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
                 surfaces.append(scan.ScanSurface(
                     f"{sid}-edge" + ("" if j == 0 else str(j + 1)), "counter_edge", f"{top_label} edge",
                     face.plane, face.offset_mm, band, edge=face.edge, source="hand"))
-        surfaces.sort(key=_render_key)  # stable: keeps the scan's order per kind
+        surfaces.sort(key=drawing.render_key)  # stable: keeps the scan's order per kind
         if rescaled:
             scaling.set_room_scale(room_id, k, room_scan)
         scan.save_scan(room_id, room_scan)
