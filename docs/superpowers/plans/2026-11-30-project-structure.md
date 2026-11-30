@@ -13,8 +13,7 @@
 ## Status (2026-11-30)
 
 - **All five phases are done**, on branch `project-structure` (`main` is untouched,
-  nothing is pushed). What is left is not code: the browser click-through below, and the
-  owner's merge.
+  nothing is pushed). What is left is the owner's merge.
 - Phase 4 result: `docs/PROJECT.md` is the one page (227 lines), kept true by
   `backend/tests/test_project_doc.py`; the README's layout section points at it. One-off
   reports (`vulture` over `backend/app`, `knip` over `frontend/src`, neither installed in
@@ -52,19 +51,45 @@
   - `scripts/edge_acceptance.py` is documented nowhere.
   - `BlobStore.exists` (`storage.py`) has no caller since `storage.file_exists` went; it
     is part of the interface a bucket store would implement, so it was left.
-- The browser click-through is still owed. This machine has no Chrome, the Claude
-  extension is not installed in Brave or Edge, and Interceptor has no test profile, so
-  no sanctioned browser could be driven.
+- **Clicked through in a real browser** (Chrome with the Claude extension, 2026-11-30)
+  against a throwaway server: scratch storage, an empty settings file, one scanned real
+  room copied in, test accounts made for the run, all deleted afterwards. Every request
+  named here was read from the browser's network log:
+  - Profile save: `PATCH /api/auth/me` 200, "Saved.", the new shop name survives a reload.
+  - Admin: deactivate and make-admin are each `PATCH /api/admin/sellers/{id}` 200 and the
+    row updates.
+  - Seller: sign up, add a product with a photo, *See it in a room* (`#tile=`).
+  - Room view from a room link: the compose draws floor and walls, before / after slider.
+  - Split editor: draw a line, drag an end past the other (the parts keep their numbers),
+    Ctrl+Z twice, Ctrl+Y twice; every `PUT .../splits` 200 and the picture follows.
+  - Fix a surface: the chooser asks which wall; the editor opens on the scan's outline
+    (`/selection`); a cut loop with Snap off; Ctrl+Z and Ctrl+Y move Undo / Redo.
+  - The save that answers late: with the save's answer held back 6 s, *Back to my room*
+    was pressed 0.5 s after *Use this surface*; the room view still took the result and
+    drew again (the Phase 3 defect, now seen fixed in the page).
+  - An ended session: a profile save answered 401 and the page went to the sign-in page;
+    so did the admin page when its six lists answered 401.
+  - The same photo twice: every photo input is empty after a choice, and the same room
+    photo uploaded twice made two `POST /api/rooms`.
+  - A visitor's own tile (*Try my own tile*) and a room link opened with it.
+  - No console error on any of these pages.
+- Not checked in the browser: a phone-width layout (the window would not resize; no CSS
+  file changed in this plan), the countertop's slab controls, the Edge tool, deleting
+  with the crosses, the benchmark button.
+- Found while clicking, both older than this plan (same code in the baseline commit), left
+  for the owner:
+  - A room link opened by someone who can see no tile shows the empty catalogue and no
+    reason: the message ("This room link needs a tile we can't see") is set, then cleared
+    by the catalogue's own refresh when the sign-in state arrives. An admin with no
+    products of their own cannot open a room from the admin page's *Open* link.
+  - The visitor's *Sign in* link in the top bar wraps onto two lines.
 - Phase 3 result: `src/api/`, `src/lib/`, `src/hooks/`; the app's state is one tested
   reducer; no page or component calls the API and no page passes 500 lines
   (`src/__tests__/layers.test.ts`). RoomView 826 lines to 440, SellerConsole 785 to 392,
   Visualize 767 to 384, Admin 352 to 247, App 263 to 123. 143 frontend tests pass (116
   before the phase), every earlier page test with its assertions unchanged.
-- **Not verified in a browser.** No test browser was connected for any of this work. The
-  split editor's Undo / Redo / line dragging has no unit tests (`CLAUDE.md` says so), and
-  the page logic moved into hooks; the move is verbatim (every original line is still in
-  the page or its hook), but a click-through of the room view, the split editor and Fix a
-  surface is owed before this branch is merged.
+- Phase 3 was not verified in a browser when it was written (none was connected); the
+  click-through above was done afterwards, on the finished branch.
 - Phase 3 rulings:
   - One hook per page (`useRoomView`, `useVisualize`, `useSellerConsole`, `useAdmin`), each
     the page's logic moved verbatim, not the smaller hooks the plan named
