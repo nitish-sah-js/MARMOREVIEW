@@ -33,7 +33,8 @@ import numpy as np
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-from app import main as app_main, models, storage  # noqa: E402
+from app import models, storage  # noqa: E402
+from app.api import compose as room_view  # noqa: E402
 from app import schemas  # noqa: E402
 from app.pipeline import intrinsic, scan  # noqa: E402
 
@@ -90,9 +91,9 @@ def _admin():
 def _compose(room_id: str, layers: list[schemas.ComposeLayer], shading, shading_key) -> tuple[np.ndarray, float]:
     body = schemas.ComposeIn(layers=layers)
     started = time.perf_counter()
-    with patch.object(app_main.intrinsic, "load_shading", return_value=shading), \
-         patch.object(app_main.intrinsic, "shading_key", return_value=shading_key):
-        result = app_main.compose(room_id, body, _NoCookies(), _admin())
+    with patch.object(intrinsic, "load_shading", return_value=shading), \
+         patch.object(intrinsic, "shading_key", return_value=shading_key):
+        result = room_view.compose(room_id, body, _NoCookies(), _admin())
     elapsed = time.perf_counter() - started
     name = Path(result["image_url"]).name
     return storage.load_image("renders", name), elapsed

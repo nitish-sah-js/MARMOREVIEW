@@ -40,7 +40,8 @@ sys.path.insert(0, str(BACKEND))
 from starlette.requests import Request  # noqa: E402
 from sqlmodel import select  # noqa: E402
 
-from app import main as app_main, models, storage  # noqa: E402
+from app import models, storage  # noqa: E402
+from app.api import compose as room_view  # noqa: E402
 from app import schemas  # noqa: E402
 from app.pipeline import band, scan  # noqa: E402
 
@@ -55,7 +56,7 @@ def _compose(room_id: str, layers: list, user, band_on: bool) -> np.ndarray:
     os.environ["MARBLE_BAND"] = "on" if band_on else "off"
     try:
         body = schemas.ComposeIn(layers=layers)
-        res = app_main.compose(room_id, body, Request({"type": "http", "headers": []}), user)
+        res = room_view.compose(room_id, body, Request({"type": "http", "headers": []}), user)
     finally:
         if old is None:
             os.environ.pop("MARBLE_BAND", None)

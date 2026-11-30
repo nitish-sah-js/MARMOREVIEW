@@ -13,18 +13,16 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
-from functools import lru_cache
-from typing import Literal, get_args
+from datetime import timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlmodel import select
 
-from . import auth, seller_training, storage
-from .models import Event, Marble, SavedTile, User, session
-from .pipeline.texture import build_texture
-from .products import (clear_textures, DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
+from .. import auth, seller_training, storage
+from ..models import Event, Marble, SavedTile, User, session
+from ..products import (clear_textures, DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
                        EDGE_PROFILES, EdgeProfile, Finish, MIN_SOURCE_PX_PER_MM, OVERHANG_MM,
                        THICKNESS_MM)
 
@@ -68,7 +66,7 @@ def _source_px_per_mm(image, width_mm: float, height_mm: float) -> float:
     The texture is cropped to the slab's proportions first, so this is the
     resolution the renderer really works with.
     """
-    from .pipeline.texture import crop_to_aspect
+    from ..pipeline.texture import crop_to_aspect
 
     cropped = crop_to_aspect(image, width_mm / max(height_mm, 1e-6))
     return float(cropped.shape[1] / max(width_mm, 1e-6))

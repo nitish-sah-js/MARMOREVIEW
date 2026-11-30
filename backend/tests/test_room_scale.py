@@ -29,18 +29,18 @@ def _mm_per_px(plane, at) -> float:
 def _drawn(client, monkeypatch, rid, marble_id, sid):
     """[(alpha, plane)] of every piece the room view draws for a surface, in order (a
     countertop: its top, then its front faces)."""
-    from app import main
+    from app.api import compose as room_view
 
     calls = []
-    real = main.render_surface
+    real = room_view.render_surface
 
     def spy(img, alpha, plane, *a, **kw):
         calls.append((alpha.copy(), plane))
         return real(img, alpha, plane, *a, **kw)
 
-    monkeypatch.setattr(main, "render_surface", spy)
+    monkeypatch.setattr(room_view, "render_surface", spy)
     r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(marble_id, [sid])]})
-    monkeypatch.setattr(main, "render_surface", real)
+    monkeypatch.setattr(room_view, "render_surface", real)
     assert r.status_code == 200, r.text
     assert calls, f"{sid} was not drawn"
     return calls
@@ -218,18 +218,18 @@ def test_without_depth_a_typed_width_is_the_surfaces_own(client):
 def test_the_editors_preview_is_the_room_after_the_save(client, monkeypatch):
     """The Result tab of Fix a surface draws the surface at the width typed; unset, at
     the room's own size for the yellow area, whatever rounded number the field holds."""
-    from app import main
+    from app.api import editor
 
     rid, marble, at = _room(client, monkeypatch)
     sel = client.post(f"/api/rooms/{rid}/scan/surfaces/floor/selection").json()
     planes = []
-    real = main.render_surface
+    real = editor.render_surface
 
     def spy(img, alpha, plane, *a, **kw):
         planes.append(plane)
         return real(img, alpha, plane, *a, **kw)
 
-    monkeypatch.setattr(main, "render_surface", spy)
+    monkeypatch.setattr(editor, "render_surface", spy)
     body = {"room_id": rid, "mask_id": sel["mask_id"], "marble_id": marble, "quad": sel["quad"],
             "quad_width_mm": sel["quad_width_mm"] * 1.3, "quad_height_mm": sel["quad_height_mm"] * 1.3,
             "surface": "floor"}

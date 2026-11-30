@@ -18,8 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlmodel import select
 
-from . import auth, storage
-from .models import User, session
+from .. import auth, storage
+from ..models import User, session
 
 router = APIRouter()
 

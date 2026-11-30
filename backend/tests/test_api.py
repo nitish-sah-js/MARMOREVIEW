@@ -1978,10 +1978,10 @@ def test_remove_surface_without_training_log(client, monkeypatch):
 
 
 def _spy_on_the_band(monkeypatch):
-    from app import main
+    from app.pipeline import band
 
     calls = []
-    real = main.band.retone
+    real = band.retone
 
     def spy(render, photo, label_map, tiled, codes):
         out = real(render, photo, label_map, tiled, codes)
@@ -1989,7 +1989,7 @@ def _spy_on_the_band(monkeypatch):
                       "codes": set(codes)})
         return out
 
-    monkeypatch.setattr(main.band, "retone", spy)
+    monkeypatch.setattr(band, "retone", spy)
     return calls
 
 
