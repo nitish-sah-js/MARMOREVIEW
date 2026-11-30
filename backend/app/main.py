@@ -34,6 +34,7 @@ from .pipeline import (band, config, countertop, coverage, depth, faces, geometr
 from .pipeline.render import SRGB_GAMMA, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
+from .services import selections
 from .services import scaling
 from .services import geometry_cache
 from .services import scanning
@@ -277,57 +278,8 @@ def segment_room(room_id: str, body: schemas.SegmentIn):
     log.info("segment %s via %s in %.2fs", room_id, seg.name, time.perf_counter() - t)
     if not mask.any():
         raise HTTPException(422, "could not find a surface at that point, try another spot")
-    return _selection(room, img, mask, body.surface, seg.name,
+    return selections.selection(room, img, mask, body.surface, seg.name,
                       {"origin": "clicks", "surface": body.surface})
-
-
-def _save_mask(room_id: str, mask: np.ndarray, record: dict) -> str:
-    """Store a selection mask and its record (`masks/{id}.json`: where it came from;
-    loop edits name their `parent`, so a saved surface can tell what the user changed)."""
-    mask_id = storage.new_id()
-    storage.save_image("masks", f"{mask_id}.png", mask.astype(np.uint8) * 255)
-    storage.path("masks", f"{mask_id}.json").write_text(
-        json.dumps({**record, "room_id": room_id}), encoding="utf-8")
-    return mask_id
-
-
-def _selection(room: Room, img: np.ndarray, mask: np.ndarray, surface: str, segmenter: str,
-               record: dict) -> dict:
-    """Store the mask and estimate its plane: the selection as the editor gets it."""
-    mask_id = _save_mask(room.id, mask, record)
-    geo = geometry_cache.load_geometry(room.id)
-    points = geometry.sample_points(geo.points, geo.valid, geo.stride, mask) if geo else None
-    plane = geometry.auto_plane(
-        img, mask, surface, room.focal_px,
-        focal_known=room.focal_source != "default", points=points,
-    )
-    if plane.focal_px and room.focal_source == "default" and plane.focal_px != room.focal_px:
-        # Vanishing points measured the focal length: keep it for this room's later edits.
-        with session() as s:
-            r = s.get(Room, room.id)
-            r.focal_px, r.focal_source = plane.focal_px, "vanishing"
-            s.add(r)
-            s.commit()
-    log.info("plane %s via %s (f=%.0f)", room.id, plane.source, plane.focal_px or room.focal_px)
-    return _selection_block(mask_id, mask, segmenter, plane, room.focal_px, scaling.room_scale(room))
-
-
-def _selection_block(mask_id: str, mask: np.ndarray, segmenter: str, plane: geometry.Plane,
-                     focal_px: float, scale: float = 1.0) -> dict:
-    """A selection as the editor gets it. `plane` is in the model's mm; the sizes the
-    customer reads are in the room's scale (`scale`)."""
-    plane = roomscale.scaled_plane(plane, scale)
-    source = plane.source if plane.source in ("points", "vanishing", "fallback") else "manual"
-    return {
-        "mask_id": mask_id,
-        "overlay": _overlay_png(mask),
-        "segmenter": segmenter,
-        "quad": plane.quad.round(2).tolist(),
-        "quad_width_mm": round(plane.width_mm, 1),
-        "quad_height_mm": round(plane.height_mm, 1),
-        "geometry_source": source,
-        "focal_px": round(plane.focal_px or focal_px, 1),
-    }
 
 
 @app.post("/api/rooms/{room_id}/segment/loop")
@@ -337,7 +289,7 @@ def segment_loop(room_id: str, body: schemas.LoopIn):
     room = scanning.find_room(room_id)
     if body.mode != "redraw" and not body.base_mask_id:
         raise HTTPException(400, f"{body.mode} needs the selection to change (base_mask_id)")
-    base = _load_mask(room, body.base_mask_id) if body.base_mask_id else None
+    base = selections.load_mask(room, body.base_mask_id) if body.base_mask_id else None
     img = storage.load_image("rooms", room.image)
     seg = get_segmenter()
     try:
@@ -350,7 +302,7 @@ def segment_loop(room_id: str, body: schemas.LoopIn):
                             else "that would remove the whole selection")
     record = {"origin": "loop", "parent": body.base_mask_id, "mode": body.mode, "surface": body.surface,
               "snap": body.snap, "polygon": [[round(x, 1), round(y, 1)] for x, y in body.polygon]}
-    return _selection(room, img, mask, body.surface, seg.name, record)
+    return selections.selection(room, img, mask, body.surface, seg.name, record)
 
 
 @app.post("/api/rooms/{room_id}/segment/edge")
@@ -359,7 +311,7 @@ def segment_edge(room_id: str, body: schemas.EdgeIn):
     straight (trimmed past it, gaps up to it filled; `lasso.apply_edge`). Stored like a
     loop edit (record mode "edge"), so a saved surface keeps what it filled."""
     room = scanning.find_room(room_id)
-    base = _load_mask(room, body.base_mask_id)
+    base = selections.load_mask(room, body.base_mask_id)
     try:
         mask = lasso.apply_edge(base, body.line)
     except ValueError as e:
@@ -373,7 +325,7 @@ def segment_edge(room_id: str, body: schemas.EdgeIn):
     record = {"origin": "loop", "parent": body.base_mask_id, "mode": "edge", "surface": body.surface,
               "snap": False, "polygon": [[round(x1, 1), round(y1, 1)], [round(x2, 1), round(y2, 1)]]}
     # The segmenter's name as for any selection (the editor shows it; the edge used no model).
-    return _selection(room, storage.load_image("rooms", room.image), mask, body.surface,
+    return selections.selection(room, storage.load_image("rooms", room.image), mask, body.surface,
                       get_segmenter().name, record)
 
 
@@ -395,7 +347,7 @@ def surface_selection(room_id: str, surface_id: str):
                 mask |= x.alpha >= scan.ALPHA_ON
     if not mask.any():
         raise HTTPException(422, f"{surf.label} has no visible area")
-    mask_id = _save_mask(room_id, mask, {"origin": "scan", "surface_id": surface_id, "surface": surf.kind})
+    mask_id = selections.save_mask(room_id, mask, {"origin": "scan", "surface_id": surface_id, "surface": surf.kind})
     plane = surf.plane
     if surf.source == "hand" and not surf.group and plane.source == "quad":
         # A surface made by hand: the size the room gives its yellow area is the one it
@@ -404,118 +356,10 @@ def surface_selection(room_id: str, surface_id: str):
         model = scaling.measure(room, surf.kind, mask, plane.quad)
         if model is not None:
             plane = roomscale.resized(plane, model)
-    return _selection_block(mask_id, mask, get_segmenter().name, plane, room.focal_px, scaling.room_scale(room))
-
-
-def _overlay_png(mask: np.ndarray) -> str:
-    rgba = np.zeros((*mask.shape, 4), np.uint8)
-    rgba[mask] = (255, 140, 30, 110)  # BGRA: blue-ish tint
-    ok, buf = cv2.imencode(".png", rgba)
-    return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode()
+    return selections.selection_block(mask_id, mask, get_segmenter().name, plane, room.focal_px, scaling.room_scale(room))
 
 
 # ------------------------------------------------------------------ render
-
-
-def _load_mask(room: Room, mask_id: str) -> np.ndarray:
-    """A stored selection mask (bool) of this room; 404 / 400 if unusable."""
-    try:
-        mask = storage.load_image("masks", f"{mask_id}.png", cv2.IMREAD_GRAYSCALE) > 127
-    except FileNotFoundError:
-        raise HTTPException(404, "mask not found, select the surface again")
-    record = _mask_record(mask_id)
-    if mask.shape != (room.height, room.width) or record.get("room_id", room.id) != room.id:
-        raise HTTPException(400, "mask does not belong to this room")
-    return mask
-
-
-def _mask_record(mask_id: str) -> dict:
-    """A mask's record (see `_save_mask`); {} for masks stored without one."""
-    p = storage.path("masks", f"{mask_id}.json")
-    try:
-        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-    except (OSError, ValueError):
-        return {}
-
-
-MAX_EDITS = 200  # a selection's history is read back at most this far
-
-
-@dataclass
-class _Edits:
-    """What the user did to reach a selection, from its mask records."""
-    origin: str  # how the history starts: scan | clicks | loop | unknown
-    start: np.ndarray | None  # the scan outline it started from (origin scan)
-    loops: list[dict]  # [{mode, polygon}], oldest first
-    added: np.ndarray  # pixels add loops put into the selection (and still in it)
-    cut: np.ndarray  # pixels cut loops took out (and still out)
-    # What the user saw selected and kept, so the save must not cut it by the labels:
-    # what add loops put in, what they were drawn over (already selected or not), and
-    # the surface's own outline the fix started from (it passed the cut when it was made).
-    kept: np.ndarray
-
-
-def _edits(room: Room, mask_id: str, final: np.ndarray) -> _Edits:
-    chain = []  # (mask_id, record), newest first
-    seen = set()
-    while mask_id and mask_id not in seen and len(chain) < MAX_EDITS:
-        seen.add(mask_id)
-        record = _mask_record(mask_id)
-        if record.get("room_id", room.id) != room.id:
-            break
-        chain.append((mask_id, record))
-        mask_id = record.get("parent") if record.get("origin") == "loop" else None
-    chain.reverse()
-    added, cut, drawn = np.zeros_like(final), np.zeros_like(final), np.zeros_like(final)
-    loops, prev = [], None
-    for mid, record in chain:
-        try:
-            m = storage.load_image("masks", f"{mid}.png", cv2.IMREAD_GRAYSCALE) > 127
-        except FileNotFoundError:
-            m = None
-        if m is not None and m.shape != final.shape:
-            m = None
-        if record.get("origin") == "loop":
-            mode = record.get("mode")
-            exact = record.get("snap") is False
-            loops.append({"mode": mode, "polygon": record.get("polygon", []), "snap": not exact})
-            if m is not None and (prev is not None or (mode == "redraw" and exact)):
-                before = prev if prev is not None else np.zeros_like(m)
-                if mode == "add" or (mode == "redraw" and exact):  # the user's own outline
-                    added |= m & ~before
-                    polygon = record.get("polygon") or []
-                    if len(polygon) >= 3:  # drawn over pixels already in: they are meant too
-                        drawn |= m & lasso.loop_mask(m.shape, lasso.snap_to_border(polygon, m.shape))
-                elif mode == "cut":
-                    cut |= before & ~m
-                elif mode == "edge":  # a drawn straight edge: both what it filled and trimmed
-                    added |= m & ~before
-                    cut |= before & ~m
-        prev = m
-    root = chain[0][1] if chain else {}
-    start = None
-    if root.get("origin") == "scan" and chain:
-        try:
-            start = storage.load_image("masks", f"{chain[0][0]}.png", cv2.IMREAD_GRAYSCALE) > 127
-        except FileNotFoundError:
-            start = None
-    kept = (added | drawn | (start if start is not None and start.shape == final.shape else False)) & final
-    return _Edits(root.get("origin", "unknown"), start, loops, added & final, cut & ~final, kept)
-
-
-def _mask_and_plane(room: Room, mask_id: str, quad, width_mm: float,
-                    height_mm: float | None) -> tuple[np.ndarray, geometry.Plane]:
-    """The stored selection mask (bool) and the plane of a user-edited quad; 404 / 400 if unusable.
-
-    Without `height_mm` the height is derived from the quad's perspective."""
-    mask = _load_mask(room, mask_id)
-    if not geometry.quad_is_valid(quad):
-        raise HTTPException(400, "the yellow area is twisted, move its corners so they don't cross")
-    if height_mm:
-        plane = geometry.Plane(np.array(quad, np.float64), width_mm, height_mm)
-    else:
-        plane = geometry.plane_from_quad(quad, width_mm, room.focal_px, room.width, room.height)
-    return mask, plane
 
 
 @lru_cache(maxsize=8)
@@ -662,7 +506,7 @@ def render(body: schemas.RenderIn, request: Request,
     # the caller may only lay a product they may see: their own, or the admin's
     auth.owned_marble(user, body.marble_id, auth.customer_session_id(request))
     img = storage.load_image("rooms", room.image)
-    mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
+    mask, plane = selections.mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
     # The surface as the room would be drawn after a save (`scaling.in_room_scale`): in the
     # scale the typed width gives the room, or - nothing typed - at the room's own
     # size for the yellow area, not the rounded number the field holds.
@@ -1166,14 +1010,14 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
     room = scanning.find_room(room_id)
     if body.clad and body.kind != "wall":
         raise HTTPException(400, "only a wall can be saved as an object's faces")
-    mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
+    mask, plane = selections.mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
     # The surface is stored in the model's mm, and the room's scale says how large that
     # is: a typed width changes the scale (for every surface), not this surface alone.
     width, k = scaling.in_room_scale(room, body.kind, mask, body.quad, body.quad_width_mm, body.width_set)
     plane = roomscale.resized(plane, width)
     rescaled = k != scaling.room_scale(room)
     real = roomscale.scaled_plane(plane, k)  # as the customer sees it: what the log keeps
-    edits = _edits(room, body.mask_id, mask)
+    edits = selections.edits(room, body.mask_id, mask)
     clad_note = None
     if body.clad:
         geo = geometry_cache.load_geometry(room.id)

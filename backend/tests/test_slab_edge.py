@@ -397,7 +397,7 @@ def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, seller_client, mo
     worktop would look different depending on how it was picked.
     """
     from app import storage
-    from app.main import _save_mask
+    from app.services.selections import save_mask
     from app.pipeline import scan as scan_mod
 
     from . import synthetic as syn
@@ -441,7 +441,7 @@ def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, seller_client, mo
     marble_id = r.json()["id"]
 
     # the selection: the countertop's top, as the customer would draw it
-    mask_id = _save_mask(room["id"], (top.alpha >= 0.5), {"origin": "scan", "surface": "countertop"})
+    mask_id = save_mask(room["id"], (top.alpha >= 0.5), {"origin": "scan", "surface": "countertop"})
     body = {"room_id": room["id"], "mask_id": mask_id, "marble_id": marble_id,
             "quad": [list(map(float, p)) for p in top.plane.quad],
             "quad_width_mm": top.plane.width_mm, "quad_height_mm": top.plane.height_mm,

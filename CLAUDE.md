@@ -232,7 +232,7 @@ User-facing docs, setup and API are in README.md – read it first.
   `roomscale.scaled_scan` / `scaled_frames` / `scaled_geometry`: **the one place the scale enters
   the room view**, so no kind of surface can be left out (walls ignored a typed width, a slab's
   face and thickness too, the floor took it - one room, three scales). The editor's preview
-  (`/api/render`) and the sizes it shows (`_selection_block`) use the same scale. The points, the
+  (`/api/render`) and the sizes it shows (`selections.selection_block`) use the same scale. The points, the
   scan's planes (`scan.json`, and the `width_mm` in the API's scan block) and a slab's seam
   geometry stay in the **model's** mm, and every fit is made on them unscaled: their thresholds
   were tuned on the model's output (`CAMERA_HEIGHT_RANGE_MM`, the faces' noise bands). A scale
@@ -368,10 +368,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `apply_edge` (the editor's "Edge" tool, `POST .../segment/edge`, record mode "edge"): a drawn
   straight line, no model; beside the segment only, the side with more selection kept, trimmed
   past the line (6 %), gaps filled up to it where the selection returns within 3 %; at save
-  `_edits` treats its fill as added (skips the object cut) and its trim as cut.
+  `selections.edits` treats its fill as added (skips the object cut) and its trim as cut.
   `POST .../segment/loop` stores each result with a `masks/{id}.json` record (`parent`,
-  mode, snap, polygon); `add_scan_surface` walks that chain (`_edits`): what the editor showed
-  and the user kept skips the object cut (`_Edits.kept`: what add loops / exact redraws put in,
+  mode, snap, polygon); `add_scan_surface` walks that chain (`selections.edits`): what the editor showed
+  and the user kept skips the object cut (`selections.Edits.kept`: what add loops / exact redraws put in,
   what they were drawn over though already selected, and the outline the fix started from), and `log_fix` records start / loops / added / cut
   (`start.png`, `edits.json`, `added.png`, `cut.png`; the export labels added pixels as the
   surface).
@@ -822,7 +822,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - **Two kinds of millimetres.** Everything fitted or stored from the depth model is in the model's
   mm (points, `scan.json`, `ScanSurface.edge`, the scan block's `width_mm`); products and what the
   customer reads or types are real mm; `Room.scale` converts, in `main.compose`, `/api/render`
-  and `_selection_block` only. Never fit on scaled points, and never draw a surface from the scan
+  and `selections.selection_block` only. Never fit on scaled points, and never draw a surface from the scan
   without `roomscale.scaled_scan`. The diagnostic scripts (`countertop_acceptance.py`,
   `clad_acceptance.py`, `diagnose_top.py`, the benchmark) work in the model's mm: a room a
   customer measured is drawn there at the model's scale.
