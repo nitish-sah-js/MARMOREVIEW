@@ -41,6 +41,7 @@ from starlette.requests import Request  # noqa: E402
 from sqlmodel import select  # noqa: E402
 
 from app import main as app_main, models, storage  # noqa: E402
+from app.api import schemas  # noqa: E402
 from app.pipeline import band, scan  # noqa: E402
 
 MAX_CROPS = 8
@@ -53,7 +54,7 @@ def _compose(room_id: str, layers: list, user, band_on: bool) -> np.ndarray:
     old = os.environ.get("MARBLE_BAND")
     os.environ["MARBLE_BAND"] = "on" if band_on else "off"
     try:
-        body = app_main.ComposeIn(layers=layers)
+        body = schemas.ComposeIn(layers=layers)
         res = app_main.compose(room_id, body, Request({"type": "http", "headers": []}), user)
     finally:
         if old is None:
@@ -142,10 +143,10 @@ def main() -> None:
             continue
         walls = [s.id for s in room_scan.surfaces if s.kind == "wall" and not s.group]
         floors = [s.id for s in room_scan.surfaces if s.kind == "floor"]
-        layers = [app_main.ComposeLayer(marble_id=args.marble, surface_ids=walls)] if walls else []
+        layers = [schemas.ComposeLayer(marble_id=args.marble, surface_ids=walls)] if walls else []
         laid = [s for s in room_scan.surfaces if s.id in walls]
         if args.floor_marble and floors:
-            layers.append(app_main.ComposeLayer(marble_id=args.floor_marble, surface_ids=floors))
+            layers.append(schemas.ComposeLayer(marble_id=args.floor_marble, surface_ids=floors))
             laid += [s for s in room_scan.surfaces if s.id in floors]
         if not layers:
             print(f"{room_id}: nothing to lay")

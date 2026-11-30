@@ -37,6 +37,7 @@ from .pipeline import (band, config, countertop, coverage, depth, faces, geometr
 from .pipeline.render import SRGB_GAMMA, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
+from .api import schemas
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("marble")
@@ -95,8 +96,6 @@ app.add_middleware(
 # products, their libraries, the admin's views).
 app.include_router(accounts.router)
 app.include_router(catalogue.router)
-
-Layout = Literal["straight", "staggered", "continuous"]
 
 
 # ------------------------------------------------------------------ rooms
@@ -443,14 +442,8 @@ def benchmark_remove(room_id: str, admin: User = Depends(auth.require_admin)):
     return _benchmark_block(room_id)
 
 
-class SegmentIn(BaseModel):
-    points: list[tuple[float, float]] = Field(min_length=1, max_length=40)
-    labels: list[int] = Field(min_length=1, max_length=40)  # 1 = include, 0 = exclude
-    surface: Surface = "floor"
-
-
 @app.post("/api/rooms/{room_id}/segment")
-def segment_room(room_id: str, body: SegmentIn):
+def segment_room(room_id: str, body: schemas.SegmentIn):
     if len(body.points) != len(body.labels):
         raise HTTPException(400, "points and labels must have the same length")
     if 1 not in body.labels:
@@ -516,18 +509,8 @@ def _selection_block(mask_id: str, mask: np.ndarray, segmenter: str, plane: geom
     }
 
 
-class LoopIn(BaseModel):
-    polygon: list[tuple[float, float]] = Field(min_length=3, max_length=2000)
-    mode: Literal["redraw", "add", "cut"]
-    # The selection the loop edits (add / cut need one; redraw replaces it).
-    base_mask_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
-    surface: Surface = "floor"
-    # False: apply the shape exactly as drawn (manual correction, no model).
-    snap: bool = True
-
-
 @app.post("/api/rooms/{room_id}/segment/loop")
-def segment_loop(room_id: str, body: LoopIn):
+def segment_loop(room_id: str, body: schemas.LoopIn):
     """Edit a selection with a rough loop: redraw it, add to it or cut from it; the model
     draws the exact outline inside the loop (pipeline/lasso.py)."""
     room = _get_room(room_id)
@@ -549,14 +532,8 @@ def segment_loop(room_id: str, body: LoopIn):
     return _selection(room, img, mask, body.surface, seg.name, record)
 
 
-class EdgeIn(BaseModel):
-    line: tuple[float, float, float, float]  # x1, y1, x2, y2 (image px)
-    base_mask_id: str = Field(pattern=r"^[0-9a-f]{16}$")  # the selection to straighten
-    surface: Surface = "floor"
-
-
 @app.post("/api/rooms/{room_id}/segment/edge")
-def segment_edge(room_id: str, body: EdgeIn):
+def segment_edge(room_id: str, body: schemas.EdgeIn):
     """The "Edge" tool: the selection's edge along a drawn straight line made exactly
     straight (trimmed past it, gaps up to it filled; `lasso.apply_edge`). Stored like a
     loop edit (record mode "edge"), so a saved surface keeps what it filled."""
@@ -617,27 +594,6 @@ def _overlay_png(mask: np.ndarray) -> str:
 
 
 # ------------------------------------------------------------------ render
-
-
-class RenderIn(BaseModel):
-    room_id: str
-    mask_id: str = Field(pattern=r"^[0-9a-f]{16}$")
-    marble_id: str
-    quad: list[tuple[float, float]] = Field(min_length=4, max_length=4)
-    quad_width_mm: float = Field(gt=10, le=100_000)
-    # Omit to derive it from the quad's perspective (needed after the user drags corners).
-    quad_height_mm: float | None = Field(default=None, gt=10, le=100_000)
-    layout: Layout = "straight"
-    grout_mm: float = Field(default=2.0, ge=0, le=20)
-    grout_color: str = Field(default="#d8d4cc", pattern=r"^#[0-9a-fA-F]{6}$")
-    rotation_deg: float = Field(default=0.0, ge=-180, le=180)
-    finish: Finish | None = None  # defaults to the marble's finish
-    # the surface that was drawn: a countertop gets its slab's face below the
-    # front edge, as the automatic scan gives it
-    surface: Surface = "floor"
-    # The customer typed or measured the width (see `ScanSurfaceIn.width_set`): the
-    # preview is then the room as a save would leave it.
-    width_set: bool = False
 
 
 def _load_mask(room: Room, mask_id: str) -> np.ndarray:
@@ -879,7 +835,7 @@ def _hand_faces(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geomet
 
 
 @app.post("/api/render")
-def render(body: RenderIn, request: Request,
+def render(body: schemas.RenderIn, request: Request,
            user: User | None = Depends(auth.current_user)):
     room = _get_room(body.room_id)
     # the caller may only lay a product they may see: their own, or the admin's
@@ -944,25 +900,6 @@ _PRODUCT_SURFACE = {"floor": "floor", "wall": "wall", "countertop": "countertop"
 _RENDER_ORDER = {"floor": 0, "wall": 1, "countertop": 2, "counter_edge": 2}
 
 
-class ComposeLayer(BaseModel):
-    surface_ids: list[str] = Field(min_length=1, max_length=20)
-    marble_id: str
-    layout: Layout = "straight"
-    grout_mm: float = Field(default=2.0, ge=0, le=20)
-    grout_color: str = Field(default="#d8d4cc", pattern=r"^#[0-9a-fA-F]{6}$")
-    rotation_deg: float = Field(default=0.0, ge=-180, le=180)
-    finish: Finish | None = None  # defaults to the marble's finish
-    # Optional room-preview overrides for a countertop slab. The product's own
-    # values remain the default and are used when these are absent.
-    thickness_mm: float | None = Field(default=None, ge=12, le=100)
-    overhang_mm: float | None = Field(default=None, ge=0, le=40)
-    edge_profile: EdgeProfile | None = None
-
-
-class ComposeIn(BaseModel):
-    layers: list[ComposeLayer] = Field(min_length=1, max_length=3)
-
-
 def _ok_scan(room_id: str) -> scan.RoomScan:
     room_scan = scan.load_scan(room_id)
     if room_scan is None or room_scan.status != "ok":
@@ -971,7 +908,7 @@ def _ok_scan(room_id: str) -> scan.RoomScan:
 
 
 @app.post("/api/rooms/{room_id}/compose")
-def compose(room_id: str, body: ComposeIn, request: Request,
+def compose(room_id: str, body: schemas.ComposeIn, request: Request,
             user: User | None = Depends(auth.current_user)):
     """Render several scanned surfaces (each layer: one product and look) into one image."""
     room = _get_room(room_id)
@@ -1136,14 +1073,8 @@ def _parts(surf: scan.ScanSurface, alpha: np.ndarray, layer_marble: str) -> list
     return out
 
 
-class SplitsIn(BaseModel):
-    lines: list[tuple[float, float, float, float]] = Field(default_factory=list, max_length=partition.MAX_LINES)
-    # part key ("+-..", one sign per line) -> marble id, or null for no tile
-    parts: dict[str, str | None] = Field(default_factory=dict)
-
-
 @app.put("/api/rooms/{room_id}/scan/surfaces/{surface_id}/splits")
-def set_splits(room_id: str, surface_id: str, body: SplitsIn, request: Request,
+def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: Request,
                user: User | None = Depends(auth.current_user)):
     """Split a scanned surface with straight lines into parts and choose each part's tile
     (`pipeline/partition.py`); an empty list of lines removes the split."""
@@ -1176,22 +1107,6 @@ def set_splits(room_id: str, surface_id: str, body: SplitsIn, request: Request,
         scan.save_scan(room_id, room_scan)
     log.info("scan %s: %s split by %d line(s), %d part(s) set", room_id, surface_id, len(body.lines), len(surf.parts))
     return scan.scan_block(room_scan)
-
-
-class ScanSurfaceIn(BaseModel):
-    kind: Surface
-    mask_id: str = Field(pattern=r"^[0-9a-f]{16}$")
-    quad: list[tuple[float, float]] = Field(min_length=4, max_length=4)
-    quad_width_mm: float = Field(gt=10, le=100_000)
-    quad_height_mm: float | None = Field(default=None, gt=10, le=100_000)
-    replaces: str | None = None
-    # "This is a box or pillar: tile every side": the selection is an object, saved as
-    # one surface per face (`faces.py`), grouped as one "Box N". Walls only.
-    clad: bool = False
-    # The customer typed or measured `quad_width_mm` ("Width of yellow area"): it sets
-    # the scale of the whole room (`_in_room_scale`). False: it is the editor's own
-    # estimate sent back, and says nothing.
-    width_set: bool = False
 
 
 _SURFACE_NAMES = {"floor": ("floor", "Floor"), "wall": ("wall", "Wall"), "countertop": ("counter", "Countertop")}
@@ -1432,7 +1347,7 @@ def _close_gaps(surfaces: list, sel: np.ndarray) -> None:
         claimed |= gap
 
 
-def _save_clad(room_scan: scan.RoomScan, body: ScanSurfaceIn, clad: _Clad) -> tuple[str, str | None]:
+def _save_clad(room_scan: scan.RoomScan, body: schemas.ScanSurfaceIn, clad: _Clad) -> tuple[str, str | None]:
     """Put a clad object's faces into the scan (under its lock): (group id, the replaced
     surface's id or None). Replacing a face of a box replaces the whole box."""
     surfaces = room_scan.surfaces
@@ -1477,7 +1392,7 @@ def _save_clad(room_scan: scan.RoomScan, body: ScanSurfaceIn, clad: _Clad) -> tu
 
 
 @app.post("/api/rooms/{room_id}/scan/surfaces")
-def add_scan_surface(room_id: str, body: ScanSurfaceIn):
+def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
     """Add a hand-selected surface to the room scan, or replace one of the same kind.
 
     Works without an automatic scan too: the scan then holds just the hand-added surfaces."""

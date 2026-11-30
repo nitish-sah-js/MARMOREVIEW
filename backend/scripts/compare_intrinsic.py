@@ -34,6 +34,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import main as app_main, models, storage  # noqa: E402
+from app.api import schemas  # noqa: E402
 from app.pipeline import intrinsic, scan  # noqa: E402
 
 
@@ -45,11 +46,11 @@ def _products(args: argparse.Namespace) -> dict[str, str]:
     }
 
 
-def _layers(room_scan: scan.RoomScan, products: dict[str, str]) -> list[app_main.ComposeLayer]:
+def _layers(room_scan: scan.RoomScan, products: dict[str, str]) -> list[schemas.ComposeLayer]:
     by_kind: dict[str, list[str]] = {}
     for surface in room_scan.surfaces:
         by_kind.setdefault(surface.kind, []).append(surface.id)
-    layers: list[app_main.ComposeLayer] = []
+    layers: list[schemas.ComposeLayer] = []
     for kind, marble_id in products.items():
         surface_ids = by_kind.get(kind, [])
         if not surface_ids:
@@ -62,7 +63,7 @@ def _layers(room_scan: scan.RoomScan, products: dict[str, str]) -> list[app_main
             raise SystemExit(f"product {marble_id} does not exist")
         if kind not in marble.surfaces.split(","):
             raise SystemExit(f"product {marble.name!r} is not offered for {kind}")
-        layers.append(app_main.ComposeLayer(
+        layers.append(schemas.ComposeLayer(
             surface_ids=surface_ids,
             marble_id=marble_id,
             layout="continuous" if kind == "countertop" else "straight",
@@ -86,8 +87,8 @@ def _admin():
     return user
 
 
-def _compose(room_id: str, layers: list[app_main.ComposeLayer], shading, shading_key) -> tuple[np.ndarray, float]:
-    body = app_main.ComposeIn(layers=layers)
+def _compose(room_id: str, layers: list[schemas.ComposeLayer], shading, shading_key) -> tuple[np.ndarray, float]:
+    body = schemas.ComposeIn(layers=layers)
     started = time.perf_counter()
     with patch.object(app_main.intrinsic, "load_shading", return_value=shading), \
          patch.object(app_main.intrinsic, "shading_key", return_value=shading_key):

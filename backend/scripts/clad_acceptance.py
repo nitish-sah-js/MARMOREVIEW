@@ -27,7 +27,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.main import (ScanSurfaceIn, _clad_faces, _covered, _group_light, _load_geometry,  # noqa: E402
+from app.api.schemas import ScanSurfaceIn  # noqa: E402
+from app.main import (_clad_faces, _covered, _group_light, _load_geometry,  # noqa: E402
                       _not_this_surface, _photo_lines, _render_key, _room_down, _save_clad, _texture)
 from app.pipeline import geometry, intrinsic, layout, scan, straighten  # noqa: E402
 from app.pipeline.render import render_surface  # noqa: E402
