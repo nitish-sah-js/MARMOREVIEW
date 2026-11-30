@@ -41,7 +41,7 @@ from starlette.requests import Request  # noqa: E402
 from sqlmodel import select  # noqa: E402
 
 from app import main as app_main, models, storage  # noqa: E402
-from app.api import schemas  # noqa: E402
+from app import schemas  # noqa: E402
 from app.pipeline import band, scan  # noqa: E402
 
 MAX_CROPS = 8

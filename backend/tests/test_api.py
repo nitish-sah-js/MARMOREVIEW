@@ -1850,7 +1850,7 @@ def test_a_clad_object_is_lit_against_its_largest_face_and_the_wall_behind():
     as much brighter than the wall behind as the room's light says, within bounds."""
     import numpy as np
 
-    from app import main
+    from app.services import cladding
     from app.pipeline import geometry, scan
 
     h, w = 120, 200
@@ -1866,14 +1866,14 @@ def test_a_clad_object_is_lit_against_its_largest_face_and_the_wall_behind():
     shading = np.ones((h, w), np.float32)
     shading[:, 80:150] = 2.5  # the front, in the window's light
     shading[:, 150:170] = 0.5  # the side, in the shade
-    ref, gain = main._group_light(room_scan, None, shading)["box-1"]
+    ref, gain = cladding.group_light(room_scan, None, shading)["box-1"]
     assert np.array_equal(ref, room_scan.surfaces[1].alpha >= 0.5)  # the largest face, not all of them
-    assert gain == pytest.approx(main.GROUP_GAIN[1] ** (1 / 2.2))  # 2.5 x the wall: bounded
+    assert gain == pytest.approx(cladding.GROUP_GAIN[1] ** (1 / 2.2))  # 2.5 x the wall: bounded
     shading[:, 80:150] = 1.1
-    assert main._group_light(room_scan, None, shading)["box-1"][1] == pytest.approx(1.1 ** (1 / 2.2))
-    assert main._group_light(room_scan, None, None)["box-1"][1] == 1.0  # no light map: no gain
+    assert cladding.group_light(room_scan, None, shading)["box-1"][1] == pytest.approx(1.1 ** (1 / 2.2))
+    assert cladding.group_light(room_scan, None, None)["box-1"][1] == 1.0  # no light map: no gain
     room_scan.surfaces.pop(0)  # no wall beside it
-    assert main._group_light(room_scan, None, shading)["box-1"][1] == 1.0
+    assert cladding.group_light(room_scan, None, shading)["box-1"][1] == 1.0
 
 
 def test_remove_a_wall(client, monkeypatch):

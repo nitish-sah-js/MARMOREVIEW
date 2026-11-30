@@ -192,12 +192,12 @@ User-facing docs, setup and API are in README.md – read it first.
   face. Where two faces share an edge the seam is the line where their
   planes meet (`_seam_shares`): the ray's last plane at a **convex** edge, its first at a
   **concave** one, only near both that line and the labels' boundary; where one face only hides
-  another, the labels' boundary. The faces' alphas add up to the selection's. `main._clad_faces`
+  another, the labels' boundary. The faces' alphas add up to the selection's. `cladding.clad_faces`
   gives each face its quad (`plane_from_fit(..., plausible=False)`) and its grid origin (the corner
   with another vertical face, the floor line from `geometry_cache.room_down`'s refitted floor; a step continues
-  the front's grid); `_save_clad` saves them as `wall-N` surfaces with one `group` ("box-1", labels
+  the front's grid); `cladding.save_clad` saves them as `wall-N` surfaces with one `group` ("box-1", labels
   "Box 1 front/step/side/top"), takes the object out of the floor and the walls behind, closes
-  the hairline of photo left between it and them (`_close_gaps`), and replacing any face replaces
+  the hairline of photo left between it and them (`cladding.close_gaps`), and replacing any face replaces
   the whole object. One plane or no depth -> one surface as before, and the response says why
   (`clad.reason`). Where one face only hides another (a box before a ledge: no planes meet, the
   boundary was the depth grid's own ragged line) the front face's edge is redrawn straight on the
@@ -500,7 +500,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   seams), drawn after the plain walls (`drawing.render_key`, used by both sorts: the wall behind must
   not cover them), with `covered=None` (the object is the surface), without the glossy mirror
   image (`reflect=False`: it mirrored the bare wall above the object and bleached the face), and
-  lit by `main._group_light`: the reference is the object's **largest face**
+  lit by `cladding.group_light`: the reference is the object's **largest face**
   (`render_surface(..., light_ref=...)`: each face against its own median made every face equally
   bright; against all the faces together the front came out 1.4 x too bright), times a gain that
   sets the object against the wall it stands on, bounded by `GROUP_GAIN` (an object in the
@@ -694,7 +694,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   selection's rim, faces squared to gravity, a narrow pilaster in a corner keeps its front, a
   narrow face between two neighbours is not a fixture on one); the clad API tests in `test_api.py` (`_box_room`:
   the faces saved as one group, the grid origin on the box's corner and the floor line, the
-  fallbacks, replace the whole box, the compose order, the closed hairline, `_group_light`);
+  fallbacks, replace the whole box, the compose order, the closed hairline, `cladding.group_light`);
   `frontend/src/__tests__/surfaceGroups.test.ts` and `cladCheckbox.test.tsx`, `fixChooser.test.tsx` (one wall: fix / add / remove; the floor goes straight in);
   `staleViews.test.tsx` (a second room link opens the second room; the catalogue follows who is
   signed in), `adminDelete.test.tsx` (the crosses ask first), `keys.test.ts`; the delete endpoints

@@ -1,7 +1,7 @@
 """A clad object on a real room: its faces, their sizes and angles, and the render.
 
-Runs the save path's own split (`main._clad_faces`) and its own bookkeeping
-(`main._save_clad`, on a copy of the scan in memory - nothing is written) on a stored
+Runs the save path's own split (`cladding.clad_faces`) and its own bookkeeping
+(`cladding.save_clad`, on a copy of the scan in memory - nothing is written) on a stored
 selection mask, then lays one product on every wall and on the object, as the compose
 does: the object as one flat surface (what the customer got before) and as its faces,
 each on its own plane and lit against the wall behind it (what "tile every side"
@@ -27,8 +27,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.api.schemas import ScanSurfaceIn  # noqa: E402
-from app.main import _clad_faces, _group_light, _save_clad  # noqa: E402
+from app.schemas import ScanSurfaceIn  # noqa: E402
+from app.services import cladding  # noqa: E402
 from app.services import drawing  # noqa: E402
 from app.services.geometry_cache import load_geometry, room_down  # noqa: E402
 from app.products import product_texture  # noqa: E402
@@ -47,7 +47,7 @@ def lay_walls(img, room, room_scan, texture, finish, shading) -> np.ndarray:
     """Every wall of the scan (the plain ones and a clad object's faces) laid as the compose lays them."""
     lines = drawing.photo_lines(room.image)
     covered = drawing.covered(room_scan.labels, img.shape[:2])
-    light = _group_light(room_scan, covered, shading)
+    light = cladding.group_light(room_scan, covered, shading)
     out = img
     for surf in sorted((s for s in room_scan.surfaces if s.kind == "wall"), key=drawing.render_key):
         if surf.group:
@@ -83,7 +83,7 @@ def main() -> int:
         print("this room has no depth points: a clad save gives one surface")
         return 1
     t = time.perf_counter()
-    clad = _clad_faces(room, img, mask, geo)
+    clad = cladding.clad_faces(room, img, mask, geo)
     took = time.perf_counter() - t
     if clad is None:
         print(f"one plane: a clad save gives one surface ({took:.2f} s)")
@@ -125,10 +125,10 @@ def main() -> int:
     faced_scan = copy.deepcopy(stored)
     body = ScanSurfaceIn(kind="wall", mask_id=a.mask, quad=[(0, 0), (1, 0), (1, 1), (0, 1)], quad_width_mm=100,
                          replaces=old_face, clad=True)
-    group, _ = _save_clad(faced_scan, body, clad)
+    group, _ = cladding.save_clad(faced_scan, body, clad)
     faced = lay_walls(img, room, faced_scan, texture, finish, shading)
     if shading is not None:
-        ref_px, gain = _group_light(faced_scan, drawing.covered(faced_scan.labels, img.shape[:2]), shading)[group]
+        ref_px, gain = cladding.group_light(faced_scan, drawing.covered(faced_scan.labels, img.shape[:2]), shading)[group]
         ref = float(np.median(shading[ref_px]))
         print(f"  the object against the wall behind it: drawn {gain:.2f} x")
         for s in faced_scan.surfaces:

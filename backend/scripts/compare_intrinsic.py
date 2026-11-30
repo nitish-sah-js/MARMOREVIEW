@@ -34,7 +34,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import main as app_main, models, storage  # noqa: E402
-from app.api import schemas  # noqa: E402
+from app import schemas  # noqa: E402
 from app.pipeline import intrinsic, scan  # noqa: E402
 
 
