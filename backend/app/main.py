@@ -34,6 +34,7 @@ from .pipeline import (band, config, countertop, coverage, depth, faces, geometr
 from .pipeline.render import SRGB_GAMMA, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
+from .services import geometry_cache
 from .services import scanning
 from .api import schemas
 
@@ -143,26 +144,6 @@ async def create_room(image: UploadFile = File(...),
             "scan": scan.scan_block(room_scan)}
 
 
-def _load_geometry(room_id: str) -> depth.RoomGeometry | None:
-    p = storage.path("geometry", f"{room_id}.npz")
-    return depth.RoomGeometry.load(p) if p.exists() else None
-
-
-@lru_cache(maxsize=4)
-def _cached_geometry(room_id: str, mtime_ns: int) -> depth.RoomGeometry | None:
-    return _load_geometry(room_id)
-
-
-def _room_geometry(room_id: str) -> depth.RoomGeometry | None:
-    """The room's points for the compose (which objects stand in front of a slab),
-    cached while the file is unchanged."""
-    p = storage.path("geometry", f"{room_id}.npz")
-    try:
-        return _cached_geometry(room_id, p.stat().st_mtime_ns)
-    except OSError:
-        return None
-
-
 def _room_scale(room: Room) -> float:
     """The room's scale: real mm per mm of the depth model (`pipeline/roomscale.py`)."""
     return float(room.scale or 1.0)
@@ -171,10 +152,10 @@ def _room_scale(room: Room) -> float:
 def _measure(room: Room, kind: str, mask: np.ndarray, quad) -> float | None:
     """What the depth model takes a quad's width for on the surface under `mask` (its
     own mm), None when the room cannot measure it (`roomscale.measure`)."""
-    geo = _room_geometry(room.id)
+    geo = geometry_cache.room_geometry(room.id)
     if geo is None:
         return None
-    down, floor = _room_down(room.id, geo) if kind in ("wall", "floor") else (None, None)
+    down, floor = geometry_cache.room_down(room.id, geo) if kind in ("wall", "floor") else (None, None)
     return roomscale.measure(kind, mask, quad, geo, down, floor)
 
 
@@ -213,10 +194,10 @@ def _set_room_scale(room_id: str, k: float, room_scan: scan.RoomScan) -> None:
         r.scale = float(k)
         s.add(r)
         s.commit()
-    geo = _room_geometry(room_id)
+    geo = geometry_cache.room_geometry(room_id)
     if geo is None:
         return
-    down, floor = _room_down(room_id, geo)
+    down, floor = geometry_cache.room_down(room_id, geo)
     for x in room_scan.surfaces:
         if x.source != "hand" or x.group or x.kind not in scanning.SURFACE_NAMES or x.plane.source != "quad":
             continue
@@ -306,7 +287,7 @@ def delete_room(room_id: str, admin: User = Depends(auth.require_admin)):
                 continue
             record.with_suffix(".png").unlink(missing_ok=True)
             record.unlink(missing_ok=True)
-    _cached_geometry.cache_clear()
+    geometry_cache.cached_geometry.cache_clear()
     log.info("room %s deleted by the admin", room_id)
     return {"ok": True, "in_benchmark": benchmark.status(room_id) is not None}
 
@@ -378,7 +359,7 @@ def _selection(room: Room, img: np.ndarray, mask: np.ndarray, surface: str, segm
                record: dict) -> dict:
     """Store the mask and estimate its plane: the selection as the editor gets it."""
     mask_id = _save_mask(room.id, mask, record)
-    geo = _load_geometry(room.id)
+    geo = geometry_cache.load_geometry(room.id)
     points = geometry.sample_points(geo.points, geo.valid, geo.stride, mask) if geo else None
     plane = geometry.auto_plane(
         img, mask, surface, room.focal_px,
@@ -425,7 +406,7 @@ def segment_loop(room_id: str, body: schemas.LoopIn):
     seg = get_segmenter()
     try:
         mask = lasso.apply_loop(img, body.polygon, body.mode, base, scan.load_labels(room_id), seg, room_id,
-                                geo=_load_geometry(room_id), snap=body.snap)
+                                geo=geometry_cache.load_geometry(room_id), snap=body.snap)
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not mask.any():
@@ -688,7 +669,7 @@ def _hand_faces(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geomet
     Each face carries the geometry a scanned face keeps (`ScanSurface.edge`), so
     the slab - its thickness, overhang and profile - is built the same way.
     """
-    geo = _load_geometry(room.id)
+    geo = geometry_cache.load_geometry(room.id)
     if geo is None:
         return []
     pts = geometry.sample_points(geo.points, geo.valid, geo.stride, mask, erode=False)
@@ -781,7 +762,7 @@ def render(body: schemas.RenderIn, request: Request,
         spec = countertop.SlabSpec(marble.thickness_mm if marble is not None else DEFAULT_THICKNESS_MM,
                                    marble.overhang_mm if marble is not None else DEFAULT_OVERHANG_MM,
                                    marble.edge_profile if marble is not None else DEFAULT_EDGE_PROFILE)
-        geo = _room_geometry(room.id)
+        geo = geometry_cache.room_geometry(room.id)
         focal = geo.focal_px if geo is not None else room.focal_px
         # the faces are fitted in the model's mm, the slab is the product's: real mm
         faces = [roomscale.scaled_surface(f, k)
@@ -855,7 +836,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     lines = _photo_lines(room.image)
     shading, shading_key = intrinsic.load_shading(room_id), intrinsic.shading_key(room_id)
     covered = _covered(room_scan.labels, out.shape[:2])
-    geo = _room_geometry(room_id)
+    geo = geometry_cache.room_geometry(room_id)
     t0 = time.perf_counter()
     spent = [0.0] * len(body.layers)
     tiled = np.zeros(out.shape[:2], bool)  # where a surface is already laid
@@ -866,7 +847,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     group_light = _group_light(room_scan, covered, shading)
     # One frame for the walls: the room's scale and gravity, and the floor line as the
     # datum, so the joints of two walls run at one height and their tiles are one size.
-    frames, wall_planes = _wall_frames(room_id, model_scan, geo, photo)  # fitted in the model's mm
+    frames, wall_planes = geometry_cache.wall_frames(room_id, model_scan, geo, photo)  # fitted in the model's mm
     frames = roomscale.scaled_frames(frames, k)
     geo_real = roomscale.scaled_geometry(geo, k)  # what stands in front of a slab's face, in real mm
     # The plain walls' outlines, straightened, the crack of photo between two neighbours
@@ -1057,54 +1038,10 @@ GROUP_WALL_MIN_PX = 200  # ... and how much of that wall must be there
 GROUP_GAIN = (0.7, 1.3)  # how much darker / brighter (linear light) than that wall an object is drawn
 
 
-_frames_cache: dict[tuple, dict] = {}
-
-
-def _wall_frames(room_id: str, room_scan: scan.RoomScan, geo: depth.RoomGeometry | None,
-                 photo: np.ndarray) -> tuple[dict, dict]:
-    """The room's plain walls in the room's one frame: ({wall id: (plane, grid origin)},
-    {wall id: its plane in space}) (`level.wall_frames`, `level.wall_planes`), kept while
-    the room's scan and points are unchanged. Empty without the room's points or its
-    floor: the walls are then drawn as saved."""
-    if geo is None or not any(s.kind == "wall" and not s.group for s in room_scan.surfaces):
-        return {}, {}
-    try:
-        key = (room_id, (scan._dir(room_id) / "scan.json").stat().st_mtime_ns,
-               storage.path("geometry", f"{room_id}.npz").stat().st_mtime_ns)
-    except OSError:
-        key = None
-    if key is not None and key in _frames_cache:
-        return _frames_cache[key]
-    down, floor = _room_down(room_id, geo)
-    if floor is None:
-        out = ({}, {})
-    else:
-        fits = level.wall_planes(room_scan.surfaces, geo, down)
-        out = (level.wall_frames(room_scan.surfaces, geo, floor, photo, fits), fits)
-    if key is not None:
-        if len(_frames_cache) >= 16:
-            _frames_cache.clear()
-        _frames_cache[key] = out
-    return out
-
-
 def _render_key(surf) -> tuple[int, int]:
     """The order surfaces are drawn in: floor, walls, countertops; the faces of a clad
     object after the plain walls (the wall behind the object must not cover it)."""
     return _RENDER_ORDER[surf.kind], 1 if getattr(surf, "group", None) else 0
-
-
-def _room_down(room_id: str, geo: depth.RoomGeometry) -> tuple[np.ndarray | None, layout.ScanPlane | None]:
-    """Gravity (camera frame) and the floor's plane, refitted from the scan's floor labels
-    and the room's points; (None, None) without labels or without a floor."""
-    lbl = scan.load_labels(room_id)
-    if lbl is None:
-        return None, None
-    pts = layout._class_points(lbl, labels.FLOOR, geo)
-    fit = layout._fit_floor(pts, np.random.default_rng(0)) if len(pts) >= layout.MIN_POINTS else None
-    if fit is None:
-        return None, None
-    return fit.normal, layout.ScanPlane("floor", "floor", fit.normal, fit.distance, lbl == labels.FLOOR)
 
 
 @dataclass
@@ -1152,7 +1089,7 @@ def _clad_faces(room: Room, img: np.ndarray, mask: np.ndarray, geo: depth.RoomGe
     K = geometry.intrinsics(f, w, h)
     sel = straighten.straighten_alpha(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.8), img,
                                       _photo_lines(room.image))
-    down, floor = _room_down(room.id, geo)
+    down, floor = geometry_cache.room_down(room.id, geo)
     lines = _photo_lines(room.image)
     found = faces.split_faces(sel, geo, down,
                               usable=lambda n, d, m: _face_plane(img, m, n, d, f, down, None) is not None,
@@ -1303,7 +1240,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
     edits = _edits(room, body.mask_id, mask)
     clad_note = None
     if body.clad:
-        geo = _load_geometry(room.id)
+        geo = geometry_cache.load_geometry(room.id)
         clad = None
         if geo is None:
             clad_note = {"faces": 1, "reason": "no_depth"}
@@ -1388,7 +1325,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
             # the editor draws), with the geometry the slab is built from: the
             # product's thickness, overhang and profile apply as on a scanned top.
             top_label = next(x.label for x in surfaces if x.id == sid)
-            geo = _load_geometry(room.id)
+            geo = geometry_cache.load_geometry(room.id)
             focal = geo.focal_px if geo is not None else room.focal_px
             img = storage.load_image("rooms", room.image)
             for j, face in enumerate(_hand_faces(room, img, mask, plane, layout.SLAB_BAND_MM, focal)):

@@ -26,7 +26,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.main import _covered, _load_geometry, _not_this_surface  # noqa: E402
+from app.main import _covered, _not_this_surface  # noqa: E402
+from app.services.geometry_cache import load_geometry  # noqa: E402
 from app.pipeline import countertop, labels, render, scan, slab_edge, straighten  # noqa: E402
 from app.pipeline.labels import COUNTERTOP  # noqa: E402
 from app.pipeline.texture import build_texture  # noqa: E402
@@ -125,7 +126,7 @@ def main() -> None:
         with models.session() as session:
             room = session.get(models.Room, rid)
         photo = storage.load_image("rooms", room.image)
-        geo = _load_geometry(rid)
+        geo = load_geometry(rid)
         old = scan.load_scan(rid)
         t0 = time.perf_counter()
         codes, hints = labeler.label_full(photo)

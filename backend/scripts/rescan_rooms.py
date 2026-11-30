@@ -35,7 +35,7 @@ sys.path.insert(0, str(BACKEND))
 from sqlmodel import select  # noqa: E402
 
 from app import models, storage, training  # noqa: E402
-from app.main import _load_geometry  # noqa: E402
+from app.services.geometry_cache import load_geometry  # noqa: E402
 from app.pipeline import labels, objects, scan  # noqa: E402
 
 
@@ -96,7 +96,7 @@ def main() -> None:
     for i, (room, old) in enumerate(todo, 1):
         try:
             photo = storage.load_image("rooms", room.image)
-            geo = _load_geometry(room.id)
+            geo = load_geometry(room.id)
             label_full = getattr(labeler, "label_full", None)
             codes, hints = label_full(photo) if label_full else (labeler.label(photo), None)
             new = scan.scan_room(photo, codes, geo, geo.focal_px, objects.get_refiner(room.id), hints=hints)

@@ -37,7 +37,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.main import _load_geometry  # noqa: E402
+from app.services.geometry_cache import load_geometry  # noqa: E402
 from app.pipeline import labels, objects, scan  # noqa: E402
 from app.pipeline.labels import COUNTERTOP, FLOOR, OBJECT, WALL  # noqa: E402
 
@@ -81,7 +81,7 @@ def picture(photo, before_codes, room_scan, roi) -> np.ndarray:
 
 def measure_room(room, labeler, out_dir: Path) -> list[dict]:
     photo = storage.load_image("rooms", room.image)
-    geo = _load_geometry(room.id)
+    geo = load_geometry(room.id)
     label_full = getattr(labeler, "label_full", None)
     codes, hints = label_full(photo) if label_full else (labeler.label(photo), None)
     trace: list[dict] = []

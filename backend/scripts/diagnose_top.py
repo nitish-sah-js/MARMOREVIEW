@@ -35,7 +35,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.main import _room_geometry  # noqa: E402
+from app.services.geometry_cache import room_geometry  # noqa: E402
 from app.pipeline import countertop, depth, intrinsic, render, scan, sharpness, straighten  # noqa: E402
 from app.pipeline.texture import build_texture  # noqa: E402
 
@@ -362,7 +362,7 @@ def run(room_id: str, marble_id: str, configs: list[str], out_dir: Path, do_resc
             rendered, alphas = compose_countertops(photo, room_scan, surfaces, texture, marble.finish,
                                                    0.0, shading, shading_key, marble.thickness_mm,
                                                    marble.overhang_mm, marble.edge_profile,
-                                                   geo=_room_geometry(room_id))
+                                                   geo=room_geometry(room_id))
             top = counters[0]
             sharp = sharpness.measure(rendered, top.alpha, top.plane, texture, shading=shading,
                                        depth=depth_map)

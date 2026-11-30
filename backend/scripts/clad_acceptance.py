@@ -28,8 +28,8 @@ sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
 from app.api.schemas import ScanSurfaceIn  # noqa: E402
-from app.main import (_clad_faces, _covered, _group_light, _load_geometry,  # noqa: E402
-                      _not_this_surface, _photo_lines, _render_key, _room_down, _save_clad)
+from app.main import _clad_faces, _covered, _group_light, _not_this_surface, _photo_lines, _render_key, _save_clad  # noqa: E402
+from app.services.geometry_cache import load_geometry, room_down  # noqa: E402
 from app.products import product_texture  # noqa: E402
 from app.pipeline import geometry, intrinsic, layout, scan, straighten  # noqa: E402
 from app.pipeline.render import render_surface  # noqa: E402
@@ -77,7 +77,7 @@ def main() -> int:
         return 2
     img = storage.load_image("rooms", room.image)
     mask = storage.load_image("masks", f"{a.mask}.png", cv2.IMREAD_GRAYSCALE) > 127
-    geo = _load_geometry(room.id)
+    geo = load_geometry(room.id)
     if geo is None:
         print("this room has no depth points: a clad save gives one surface")
         return 1
@@ -87,7 +87,7 @@ def main() -> int:
     if clad is None:
         print(f"one plane: a clad save gives one surface ({took:.2f} s)")
         return 1
-    down, _ = _room_down(room.id, geo)
+    down, _ = room_down(room.id, geo)
     print(f"{len(clad.faces)} faces in {took:.2f} s (gravity {'from the floor' if down is not None else 'unknown'})")
     for face, plane, offset in clad.faces:
         pts = geometry.sample_points(geo.points, geo.valid, geo.stride, face.alpha >= 0.5, erode=False)

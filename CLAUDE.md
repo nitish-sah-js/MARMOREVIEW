@@ -194,7 +194,7 @@ User-facing docs, setup and API are in README.md – read it first.
   **concave** one, only near both that line and the labels' boundary; where one face only hides
   another, the labels' boundary. The faces' alphas add up to the selection's. `main._clad_faces`
   gives each face its quad (`plane_from_fit(..., plausible=False)`) and its grid origin (the corner
-  with another vertical face, the floor line from `_room_down`'s refitted floor; a step continues
+  with another vertical face, the floor line from `geometry_cache.room_down`'s refitted floor; a step continues
   the front's grid); `_save_clad` saves them as `wall-N` surfaces with one `group` ("box-1", labels
   "Box 1 front/step/side/top"), takes the object out of the floor and the walls behind, closes
   the hairline of photo left between it and them (`_close_gaps`), and replacing any face replaces
@@ -203,10 +203,10 @@ User-facing docs, setup and API are in README.md – read it first.
   boundary was the depth grid's own ragged line) the front face's edge is redrawn straight on the
   photo's own line (`_straighten_hidden_edges`, `straighten_alpha`).
 - `level.py` **one frame for a room's walls**, computed when the room is drawn (nothing stored, so
-  nothing stale), used by `main.compose` (`_wall_frames`, cached by the scan's and the points' mtime).
+  nothing stale), used by `main.compose` (`geometry_cache.wall_frames`, cached by the scan's and the points' mtime).
   Without the room's points or its floor a wall is drawn as saved.
   - `wall_planes`: every plain wall's plane, fitted to the room's points under it and **held
-    upright** by gravity (`_upright`; the floor refitted by `main._room_down`). A free fit leans a
+    upright** by gravity (`_upright`; the floor refitted by `geometry_cache.room_down`). A free fit leans a
     degree or two (2.2 deg on a real wall): on a wall seen at a grazing angle that was 7 % of the
     height, 45 mm at the corner.
   - `wall_frames`: one rule for every wall, hand-made or scanned. Its quad from that plane (a
