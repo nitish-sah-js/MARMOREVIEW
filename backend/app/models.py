@@ -16,13 +16,16 @@ class Marble(SQLModel, table=True):
     finish: str = "polished"  # polished | honed | matte
     image: str  # file name under storage/marbles
     surfaces: str = "floor,wall,countertop"  # comma list of allowed surfaces
-    source: str = "shop"  # shop | customer
+    source: str = "shop"  # seller | customer (shop = the rows from before the sellers)
     session_id: str | None = None  # owner session of a customer upload
+    # The seller the product belongs to (None: a customer's upload, or a row from
+    # before the sellers existed - those belong to the admin).
+    owner_id: str | None = Field(default=None, index=True)
     # The slab's edge (countertops only): how thick it is, how far it reaches over
     # its base, and how its corner is finished.
     thickness_mm: float = 20.0
     overhang_mm: float = 20.0
-    edge_profile: str = "eased"  # square | eased
+    edge_profile: str = "square"  # catalogue.EDGE_PROFILES: square, eased, bevel, half_bullnose, full_bullnose
     # The photo's own resolution in pixels per millimetre: too low and the tile
     # cannot show its pattern (the shop is told when it is added).
     source_px_per_mm: float | None = None
@@ -42,7 +45,9 @@ class SavedTile(SQLModel, table=True):
     surfaces: str = "floor,wall,countertop"  # comma list of the surfaces it is for
     thickness_mm: float = 20.0
     overhang_mm: float = 20.0
-    edge_profile: str = "eased"  # square | eased
+    edge_profile: str = "square"  # catalogue.EDGE_PROFILES: square, eased, bevel, half_bullnose, full_bullnose
+    # The seller the tile belongs to (None: a row from before the sellers existed).
+    owner_id: str | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -57,6 +62,8 @@ class Event(SQLModel, table=True):
     tile_id: str | None = None
     image_url: str | None = None  # the photo it was about (None: it is gone)
     details: str = "{}"  # JSON
+    # The seller the entry belongs to (None: a row from before the sellers existed).
+    owner_id: str | None = Field(default=None, index=True)
 
 
 class Room(SQLModel, table=True):
@@ -71,7 +78,58 @@ class Room(SQLModel, table=True):
     focal_exif_px: float | None = None
     # Whether the browser sent the photo's head (where its EXIF block is).
     exif_head_received: bool = False
+    # The room's scale: real millimetres per millimetre of the depth model. 1 until the
+    # customer measures something in the room ("Width of yellow area" in Fix a surface);
+    # then every surface of the room is drawn with it (`pipeline/roomscale.py`). The
+    # depth points, the scan's planes and a slab's seam geometry stay in the model's own
+    # millimetres - the scale is applied where the room is drawn, nowhere else.
+    scale: float = 1.0
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class User(SQLModel, table=True):
+    """A person who can sign in.
+
+    A seller has their own catalogue and their own library; nobody else sees
+    them. The admin sees every seller's, and owns the rows that existed before
+    the sellers did.
+    """
+
+    id: str = Field(primary_key=True)
+    email: str = Field(index=True, unique=True)  # lowercased
+    password_hash: str  # PBKDF2, never the password itself
+    role: str = "seller"  # seller | admin
+    display_name: str = ""
+    shop_name: str = ""
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    last_login_at: datetime | None = None
+
+
+class AuthSession(SQLModel, table=True):
+    """A signed-in session.
+
+    Only the hash of the token is kept, so a copy of the database gives no
+    usable session. `kind` is "user" for a signed-in person and "customer" for
+    the anonymous session a customer's own tiles belong to.
+    """
+
+    id: str = Field(primary_key=True)
+    token_hash: str = Field(index=True, unique=True)
+    user_id: str | None = Field(default=None, index=True)
+    kind: str = "user"  # user | customer
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime
+    revoked: bool = False
+    user_agent: str = ""
+
+
+class AppSetting(SQLModel, table=True):
+    """A setting the app keeps in the database (the admin who owns the rows
+    that existed before the sellers did)."""
+
+    key: str = Field(primary_key=True)
+    value: str
 
 
 _engine = None
@@ -109,6 +167,8 @@ def _migrate(eng) -> None:
             c.exec_driver_sql("ALTER TABLE room ADD COLUMN focal_exif_px FLOAT")
         if "exif_head_received" not in cols:
             c.exec_driver_sql("ALTER TABLE room ADD COLUMN exif_head_received BOOLEAN NOT NULL DEFAULT 0")
+        if "scale" not in cols:
+            c.exec_driver_sql("ALTER TABLE room ADD COLUMN scale FLOAT NOT NULL DEFAULT 1")
 
         mcols = {row[1] for row in c.exec_driver_sql("PRAGMA table_info(marble)")}
         if "surfaces" not in mcols:
@@ -123,9 +183,13 @@ def _migrate(eng) -> None:
         if "overhang_mm" not in mcols:
             c.exec_driver_sql("ALTER TABLE marble ADD COLUMN overhang_mm FLOAT NOT NULL DEFAULT 20")
         if "edge_profile" not in mcols:
+            # Legacy rows keep the profile they were created with; new products
+            # default to square through the model and the API.
             c.exec_driver_sql("ALTER TABLE marble ADD COLUMN edge_profile VARCHAR NOT NULL DEFAULT 'eased'")
         if "source_px_per_mm" not in mcols:
             c.exec_driver_sql("ALTER TABLE marble ADD COLUMN source_px_per_mm FLOAT")
+        if "owner_id" not in mcols:
+            c.exec_driver_sql("ALTER TABLE marble ADD COLUMN owner_id VARCHAR")
 
         # the shop's own tile library has the columns of a product too (a slab can
         # be published in another size, with another edge)
@@ -137,3 +201,45 @@ def _migrate(eng) -> None:
                 c.exec_driver_sql("ALTER TABLE savedtile ADD COLUMN overhang_mm FLOAT NOT NULL DEFAULT 20")
             if "edge_profile" not in tcols:
                 c.exec_driver_sql("ALTER TABLE savedtile ADD COLUMN edge_profile VARCHAR NOT NULL DEFAULT 'eased'")
+            if "owner_id" not in tcols:
+                c.exec_driver_sql("ALTER TABLE savedtile ADD COLUMN owner_id VARCHAR")
+
+        ecols = {row[1] for row in c.exec_driver_sql("PRAGMA table_info(event)")}
+        if "owner_id" not in ecols:
+            c.exec_driver_sql("ALTER TABLE event ADD COLUMN owner_id VARCHAR")
+
+    # The rows that existed before the sellers did belong to the admin.
+    admin_id = _setting(eng, "admin_owner_id")
+    if admin_id:
+        assign_legacy_owner(eng, admin_id)
+
+
+def _setting(eng, key: str) -> str | None:
+    """A setting from the database (None: not set)."""
+    with eng.connect() as c:
+        row = c.exec_driver_sql("SELECT value FROM appsetting WHERE key = ?", (key,)).first()
+    return row[0] if row else None
+
+
+def set_setting(eng, key: str, value: str) -> None:
+    """Write a setting."""
+    with eng.begin() as c:
+        c.exec_driver_sql(
+            "INSERT INTO appsetting (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+
+
+def assign_legacy_owner(eng, admin_id: str) -> int:
+    """Give the rows that have no owner to the admin.
+
+    The products, tiles and events the shop made before the sellers existed
+    belong to the admin; nobody else sees them. Idempotent: rows that already
+    have an owner are left alone.
+    """
+    n = 0
+    with eng.begin() as c:
+        for table in ("marble", "savedtile", "event"):
+            res = c.exec_driver_sql(
+                f"UPDATE {table} SET owner_id = ? WHERE owner_id IS NULL", (admin_id,))
+            n += max(0, res.rowcount or 0)
+    return n

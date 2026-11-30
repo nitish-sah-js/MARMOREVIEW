@@ -8,6 +8,15 @@
   --accent-text: #ffffff;
   --danger: #b42318;
   --radius: 10px;
+  /* The slab in the edge drawing: its top, its front face and its end. */
+  --slab-top: #ece4d3;
+  --slab-front: #d7ccb8;
+  --slab-side: #bcae97;
+  --slab-hairline: #fffdf6;
+  --slab-line: #00000033;
+  --slab-shadow: #0000003d;
+  --base-face: #e4dccc;
+  --base-line: #c7bba6;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -20,6 +29,14 @@
     --accent: #d39a5e;
     --accent-text: #1b1208;
     --danger: #f97066;
+    --slab-top: #413a30;
+    --slab-front: #322c25;
+    --slab-side: #241f19;
+    --slab-hairline: #948977;
+    --slab-line: #ffffff30;
+    --slab-shadow: #0000007a;
+    --base-face: #2b2620;
+    --base-line: #453e34;
     color-scheme: dark;
   }
 }
@@ -77,6 +94,12 @@ label small { display: block; margin-top: 4px; }
   color: var(--muted); text-decoration: none;
 }
 .shop-link:hover { color: var(--accent); border-color: var(--accent); }
+/* Signed in: the way out, at the bar's right end on every page. */
+.topbar-signout {
+  margin-left: auto; padding: 6px 12px; font-size: 14px;
+  background: none; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); cursor: pointer;
+}
+.topbar-signout:hover { color: var(--accent); border-color: var(--accent); }
 .tabs { display: flex; gap: 6px; }
 main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
@@ -117,6 +140,9 @@ main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .shape-options { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; flex-wrap: wrap; }
 .shape-buttons { display: flex; gap: 6px; }
 label.check.snap { margin: 0; text-transform: none; color: var(--text); font-size: 13px; }
+label.dot-size { display: flex; align-items: center; gap: 10px; margin: 8px 0; text-transform: none; color: var(--text); font-size: 13px; }
+label.dot-size input[type="range"] { flex: 1; min-width: 0; margin: 0; padding: 0; }
+.dot-size-value { min-width: 3.5em; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted, inherit); }
 .picker { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .swatch { padding: 4px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; text-align: center; }
 .swatch img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; }
@@ -132,11 +158,28 @@ label.check.snap { margin: 0; text-transform: none; color: var(--text); font-siz
 .compare-tag.right { right: 10px; }
 
 .shop { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start; }
-.shop-key { max-width: 380px; margin: 40px auto; }
+.login { max-width: 380px; margin: 40px auto; }
+.admin { display: grid; gap: 16px; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.admin-table th, .admin-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.admin-table th { color: var(--muted); font-weight: 500; }
+.profile { display: grid; gap: 8px; }
+.profile hr { width: 100%; border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+.profile button { justify-self: start; }
 .fix-chooser { display: grid; gap: 6px; }
+/* a surface's chip with the cross that removes it */
+.chip-pair { display: inline-flex; align-items: center; gap: 3px; }
+.chip-pair .cross { width: 22px; height: 22px; font-size: 15px; }
 .topbar a { color: var(--muted); font-size: 14px; }
 .catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
-.card { margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.card { margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; position: relative; flex-direction: column; }
+/* the cross that deletes a card (in its corner) or a history line (at its end) */
+.cross { width: 26px; height: 26px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center;
+  justify-content: center; font-size: 18px; line-height: 1; flex: none; background: var(--panel, #fff);
+  color: var(--muted); border: 1px solid var(--line); cursor: pointer; }
+.cross:hover:not(:disabled), .cross:focus-visible { color: #fff; background: var(--danger); border-color: var(--danger); }
+.card .cross { position: absolute; top: 6px; right: 6px; margin: 0; z-index: 1; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+.history li .cross { margin-left: auto; }
 .card img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
 .card figcaption { padding: 8px 10px 4px; display: flex; flex-direction: column; font-size: 13px; }
 .card figcaption span { color: var(--muted); }
@@ -181,6 +224,27 @@ label.check.snap { margin: 0; text-transform: none; color: var(--text); font-siz
 .edge-fields { margin: 12px 0; display: grid; gap: 8px; }
 .edge-fields > .hint { margin: 0; }
 .edge-fields label { margin: 0; }
+/* A slab measurement: a number to type, a step either side, and common sizes. */
+.edge-measure-field { display: grid; gap: 6px; font-size: 13px; }
+.edge-measure-field > label { color: var(--muted); }
+.edge-measure-field small { margin: 0; }
+.stepper { display: flex; align-items: stretch; gap: 6px; }
+.stepper input { flex: 1; min-width: 0; text-align: center; color: var(--text); }
+.stepper button { flex: none; padding: 6px 10px; font-size: 13px; }
+.measure-presets { margin-top: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.measure-presets button { font-size: 12px; padding: 4px 2px; }
+/* The countertop's slab edge inside the room's adjustment panel. */
+.slab-edge-adjust { display: grid; gap: 8px; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.slab-edge-adjust > strong { font-size: 14px; }
+.slab-edge-adjust > .row { align-items: end; }
+.slab-edge-adjust small { margin: 0; }
+
+/* The small drawing of the slab's edge (a schematic, not a picture of the room). */
+.edge-preview { margin: 4px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.edge-preview svg { display: block; width: 100%; max-width: 320px; height: auto; }
+.edge-preview figcaption { margin-top: 6px; font-size: 12px; color: var(--muted); }
+/* What a card says about a countertop's slab. */
+.edge-note { font-size: 12px; line-height: 1.3; }
 /* The sections a tile is in, on its card. */
 .tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .tag {
@@ -263,6 +327,7 @@ label.button input[type="file"] { display: none; }
 .adjust-body { padding: 0 12px 4px; border-top: 1px solid var(--line); }
 .room-actions { display: grid; gap: 8px; }
 .room-actions .row > * { text-align: center; }
+.benchmark { display: grid; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--line); }
 
 @media (max-width: 900px) {
   .room-view { grid-template-columns: minmax(0, 1fr); }

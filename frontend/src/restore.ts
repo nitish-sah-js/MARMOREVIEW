@@ -6,7 +6,8 @@
  * whose product is not offered for the surface ("X is not offered for wall"),
  * so the kind is settled first and only products that offer it are considered.
  */
-import type { Kind, Look, Marble } from "./api";
+import type { EdgeSettings, Kind, Look, Marble } from "./api";
+import { isEdgeProfile } from "./edgeProfiles";
 
 /** A layer as kept in the room's link. */
 export interface StoredLayer {
@@ -14,6 +15,7 @@ export interface StoredLayer {
   p: string; // product id
   t: "all" | string;
   l: Look;
+  e?: EdgeSettings; // countertop edge preview override
 }
 
 /** What a room link holds. */
@@ -85,14 +87,28 @@ export function pickRestore(mine: Marble[], link: RoomLink): RestoreChoice {
  * The layers a link reopens with, skipping the ones whose tile is not offered
  * for their kind (the server would refuse them) or is not in this browser.
  */
-export function restoreLayers(products: Marble[], layers: StoredLayer[]): Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string }>> {
-  const out: Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string }>> = {};
+export function restoreLayers(products: Marble[], layers: StoredLayer[]): Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string; edge?: EdgeSettings }>> {
+  const out: Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string; edge?: EdgeSettings }>> = {};
   for (const s of layers) {
     const product = products.find((p) => p.id === s.p);
     if (!product) continue;
     if (!product.surfaces.includes(s.k)) continue; // not offered for that surface
     if (out[s.k]) continue; // one layer per kind
-    out[s.k] = { product, look: s.l, target: s.t ?? "all" };
+    out[s.k] = { product, look: s.l, target: s.t ?? "all", edge: edgeOf(s.e, product) };
   }
   return out;
+}
+
+/** A link's slab preview, within what the server accepts (thickness 12-100 mm,
+ *  overhang 0-40 mm, a known profile): an old or hand-edited link must not make
+ *  every compose fail. A value it cannot use falls back to the product's. */
+function edgeOf(e: EdgeSettings | undefined, product: Marble): EdgeSettings | undefined {
+  if (!e) return undefined;
+  const mm = (v: unknown, min: number, max: number, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+  return {
+    thickness_mm: mm(e.thickness_mm, 12, 100, product.thickness_mm),
+    overhang_mm: mm(e.overhang_mm, 0, 40, product.overhang_mm),
+    edge_profile: isEdgeProfile(e.edge_profile) ? e.edge_profile : product.edge_profile,
+  };
 }

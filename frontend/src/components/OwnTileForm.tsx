@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Marble, type Surface } from "../api";
 import { downscaleImage } from "../image";
-import { sessionId } from "../session";
 
 const PRESETS: [number, number][] = [
   [300, 600],
@@ -47,8 +46,8 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
       form.append("height_mm", String(Number(height)));
       form.append("finish", "polished");
       form.append("surfaces", surface);
-      form.append("source", "customer");
-      form.append("session_id", sessionId());
+      // The server keeps the tile to the customer's own session (a cookie):
+      // the browser never says who it is.
       onAdded(await api.createMarble(form));
     } catch (err) {
       setError((err as Error).message);

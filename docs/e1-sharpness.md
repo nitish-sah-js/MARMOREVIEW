@@ -133,8 +133,8 @@ hairline under the slab and the shadow the slab casts on the base below it:
 (the target is 10–25 %).
 
 The shadow falls on what is below the slab — the cabinet — and never on a
-surface that is tiled. All of it is behind `MARBLE_SLAB_EDGE` (off by default);
-with it off the render is byte for byte what it was.
+surface that is tiled. The slab edge is on by default; `MARBLE_SLAB_EDGE=off`
+is the explicit rollback switch.
 
 ## Reproducing it
 

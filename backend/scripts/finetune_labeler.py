@@ -18,7 +18,10 @@ What it does:
 
 Then try it: set MARBLE_LABEL_MODEL=<out> and restart the server (the folder name keeps
 the model family, which picks the labeller class). Unset it to go back. Use the new model
-only if report.json shows it better than the base on the held-out rooms.
+only if report.json shows it better than the base on the held-out rooms, and
+`scripts/benchmark.py --run` with it (then `--compare`) shows the whole scan better on
+the benchmark's rooms: a fix can correct what the steps after the label model did, so a
+better label map does not have to make a better scan.
 """
 from __future__ import annotations
 

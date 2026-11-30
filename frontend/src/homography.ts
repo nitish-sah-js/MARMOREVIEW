@@ -44,7 +44,12 @@ export function rectangleAspect(quad: Pt[], f: number, imgW: number, imgH: numbe
 }
 
 export const MIN_QUAD_EDGE_PX = 8;
-export const MIN_QUAD_CORNER_SIN = Math.sin((15 * Math.PI) / 180); // corner angles 15..165 degrees
+/**
+ * The backend's `MIN_QUAD_CORNER_SIN_SHALLOW`: only a corner that is nearly
+ * straight is degenerate. A worktop seen nearly edge-on is a legitimate thin
+ * rectangle, so the browser must not reject a quad the server would render.
+ */
+export const MIN_QUAD_CORNER_SIN = Math.sin((4 * Math.PI) / 180); // corner angles 4..176 degrees
 
 /** Convex, clockwise on screen (tl, tr, br, bl) and not a sliver; mirrors quad_is_valid in geometry.py. */
 export function quadIsValid(q: Pt[]): boolean {

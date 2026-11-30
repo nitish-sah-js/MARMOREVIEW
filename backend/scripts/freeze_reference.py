@@ -14,8 +14,19 @@ everywhere). They are rendered from the ray-cast scenes of `tests/synthetic.py`
 with their ground-truth labels and points: no model, no GPU, the same every
 time.
 
-The four switches are cleared before rendering, so a reference always shows the
-*default* behaviour (and the test compares the default behaviour with it).
+The variants are `tests/render_cases.VARIANTS`:
+
+- `default`: the ordinary render, with the slab edge on and a new product's
+  slab (square, 20 mm, the photo's own overhang);
+- `edge-eased`, `edge-half-bullnose`: the same render with that profile;
+- `edge-thick-overhang`: a 40 mm slab with a 40 mm overhang (its front moved out);
+- `edge-off`: the explicit rollback render, with the slab-edge lighting off.
+
+The edge variants exist only for the scenes with a countertop's front face.
+A variant that is no longer listed is not deleted: remove its folder by hand.
+
+The four switches are cleared before rendering, so the default reference always
+shows the code's default behaviour rather than a developer's environment.
 """
 from __future__ import annotations
 
@@ -32,7 +43,7 @@ import numpy as np
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-from tests.render_cases import CASES, render_case  # noqa: E402
+from tests.render_cases import CASES, VARIANTS, has_front_face, render_case  # noqa: E402
 
 REFERENCE_DIR = BACKEND / "tests" / "reference"
 MANIFEST = REFERENCE_DIR / "manifest.json"
@@ -40,6 +51,7 @@ MANIFEST = REFERENCE_DIR / "manifest.json"
 # The switches the reference must not depend on (their defaults are today's
 # behaviour; the reference shows that).
 SWITCHES = ("MARBLE_SLAB_EDGE", "MARBLE_GLOSS", "MARBLE_SHADING_MODE", "MARBLE_MIP")
+
 
 
 def _clear_switches() -> None:
@@ -57,18 +69,28 @@ def _png(img: np.ndarray) -> bytes:
 def _read_png(path: Path) -> np.ndarray | None:
     if not path.exists():
         return None
-    img = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
-    return img
+    return cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
 
 
-def build() -> dict:
-    """Render every case; returns {name: (png bytes, surfaces)}."""
+def _path(variant: str, name: str) -> Path:
+    if variant == "default":
+        return REFERENCE_DIR / f"{name}.png"
+    return REFERENCE_DIR / variant / f"{name}.png"
+
+
+def build() -> dict[str, dict[str, tuple[bytes, list[str]]]]:
+    """Render every case in every variant."""
     _clear_switches()
-    out = {}
-    for name in CASES:
-        img, surfaces = render_case(name)
-        out[name] = (_png(img), surfaces)
-        print(f"rendered {name}: {img.shape[1]}x{img.shape[0]}, surfaces: {', '.join(surfaces)}")
+    out: dict[str, dict[str, tuple[bytes, list[str]]]] = {}
+    for variant, (kwargs, slab_edge) in VARIANTS.items():
+        os.environ["MARBLE_SLAB_EDGE"] = "on" if slab_edge else "off"
+        cases: dict[str, tuple[bytes, list[str]]] = {}
+        for name in CASES:
+            img, surfaces = render_case(name, **kwargs)
+            cases[name] = (_png(img), surfaces)
+            print(f"{variant}: rendered {name}: {img.shape[1]}x{img.shape[0]}, "
+                  f"surfaces: {', '.join(surfaces)}")
+        out[variant] = cases
     return out
 
 
@@ -80,24 +102,33 @@ def main() -> None:
 
     rendered = build()
     REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
-    manifest = {"cases": {}}
+    manifest = {"variants": {}}
     changed = []
-    for name, (data, surfaces) in rendered.items():
-        path = REFERENCE_DIR / f"{name}.png"
-        digest = hashlib.sha256(data).hexdigest()
-        manifest["cases"][name] = {"sha256": digest, "surfaces": surfaces}
-        if args.check:
-            old = _read_png(path)
-            if old is None:
-                changed.append(f"{name}: no reference")
-            else:
-                new = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-                if not np.array_equal(old, new):
-                    diff = np.abs(old.astype(np.int16) - new.astype(np.int16))
-                    changed.append(f"{name}: differs (max {diff.max()}, "
-                                   f"{int((diff.max(axis=2) > 0).sum())} px)")
-        elif args.update or not path.exists():
-            path.write_bytes(data)
+    for variant, cases in rendered.items():
+        manifest["variants"][variant] = {}
+        for name, (data, surfaces) in cases.items():
+            # The edge variants only matter for scenes with a countertop edge; the
+            # other images would be byte-for-byte copies of the default reference.
+            if variant != "default" and not has_front_face(surfaces):
+                continue
+            path = _path(variant, name)
+            digest = hashlib.sha256(data).hexdigest()
+            manifest["variants"][variant][name] = {"sha256": digest, "surfaces": surfaces}
+            if args.check:
+                old = _read_png(path)
+                if old is None:
+                    changed.append(f"{variant}/{name}: no reference")
+                else:
+                    new = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                    if not np.array_equal(old, new):
+                        diff = np.abs(old.astype(np.int16) - new.astype(np.int16))
+                        changed.append(f"{variant}/{name}: differs (max {diff.max()}, "
+                                       f"{int((diff.max(axis=2) > 0).sum())} px)")
+            elif args.update or not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+    # Keep the old top-level "cases" entry for tools that read the first version.
+    manifest["cases"] = manifest["variants"].get("default", {})
     if not args.check:
         MANIFEST.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     if args.check:
@@ -106,8 +137,9 @@ def main() -> None:
             sys.exit(1)
         print("the references match")
         return
-    total = sum(p.stat().st_size for p in REFERENCE_DIR.glob("*.png"))
-    print(f"wrote {len(rendered)} reference(s) to {REFERENCE_DIR} ({total / 1024:.0f} KB)")
+    total = sum(p.stat().st_size for p in REFERENCE_DIR.rglob("*.png"))
+    print(f"wrote {len(list(REFERENCE_DIR.rglob('*.png')))} reference(s) to {REFERENCE_DIR} "
+          f"({total / 1024:.0f} KB)")
 
 
 if __name__ == "__main__":

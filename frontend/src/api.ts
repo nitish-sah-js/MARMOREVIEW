@@ -22,7 +22,11 @@ export interface Marble {
   finish: Finish;
   image_url: string;
   surfaces: Surface[];
-  source: "shop" | "customer";
+  source: "seller" | "customer";
+  /** the seller it belongs to (null: a customer's own upload) */
+  owner_id: string | null;
+  /** the admin's view says whose it is */
+  seller?: string;
   /** the slab's edge (countertops): how thick it is, how far it reaches over its base */
   thickness_mm: number;
   overhang_mm: number;
@@ -32,7 +36,7 @@ export interface Marble {
 }
 
 /** How a slab's corner is finished. */
-export type EdgeProfile = "square" | "eased";
+export type EdgeProfile = "square" | "eased" | "bevel" | "half_bullnose" | "full_bullnose";
 
 /** What a tile's details are set to (the surfaces as the API takes them: a comma list). */
 export interface TileDetails {
@@ -46,8 +50,8 @@ export interface TileDetails {
   edge_profile?: EdgeProfile;
 }
 
-/** A tile the shop keeps for itself: its photo and its details, not published to
- * the customers until the shop puts it in the catalogue. */
+/** A tile the seller keeps for itself: its photo and its details, not published to
+ * the customers until the seller puts it in their own catalogue. */
 export interface SavedTile {
   id: string;
   name: string;
@@ -59,9 +63,13 @@ export interface SavedTile {
   thickness_mm: number;
   overhang_mm: number;
   edge_profile: EdgeProfile;
+  /** the seller it belongs to */
+  owner_id: string | null;
+  /** the admin's view says whose it is */
+  seller?: string;
 }
 
-/** A line of the shop's history: what it changed on its photos. */
+/** A line of a seller's history: what it changed on its photos. */
 export interface ShopEvent {
   id: string;
   at: string;
@@ -71,6 +79,7 @@ export interface ShopEvent {
     | "tile_photo"
     | "tile_published"
     | "tile_forgotten"
+    | "product_added"
     | "product_edited"
     | "product_photo"
     | "product_deleted";
@@ -78,6 +87,17 @@ export interface ShopEvent {
   tile_id: string | null;
   image_url: string | null;
   details: Record<string, unknown>;
+  owner_id?: string | null;
+  /** the admin's view says whose it is */
+  seller?: string;
+}
+
+/** What the training corpus holds (the admin's overview). */
+export interface TrainingSummary {
+  sellers: { seller_id: string; products: number; photos: number; edits: number }[];
+  products: number;
+  photos: number;
+  edits: number;
 }
 
 /** A kind a scanned surface can have: the three kinds plus a countertop's front edge. */
@@ -95,11 +115,15 @@ export interface ScanSurface {
   splits: [number, number, number, number][];
   /** tile of each part (key: one "+"/"-" per line) or null for no tile; unlisted parts take the layer's */
   parts: Record<string, string | null>;
+  /** the clad object ("box-1") this surface is a face of; null for the rest */
+  group: string | null;
 }
 
 export interface Scan {
   status: "ok" | "unavailable";
   surfaces: ScanSurface[];
+  /** after a save asked to clad an object: how many faces it became, and why only one */
+  clad?: { group?: string; faces: number; reason?: "one_plane" | "no_depth" };
 }
 
 export interface Room {
@@ -110,6 +134,12 @@ export interface Room {
   scan: Scan;
 }
 
+export interface EdgeSettings {
+  thickness_mm: number;
+  overhang_mm: number;
+  edge_profile: EdgeProfile;
+}
+
 export interface ComposeLayer {
   surface_ids: string[];
   marble_id: string;
@@ -117,6 +147,10 @@ export interface ComposeLayer {
   grout_mm: number;
   grout_color: string;
   rotation_deg: number;
+  /** Room-preview overrides for a countertop slab; the product remains the default. */
+  thickness_mm?: number;
+  overhang_mm?: number;
+  edge_profile?: EdgeProfile;
 }
 
 export interface AddSurfaceParams {
@@ -126,6 +160,10 @@ export interface AddSurfaceParams {
   quad_width_mm: number;
   quad_height_mm?: number;
   replaces?: string;
+  /** "This is a box or pillar": save one surface per face of the selected object (walls only) */
+  clad?: boolean;
+  /** the customer typed or measured the width: it sets the scale of the whole room */
+  width_set?: boolean;
 }
 
 export interface Segmentation {
@@ -167,17 +205,23 @@ export interface RenderParams {
   rotation_deg: number;
   /** the surface that was drawn: a countertop gets its slab's face below the front edge */
   surface?: Surface;
+  /** the customer typed or measured the width (else the room's own size for the quad is drawn) */
+  width_set?: boolean;
 }
 
-/** A failed request; `status` is the HTTP status (403 = shop key missing or wrong). */
+/** A failed request; `status` is the HTTP status (401 = not signed in, 403 = not allowed). */
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
   }
 }
 
+/**
+ * Every request carries the cookies (the signed-in session and the customer's
+ * own session), so the browser tells the server who is asking.
+ */
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, init);
+  const r = await fetch(url, { credentials: "include", ...init });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
     try {
@@ -191,106 +235,149 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return r.json();
 }
 
-const SHOP_KEY = "mv-shop-key";
-
-/** The shop key kept in this browser ("" if none or storage is unavailable). */
-export function shopKey(): string {
-  try {
-    return localStorage.getItem(SHOP_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export function setShopKey(key: string): void {
-  try {
-    localStorage.setItem(SHOP_KEY, key);
-  } catch {
-    /* not kept: asked again next visit */
-  }
-}
-
-const shopHeaders = (): Record<string, string> => {
-  const key = shopKey();
-  return key ? { "X-Shop-Key": key } : {};
-};
-
 const json = (body: unknown): RequestInit => ({
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
 
+const put = (body: unknown): RequestInit => ({
+  method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** An account: a seller, or the admin. */
+export interface User {
+  id: string;
+  email: string;
+  role: "admin" | "seller";
+  display_name: string;
+  shop_name: string;
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+/** A room's place in the real-room benchmark (the admin's). */
+export interface BenchmarkStatus {
+  in_benchmark: boolean;
+  frozen_at: string | null;
+  /** Surfaces fixed by hand when it was saved. */
+  hand_surfaces: number | null;
+  /** Rooms in the benchmark. */
+  rooms: number;
+  /** The room was fixed again after it was saved (the saved copy is older). */
+  changed_since: boolean;
+}
+
+/** A room, as the admin's list shows it. */
+export interface AdminRoom {
+  id: string;
+  image_url: string;
+  width: number;
+  height: number;
+  created_at: string;
+  scan_status: string;
+  surfaces: number;
+  /** Surfaces someone fixed by hand ("Fix a surface"). */
+  hand_surfaces: number;
+  /** Fixes in the training log. */
+  fixes: number;
+  in_benchmark: boolean;
+  changed_since: boolean;
+}
+
+/** A seller, as the admin sees them. */
+export interface Seller extends User {
+  products: number;
+  tiles: number;
+}
+
 export const api = {
-  listMarbles: (sessionId: string) =>
-    call<Marble[]>(`/api/marbles?session_id=${encodeURIComponent(sessionId)}`),
+  // ---- the accounts
+  /** The signed-in account (401 when nobody is signed in). */
+  me: () => call<User>("/api/auth/me"),
+  signup: (body: { email: string; password: string; display_name?: string; shop_name?: string }) =>
+    call<User>("/api/auth/signup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  login: (body: { email: string; password: string }) =>
+    call<User>("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  logout: () => call<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  updateProfile: (body: { display_name?: string; shop_name?: string }) =>
+    call<User>("/api/auth/me", put(body)),
+  changePassword: (body: { current_password: string; new_password: string }) =>
+    call<{ ok: boolean }>("/api/auth/me/password", json(body)),
+
+  // ---- the products (the caller's own catalogue)
+  listMarbles: () => call<Marble[]>("/api/marbles"),
   /** One product, by its id. */
   getMarble: (id: string) => call<Marble>(`/api/marbles/${id}`),
-  /** A customer's own tile (form has source=customer and session_id). */
+  /** A product of the caller's own catalogue (a signed-in seller), or a customer's own tile. */
   createMarble: (form: FormData) => call<Marble>("/api/marbles", { method: "POST", body: form }),
-  // Shop only: these send the shop key.
-  listAllMarbles: () => call<Marble[]>("/api/marbles?all=true", { headers: shopHeaders() }),
-  createShopMarble: (form: FormData) =>
-    call<Marble>("/api/marbles", { method: "POST", body: form, headers: shopHeaders() }),
-  /** Change a product in the catalogue (the shop's own products). */
-  updateShopMarble: (id: string, p: TileDetails) =>
-    call<Marble>(`/api/marbles/${id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(p),
-    }),
-  /** A better photo for a product in the catalogue. */
-  replaceShopMarblePhoto: (id: string, file: File) => {
+  /** Change a product of the caller's own catalogue. */
+  updateMarble: (id: string, p: TileDetails) => call<Marble>(`/api/marbles/${id}`, put(p)),
+  /** A better photo for a product. */
+  replaceMarblePhoto: (id: string, file: File) => {
     const form = new FormData();
     form.append("image", file);
-    return call<Marble>(`/api/marbles/${id}/photo`, {
-      method: "POST",
-      body: form,
-      headers: shopHeaders(),
-    });
+    return call<Marble>(`/api/marbles/${id}/photo`, { method: "POST", body: form });
   },
-  deleteMarble: (id: string) => call(`/api/marbles/${id}`, { method: "DELETE", headers: shopHeaders() }),
-  // Shop only: the shop's own tiles, kept out of the customers' catalogue.
-  listSavedTiles: () => call<SavedTile[]>("/api/shop/tiles", { headers: shopHeaders() }),
-  createSavedTile: (form: FormData) =>
-    call<SavedTile>("/api/shop/tiles", { method: "POST", body: form, headers: shopHeaders() }),
-  updateSavedTile: (id: string, p: TileDetails) =>
-    call<SavedTile>(`/api/shop/tiles/${id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(p),
-    }),
+  deleteMarble: (id: string) => call(`/api/marbles/${id}`, { method: "DELETE" }),
+
+  // ---- the seller's own library (nobody else sees it)
+  listSavedTiles: () => call<SavedTile[]>("/api/seller/tiles"),
+  createSavedTile: (form: FormData) => call<SavedTile>("/api/seller/tiles", { method: "POST", body: form }),
+  updateSavedTile: (id: string, p: TileDetails) => call<SavedTile>(`/api/seller/tiles/${id}`, put(p)),
   /** A better photo for a saved tile. */
   replaceSavedTilePhoto: (id: string, file: File) => {
     const form = new FormData();
     form.append("image", file);
-    return call<SavedTile>(`/api/shop/tiles/${id}/photo`, {
-      method: "POST",
-      body: form,
-      headers: shopHeaders(),
-    });
+    return call<SavedTile>(`/api/seller/tiles/${id}/photo`, { method: "POST", body: form });
   },
-  deleteSavedTile: (id: string) => call(`/api/shop/tiles/${id}`, { method: "DELETE", headers: shopHeaders() }),
-  /** Put a saved tile into the customers' catalogue (its own copy of the photo). */
-  publishSavedTile: (id: string, p: TileDetails) =>
-    call<Marble>(`/api/shop/tiles/${id}/publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(p),
-    }),
-  /** What the shop changed on its photos (newest first). */
-  listShopHistory: () => call<ShopEvent[]>("/api/shop/history", { headers: shopHeaders() }),
+  deleteSavedTile: (id: string) => call(`/api/seller/tiles/${id}`, { method: "DELETE" }),
+  /** Put a saved tile into the caller's own catalogue (its own copy of the photo). */
+  publishSavedTile: (id: string, p: TileDetails) => call<Marble>(`/api/seller/tiles/${id}/publish`, json(p)),
+  /** What the caller changed on their own photos (newest first). */
+  listSellerHistory: () => call<ShopEvent[]>("/api/seller/history"),
+  /** Remove a line of the history (the caller's own; the admin: anybody's). */
+  deleteHistory: (id: string) => call(`/api/seller/history/${id}`, { method: "DELETE" }),
+
+  // ---- the admin's views (every seller)
+  listSellers: () => call<Seller[]>("/api/admin/sellers"),
+  updateSeller: (id: string, body: { role?: "admin" | "seller"; is_active?: boolean; display_name?: string; shop_name?: string }) =>
+    call<Seller>(`/api/admin/sellers/${id}`, put(body)),
+  resetSellerPassword: (id: string, password: string) =>
+    call<{ ok: boolean }>(`/api/admin/sellers/${id}/reset-password`, json({ password })),
+  listAllMarbles: (sellerId?: string) =>
+    call<Marble[]>(`/api/admin/marbles${sellerId ? `?seller_id=${encodeURIComponent(sellerId)}` : ""}`),
+  listAllTiles: (sellerId?: string) =>
+    call<SavedTile[]>(`/api/admin/tiles${sellerId ? `?seller_id=${encodeURIComponent(sellerId)}` : ""}`),
+  listAllHistory: (sellerId?: string) =>
+    call<ShopEvent[]>(`/api/admin/history${sellerId ? `?seller_id=${encodeURIComponent(sellerId)}` : ""}`),
+  /** What the training corpus holds. */
+  adminTraining: () => call<TrainingSummary>("/api/admin/training"),
+  /** Every room, newest first, with what was fixed and whether it is in the benchmark. */
+  adminRooms: () => call<{ rooms: AdminRoom[]; total: number; benchmark_rooms: number }>("/api/admin/rooms"),
+  /** The real-room benchmark: is this room in it ("This room is correct"). */
+  benchmarkStatus: (roomId: string) => call<BenchmarkStatus>(`/api/admin/benchmark/${roomId}`),
+  /** Save the room, as its surfaces are now, as ground truth (again, if it is in). */
+  benchmarkAdd: (roomId: string) => call<BenchmarkStatus>(`/api/admin/benchmark/${roomId}`, { method: "POST" }),
+  /** Remove a room with its scan, its selections and its fixes (the admin only). */
+  deleteRoom: (roomId: string) =>
+    call<{ ok: boolean; in_benchmark: boolean }>(`/api/admin/rooms/${roomId}`, { method: "DELETE" }),
+  benchmarkRemove: (roomId: string) => call<BenchmarkStatus>(`/api/admin/benchmark/${roomId}`, { method: "DELETE" }),
+
+  // ---- the room (the customer flow)
   createRoom: (form: FormData) => call<Room>("/api/rooms", { method: "POST", body: form }),
   /** A room with its current scan (reopened from its link). */
   getRoom: (roomId: string) => call<Room>(`/api/rooms/${roomId}`),
   addSurface: (roomId: string, p: AddSurfaceParams) =>
     call<Scan>(`/api/rooms/${roomId}/scan/surfaces`, json(p)),
+  /** Take a surface out of the scan (a clad object's faces and a countertop's go with it). */
+  removeSurface: (roomId: string, surfaceId: string) =>
+    call<Scan>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}`, { method: "DELETE" }),
   saveSplits: (roomId: string, surfaceId: string, lines: [number, number, number, number][], parts: Record<string, string | null>) =>
-    call<Scan>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/splits`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lines, parts }),
-    }),
+    call<Scan>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/splits`, put({ lines, parts })),
   compose: (roomId: string, layers: ComposeLayer[]) =>
     call<{ image_url: string }>(`/api/rooms/${roomId}/compose`, json({ layers })),
   segment: (roomId: string, points: Pt[], labels: number[], surface: Surface) =>

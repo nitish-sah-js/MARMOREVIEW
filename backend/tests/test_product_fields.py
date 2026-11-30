@@ -22,7 +22,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
     monkeypatch.setenv("MARBLE_LABELER", "off")
     monkeypatch.setenv("MARBLE_INTRINSIC", "off")
-    monkeypatch.delenv("MARBLE_SHOP_KEY", raising=False)
+    monkeypatch.setenv("MARBLE_PBKDF2_ROUNDS", "10000")
     from app import models, storage
     from app.pipeline import depth, intrinsic, labels, segment
 
@@ -43,6 +43,15 @@ def client(tmp_path, monkeypatch):
     return TestClient(app)
 
 
+@pytest.fixture()
+def seller_client(client):
+    """A signed-in seller: a client of its own, on the same database."""
+    from app.main import app
+    from tests.people import seller
+
+    return seller(app, "seller@example.com")
+
+
 def _png(size=(40, 60)):
     img = np.full((*size, 3), 200, np.uint8)
     return cv2.imencode(".png", img)[1].tobytes()
@@ -55,18 +64,27 @@ def test_the_defaults(client):
     body = r.json()
     assert body["thickness_mm"] == 20
     assert body["overhang_mm"] == 20
-    assert body["edge_profile"] == "eased"
+    assert body["edge_profile"] == "square"
     # the photo is 60 px wide and the slab 600 mm: the crop keeps the width
     assert body["source_px_per_mm"] == pytest.approx(60 / 600, rel=0.05)
 
 
+def test_a_new_saved_tile_defaults_to_a_square_edge(seller_client):
+    r = seller_client.post("/api/seller/tiles", files={"image": ("m.png", _png(), "image/png")},
+                           data={"name": "Slab", "width_mm": "600", "height_mm": "300",
+                                 "surfaces": "countertop"})
+    assert r.status_code == 200, r.text
+    assert r.json()["thickness_mm"] == 20
+    assert r.json()["edge_profile"] == "square"
+
+
 def test_the_values_are_taken_and_checked(client):
     data = {"name": "Slab", "width_mm": "600", "height_mm": "300",
-            "thickness_mm": "40", "overhang_mm": "10", "edge_profile": "square"}
+            "thickness_mm": "20.5", "overhang_mm": "12.5", "edge_profile": "square"}
     r = client.post("/api/marbles", files={"image": ("m.png", _png(), "image/png")}, data=data)
     assert r.status_code == 200, r.text
-    assert r.json()["thickness_mm"] == 40
-    assert r.json()["overhang_mm"] == 10
+    assert r.json()["thickness_mm"] == 20.5
+    assert r.json()["overhang_mm"] == 12.5
     assert r.json()["edge_profile"] == "square"
     # out of range and a bad value are refused
     for bad in ({"thickness_mm": "5"}, {"thickness_mm": "500"}, {"overhang_mm": "-1"},
@@ -77,27 +95,27 @@ def test_the_values_are_taken_and_checked(client):
         assert r.status_code == 422, (bad, r.status_code, r.text)
 
 
-def test_a_product_can_be_changed(client):
-    r = client.post("/api/marbles", files={"image": ("m.png", _png(), "image/png")},
-                    data={"name": "Slab", "width_mm": "600", "height_mm": "300"})
+def test_a_product_can_be_changed(seller_client):
+    r = seller_client.post("/api/marbles", files={"image": ("m.png", _png(), "image/png")},
+                           data={"name": "Slab", "width_mm": "600", "height_mm": "300"})
     mid = r.json()["id"]
-    r = client.put(f"/api/marbles/{mid}", json={"thickness_mm": 60, "edge_profile": "square"})
+    r = seller_client.put(f"/api/marbles/{mid}", json={"thickness_mm": 60, "edge_profile": "square"})
     assert r.status_code == 200, r.text
     assert r.json()["thickness_mm"] == 60
     assert r.json()["edge_profile"] == "square"
-    r = client.put(f"/api/marbles/{mid}", json={"thickness_mm": 500})
+    r = seller_client.put(f"/api/marbles/{mid}", json={"thickness_mm": 500})
     assert r.status_code == 422
 
 
-def test_publishing_copies_the_edge(client):
-    r = client.post("/api/shop/tiles", files={"image": ("m.png", _png(), "image/png")},
-                    data={"name": "Slab", "width_mm": "600", "height_mm": "300",
-                          "surfaces": "countertop", "thickness_mm": "30",
-                          "overhang_mm": "10", "edge_profile": "square"})
+def test_publishing_copies_the_edge(seller_client):
+    r = seller_client.post("/api/seller/tiles", files={"image": ("m.png", _png(), "image/png")},
+                           data={"name": "Slab", "width_mm": "600", "height_mm": "300",
+                                 "surfaces": "countertop", "thickness_mm": "30",
+                                 "overhang_mm": "10", "edge_profile": "square"})
     assert r.status_code == 200, r.text
     tile = r.json()
     assert tile["thickness_mm"] == 30 and tile["edge_profile"] == "square"
-    r = client.post(f"/api/shop/tiles/{tile['id']}/publish", json={})
+    r = seller_client.post(f"/api/seller/tiles/{tile['id']}/publish", json={})
     assert r.status_code == 200, r.text
     marble = r.json()
     assert marble["thickness_mm"] == 30
@@ -202,6 +220,53 @@ def test_the_band_follows_the_products_thickness(client, monkeypatch):
     assert thin < thick
     # the same plane, so the same scale: 20 mm is about a third of 60 mm
     assert 0.2 < thin / thick < 0.5, (thin, thick)
+
+
+def test_the_products_edge_profile_reaches_the_render(seller_client, monkeypatch):
+    """Square and eased are product choices, not one global rendering switch."""
+    from app import storage
+
+    monkeypatch.setenv("MARBLE_SLAB_EDGE", "on")
+    _scene, room = _scene_room(seller_client, monkeypatch)
+    top = next(s for s in room["scan"]["surfaces"] if s["kind"] == "countertop")
+
+    r = seller_client.post("/api/marbles", files={"image": ("m.png", _png(), "image/png")},
+                           data={"name": "Slab", "width_mm": "600", "height_mm": "300",
+                                 "surfaces": "countertop", "thickness_mm": "20",
+                                 "edge_profile": "square"})
+    assert r.status_code == 200, r.text
+    marble = r.json()
+
+    def compose(**edge):
+        layer = {"surface_ids": [top["id"]], "marble_id": marble["id"],
+                 "layout": "continuous", "grout_mm": 2.0,
+                 "grout_color": "#d8d4cc", "rotation_deg": 0.0, **edge}
+        r = seller_client.post(f"/api/rooms/{room['id']}/compose", json={"layers": [layer]})
+        assert r.status_code == 200, r.text
+        name = r.json()["image_url"].rsplit("/", 1)[1]
+        return cv2.imdecode(np.fromfile(str(storage.root() / "renders" / name), np.uint8),
+                            cv2.IMREAD_COLOR)
+
+    square = compose()
+    thick = compose(thickness_mm=60, overhang_mm=30)
+    assert not np.array_equal(square, thick), "the room edge override did not change the render"
+    r = seller_client.put(f"/api/marbles/{marble['id']}", json={"edge_profile": "eased"})
+    assert r.status_code == 200, r.text
+    eased = compose()
+    assert not np.array_equal(square, eased), "the product's edge profile did not change the render"
+    # the rounded and chamfered profiles are products' choices too, and each one shows
+    seen = {"square": square, "eased": eased}
+    for profile in ("bevel", "half_bullnose", "full_bullnose"):
+        r = seller_client.put(f"/api/marbles/{marble['id']}", json={"edge_profile": profile})
+        assert r.status_code == 200, r.text
+        assert r.json()["edge_profile"] == profile
+        img = compose()
+        for other, earlier in seen.items():
+            assert not np.array_equal(img, earlier), f"{profile} renders like {other}"
+        seen[profile] = img
+    # and the room preview may override the product's profile
+    preview = compose(edge_profile="square")
+    assert np.array_equal(preview, square)
 
 
 def test_an_old_scan_keeps_its_band(client, monkeypatch):

@@ -5,9 +5,9 @@ test can set it with `monkeypatch.setenv` and the next call sees it.
 
 The switches:
 
-- `MARBLE_SLAB_EDGE` - on/off: the new slab-edge rendering (the band's tone, the
-  corner highlight, the contact shadow). Off until the acceptance passes, so the
-  old output is untouched.
+- `MARBLE_SLAB_EDGE` - on/off: the slab-edge rendering (the band's tone, the
+  corner highlight, the contact shadow). On by default; set it off only as an
+  explicit rollback.
 - `MARBLE_GLOSS` - on / off / a number: the soft reflection. "on" is today's
   behaviour (the finish's strength), "off" is none, a number is a multiplier of
   the finish's strength ("0.5" is half of it).
@@ -42,9 +42,23 @@ def flag(name: str, default: bool = True) -> bool:
     return _env(name, "on" if default else "off") not in ("off", "0", "false", "no")
 
 
+def preload_enabled() -> bool:
+    """`MARBLE_PRELOAD` (on by default): load the models when the server starts, in
+    the background, not during the first room's upload. Off in the tests."""
+    return flag("MARBLE_PRELOAD", True)
+
+
 def slab_edge_enabled() -> bool:
-    """The new slab-edge rendering (off until the acceptance passes)."""
-    return flag("MARBLE_SLAB_EDGE", False)
+    """The slab-edge rendering. Off only as an explicit rollback switch."""
+    return flag("MARBLE_SLAB_EDGE", True)
+
+
+def band_enabled() -> bool:
+    """Re-toning the rim of old surface around objects to the new tile. Off by default: on real
+    rooms it removes the rim around fixtures but paints up to the label map's ragged outline, which
+    damages edges the scan had already drawn cleanly (docs/acceptance-edges.md). Only `on`, `1`,
+    `true` or `yes` turns it on; a blank or unknown value is off."""
+    return _env("MARBLE_BAND", "off") in ("on", "1", "true", "yes")
 
 
 def gloss_multiplier() -> float:
@@ -92,20 +106,29 @@ SHADING_LOWFREQ_FRAC = 0.015
 # the surface it belongs to).
 EDGE_BAND_TONE = 0.8
 EDGE_BAND_TONE_MIN = 0.5  # never darker than this share of the top
-# The corner's profile: "eased" (the top corner catches the light) or "square"
-# (a crisp corner). The product's own field overrides it when it exists.
-EDGE_PROFILE = "eased"
-# The eased edge's highlight along the top corner: its width on the plane and
-# how much brighter it is.
-EDGE_HIGHLIGHT_MM = 1.5
-EDGE_HIGHLIGHT_GAIN = 0.25
+# The edge's profile when no product says (slab_edge.PROFILES: square, eased,
+# bevel, half_bullnose, full_bullnose). A profile is a cross-section: its light
+# is computed by `slab_edge.slab_face`, not painted on.
+EDGE_PROFILE = "square"
+# The overhang the photo's own worktop is taken to have: a product with this
+# overhang keeps the photo's front edge; a bigger one moves the slab's front
+# out by the difference (the photo cannot show what is under the old edge, so a
+# smaller one keeps the edge and only shortens the shadow under it).
+EDGE_REFERENCE_OVERHANG_MM = 20.0
 # The hairline under the slab: the shadow its own thickness makes.
 EDGE_HAIRLINE_GAIN = 0.55
-# The contact shadow on the base below the slab: how far it reaches, how dark it
-# is at the top, and the cap on its height.
-EDGE_SHADOW_MM = 40.0
-EDGE_SHADOW_MAX_MM = 50.0
+# The contact shadow on the base below the slab: how far it reaches (a base
+# plus the overhang: the further the slab reaches over its base, the deeper the
+# shadow under it), how dark it is at the top, and the cap on its height.
+EDGE_SHADOW_MM = 30.0
+EDGE_SHADOW_PER_OVERHANG = 1.0
+EDGE_SHADOW_MAX_MM = 100.0
 EDGE_SHADOW_OPACITY = 0.35
+# An object cuts the slab's face only when it stands in front of it - by more
+# than this (mm, or this share of its distance): the cabinet behind the slab
+# and the photo's own thicker edge are covered by the new slab.
+EDGE_OCCLUDER_MM = 60.0
+EDGE_OCCLUDER_FRAC = 0.03
 # The corner where two arms meet: dark inside, bright outside.
 EDGE_CREASE_GAIN = 0.7
 EDGE_CORNER_GAIN = 0.25

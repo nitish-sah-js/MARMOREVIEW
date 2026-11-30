@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 
 import cv2
@@ -300,13 +301,28 @@ def _ownership(planes: list[ScanPlane], eligible: list[np.ndarray], K: np.ndarra
     return alphas
 
 
+_EDGE_ID = re.compile(r"^(.*)-edge\d*$")
+
+
 def _counter_groups(planes: list[ScanPlane]) -> dict[str, list[ScanPlane]]:
+    """Each worktop with all its front faces ("counter-1-edge", "-edge2", ...: an
+    L-shaped worktop has one per arm)."""
     groups: dict[str, list[ScanPlane]] = {}
     for p in planes:
         if p.kind in COUNTER_KINDS:
-            base = p.id[: -len("-edge")] if p.id.endswith("-edge") else p.id
-            groups.setdefault(base, []).append(p)
+            m = _EDGE_ID.match(p.id)
+            groups.setdefault(m.group(1) if m else p.id, []).append(p)
     return groups
+
+
+def _face_columns(p: ScanPlane, shape) -> np.ndarray | None:
+    """The columns a front face runs along, as a mask (None: no columns known)."""
+    if p.kind != "counter_edge" or p.columns is None or not len(p.columns):
+        return None
+    cols = np.zeros(shape[1], bool)
+    c = np.asarray(p.columns, int)
+    cols[c[(c >= 0) & (c < shape[1])]] = True
+    return np.broadcast_to(cols[None, :], shape)
 
 
 def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanPlane],
@@ -402,8 +418,24 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
             soft = np.clip(guided_filter(image_bgr, region.astype(np.float32)), 0.0, 1.0)
             rim = region & ~cv2.erode(region.astype(np.uint8), k3).astype(bool)
             outline = np.where(rim, soft, region.astype(np.float32))
-            share = _ownership(group, [region] * len(group), K, farthest=True)
-            for p, a in zip(group, share):
+            # The top and its front faces share one labelled region. The depth
+            # split stays the conservative base. A face's geometric band is
+            # authoritative, while the top's own rows (including a recovered
+            # L-shaped arm) stay with the top instead of being claimed by a
+            # face plane whose edge-on fit can intersect far behind it.
+            edge_own = np.zeros(region.shape, bool)
+            for p in group:
+                if p.kind == "counter_edge" and p.own is not None:
+                    edge_own |= p.own
+            # A face competes only along its own arm: its plane is taken as
+            # infinite, so beyond its arm it would be "hit" behind the other arm's
+            # top and take that top's pixels (which then went to nobody).
+            eligible = []
+            for p in group:
+                cols = _face_columns(p, region.shape)
+                eligible.append(region if cols is None else region & cols)
+            share = _ownership(group, eligible, K, farthest=True)
+            for index, p in enumerate(group):
                 own = p.own if p.own is not None else None
                 if p.kind == "counter_edge" and own is not None:
                     # The front face: the slab's thickness below the seam, where the
@@ -411,11 +443,13 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
                     # the face (the cabinet below) keeps the photo.
                     out[p.id] = (own * cut).astype(np.float32)
                     continue
-                a = a * outline * cut
+                a = share[index] * (1.0 - edge_own) * outline * cut
                 if own is not None and own.any():
                     # The surface's own rows up to the seam: the depth cut them short
-                    # (it is unreliable there), so they are not gated away.
-                    a = gated(p, a * (1.0 - own)) + own * cut
+                    # (it is unreliable there), so they are not gated away. A front
+                    # face owns the same seam rows, so it keeps them instead.
+                    top_own = own & ~edge_own
+                    a = gated(p, a * (1.0 - top_own)) + top_own * cut
                 else:
                     a = gated(p, a)
                 out[p.id] = a.astype(np.float32)

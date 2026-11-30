@@ -2,18 +2,50 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Marble Visualizer: shops upload marble slab photos with real sizes; customers pick a
-product, upload a room photo and see it laid on the automatically found floor / walls /
-countertops in correct perspective and scale; surfaces can be split into parts with
-their own tiles, and wrong surfaces fixed in the manual editor (loops, points, clicks).
+Marble Visualizer: every seller has an account with its own catalogue and its own
+library of slabs (nobody else sees them; the admin sees every seller's, and what
+they upload trains the model); customers upload a room photo and see a tile laid on
+the automatically found floor / walls / countertops in correct perspective and scale;
+surfaces can be split into parts with their own tiles, and wrong surfaces fixed in
+the manual editor (loops, points, clicks).
 User-facing docs, setup and API are in README.md – read it first.
 
 ## Commands (Windows, run from repo root)
 - Backend tests: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings`
+- The admin account (the one that owns the rows from before the sellers, and
+  sees every seller's): `cd backend && .venv/Scripts/python scripts/create_admin.py`
+  (the email and the password come from `.env.local`, or from `--email` /
+  `--password` / `MARBLE_ADMIN_PASSWORD` / `--prompt`). It also gives the admin
+  the products, tiles and history that existed before the sellers did.
+- The isolation audit (walks the API as one seller with another seller's ids):
+  `cd backend && .venv/Scripts/python scripts/audit_isolation.py --run`
+- The sellers' training corpus as a dataset: `cd backend &&
+  .venv/Scripts/python scripts/export_seller_dataset.py`
 - Compare the two label foldings over real photos:
   `cd backend && .venv/Scripts/python scripts/compare_foldings.py --storage storage`
 - One test: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings tests/test_scan.py::test_name`
   (or `-k keyword`). No linter is configured; `npm run build` (tsc) is the only static check.
+- Scan the existing rooms again with today's scan (`scan.SCAN_VERSION`; from the photo,
+  with the label model's classes; rooms the customer worked on are left alone):
+  `cd backend && .venv/Scripts/python scripts/rescan_rooms.py` (a dry run) / `--run`.
+- The countertop on real rooms, before/after and every slab setting, as images and numbers:
+  `cd backend && .venv/Scripts/python scripts/countertop_acceptance.py --marble <id> --rooms <ids> --out <dir>`.
+- The rim around objects in the room view, off and on, on real rooms (through `main.compose`, no
+  model; the number is the old surface left in the ring, the crops `<room>-<n>-off/on.png` are the
+  acceptance; each render it makes is deleted again): `cd backend && .venv/Scripts/python
+  scripts/band_acceptance.py --rooms <ids> --marble <wall product id> [--floor-marble <id>] --out <dir>`.
+- A clad object on a real room (its faces, sizes, angles, and the render as one surface vs every side;
+  in memory, nothing written): `cd backend && .venv/Scripts/python scripts/clad_acceptance.py --room <id>
+  --mask <mask id> --marble <id> --out <dir>`.
+- The real-room benchmark, the judge of a fine-tune, a model swap or a threshold:
+  `cd backend && .venv/Scripts/python scripts/benchmark.py --list` / `--add <room>` (a room whose
+  every surface a person corrected; the admin's "This room is correct" button in RoomView does the
+  same: `BenchmarkButton` -> `/api/admin/benchmark/{room_id}`, `app/benchmark.py`, which also says
+  when the room was fixed again after it was saved) / `--run` / `--compare A.json B.json`. It scans in memory and
+  charges each wrong pixel to the label model's own output (`codes`, before the scan relabels
+  anything) or to the steps after it. Do not judge that split from `training/*/auto/labels.png`:
+  it is the scan's label map *after* its own relabelling, and the fixes before scan version 3 have
+  no `classes.png` to recover the model's own output from.
 - The render path's reference images: `cd backend && .venv/Scripts/python scripts/freeze_reference.py`
   (writes them), `--check` (compares), `--update` (re-freezes after a deliberate change).
 - The countertop's diagnosis: `cd backend && .venv/Scripts/python scripts/diagnose_top.py --list-rooms`,
@@ -21,70 +53,190 @@ User-facing docs, setup and API are in README.md – read it first.
   height and the top/band contrast; the result is in `docs/e1-sharpness.md`).
 - Model/behaviour switches are `MARBLE_*` env vars (`SEGMENTER`, `GEOMETRY`, `LABELER`,
   `LABEL_MODEL`, `INTRINSIC`, `WORKTOPS`, `SLAB_EDGE`, `GLOSS`, `SHADING_MODE`, `MIP`,
-  `STORAGE`, `SHOP_KEY`, ...); the README lists them all.
+  `STORAGE`, `BAND`, `ALLOWED_ORIGINS`, `SECURE_COOKIES`, ...); the README lists them all.
 - Server: `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000`
   (serves `frontend/dist` at `/`; without `--reload`, restart it after backend edits)
 - Frontend type-check + build: `cd frontend && npm run build` (the backend serves the
   new `dist` immediately, no restart needed)
 - Frontend tests: `cd frontend && npm run test` (vitest; the maths the browser
-  reimplements and its parity with the backend)
+  reimplements and its parity with the backend); one file:
+  `npm run test -- src/__tests__/partition.test.ts`
+- Parity fixture (after changing homography / partition / texture-layout maths):
+  `cd backend && .venv/Scripts/python scripts/make_parity.py`
+- Setup: backend `cd backend && uv venv --python 3.12 .venv && uv pip install --python .venv -r requirements.txt`
+  (ML extras: follow `requirements-ml.txt` and the README, not a blind install);
+  frontend `cd frontend && npm ci`
 - Frontend dev: `cd frontend && npm run dev` (port 5173, proxies `/api` and `/files`)
 
 ## Architecture in one pass
-`main.py` endpoints → `pipeline/`:
-- `segment.py` clicks → bool mask (SAM 2, else flood-fill + GrabCut).
+`main.py` endpoints -> the accounts and the catalogues -> `pipeline/`:
+- `auth.py` who is asking: the passwords (PBKDF2 from the standard library), the
+  sessions (an opaque token in an httpOnly cookie; only its hash is in the
+  database) and the ownership checks (`can_see_marble`, `owned_marble`,
+  `owned_tile`). **The rule: an id is never an authorisation.** Every lookup
+  that takes an id from the client re-checks the owner, and answers 404 (not
+  403) when the row is somebody else's, so an id cannot be probed.
+- `accounts.py` the accounts: signup, login, logout, the profile. The signup and
+  the login are rate limited (per caller and per account), because an open
+  signup is also an open door to the training corpus.
+- `catalogue.py` the catalogues: a seller's products, their own library, their
+  history, and the admin's views of all of them. There is no public catalogue: a
+  product belongs to its seller (or to the admin, for the rows from before the
+  sellers existed).
+- `seller_training.py` the training corpus: what every seller uploaded, every
+  photo they replaced and every field they changed, with the seller's own
+  declarations as the labels. `scripts/export_seller_dataset.py` writes it as a
+  dataset. Nothing is trained from it yet.
+- `benchmark.py` the real-room benchmark's rooms: a room whose surfaces a person
+  corrected, frozen as ground truth in `storage/benchmark/rooms/{id}/` (photo, depth
+  points, one `gt_<kind>.png` per kind, `meta.json` with the scan.json's hash, so a
+  later fix shows as `changed_since`). Only the admin adds rooms (they are customers'
+  photos); `scripts/benchmark.py --run` scores today's scan against them.
+- `storage.py` the files, through a `BlobStore` interface (`LocalBlobStore`
+  now, a bucket store later). The `/files` route is the one place that decides
+  who may have a file: the sellers' photos (`marbles`, `tiles`) only to their
+  owner and the admin, the rest (rooms, renders, scans, masks) open behind
+  their random ids.
+- `segment.py` clicks -> bool mask (SAM 2, else flood-fill + GrabCut).
 - `depth.py` MoGe-2 once per room in `create_room`, cached as
   `storage/geometry/{room_id}.npz` (points in mm, every `stride`-th pixel). The
   browser shrinks the photo before uploading it (which drops the EXIF block), so
   it sends the photo's first 64 KB along as `exif_head`: the focal length there
   is the room's (`focal_source` "exif"), and both it and the geometry model's
-  own estimate are stored (`Room.focal_exif_px`), as is whether the head arrived at all
-  (`Room.exif_head_received`) - without that the two cannot be told apart.
-- `geometry.py` mask (+ points) → `Plane(quad, width_mm, height_mm, source, focal_px)`.
-  Order of trust: `points` (MoGe plane fit) → `vanishing` (`estimate_camera`) → `fallback`.
-- `texture.py` slab → periodic `TiledTexture` at `px_per_mm`.
-- `intrinsic.py` intrinsic decomposition (compphoto/Intrinsic v2.1) once per room in
-  `create_room` (after the scan), linear shading cached as
-  `storage/scans/{room_id}/shading.npy`. LICENCE: academic use only, may be patented –
-  not cleared for commercial use; `MARBLE_INTRINSIC=off` restores the old shading.
-  `render._cached_shading_map` caches each surface's lighting in process (keyed by
-  `intrinsic.shading_key`, mask, plane, grout blur), so tile switches skip it.
-- `straighten.py` `straighten_alpha` (render time, compose + `/api/render`; `MARBLE_STRAIGHTEN=off`):
-  long near-straight stretches of a surface's outline (Douglas-Peucker edges merged while
-  they fit one line; not bent one way) are redrawn as one straight edge: snapped to an LSD
-  line of the photo when one runs along the whole stretch without the outline straying from
-  it (then `SAFE_PX` inside it, sub-pixel placed on the photo's edge), else a robust fit
-  that may not tile the scan's objects more than before (`forbid` = `main._not_this_surface`).
-  A short straight piece in line with a run across a notch takes its line (`_extend_collinear`:
-  only the on-line part, only if the gap is a bite out of the surface, `_is_notch`).
-  Consecutive runs meet at sharp corners (a short ragged piece between two runs becomes
-  their corner); coverage is exact (4x supersampled fill), only bands around the runs
-  change, and small pieces it cuts off are dropped. Stored alphas stay as computed.
+  own estimate are stored (`Room.focal_exif_px`), as is whether the head arrived
+  at all (`Room.exif_head_received`) - without that the two cannot be told apart.
+- `geometry.py` mask (+ points) -> `Plane(quad, width_mm, height_mm, source, focal_px)`.
+  Order of trust: `points` (MoGe plane fit) -> `vanishing` (`estimate_camera`) -> `fallback`.
+- `texture.py` slab -> periodic `TiledTexture` at `px_per_mm`.
+- `intrinsic.py` intrinsic decomposition, **on by default** (`MARBLE_INTRINSIC=off`
+  turns it off): Marigold IID Lighting v1.1 (`MarigoldDecomposer`, via `diffusers`,
+  CreativeML Open RAIL++-M), chosen over the academic-only Intrinsic v2.1 (since
+  removed) by a side-by-side on real rooms (`fall_image/`). It runs once per room in
+  `create_room` (after the scan) and caches linear shading as
+  `storage/scans/{room_id}/shading.npy`, plus `shading.json` naming the model
+  (`intrinsic.MODEL`). `load_shading` / `shading_key` ignore a map without that record
+  or from another model, and every map when off - then the render uses the
+  blurred-photo fallback. `scripts/relight_rooms.py` recomputes the maps.
+  `render._cached_shading_map` caches each
+  surface's lighting in process (keyed by `intrinsic.shading_key`, mask, plane, grout
+  blur), so tile switches skip it.
+- `straighten.py` `straighten_alpha` (render time, compose + `/api/render`;
+  `MARBLE_STRAIGHTEN=off`): long near-straight stretches of a surface's outline
+  (Douglas-Peucker edges merged while they fit one line; not bent one way) are
+  redrawn as one straight edge: snapped to an LSD line of the photo when one runs
+  along the whole stretch without the outline straying from it (then `SAFE_PX`
+  inside it, sub-pixel placed on the photo's edge), else a robust fit that may not
+  tile the scan's objects more than before (`forbid` = `main._not_this_surface`).
 - `render.py` inverse-maps each masked pixel through `Plane.homography()`; lights the
   tile with the cached shading (`decomposed_shading_map`) or, without it, the blurred
-  photo (`shading_map`). Pixels of the surface the scan calls OBJECT (`covered`: objects the
-  user tiled over with "add", grown by their rim / cast shadow) take their lighting from the
-  surface around (`_fill_covered`: blur guess + Laplace relaxation on a small grid), so the
-  object does not show through; compose and `/api/render` pass the stored labels.
-  The texture is sampled **anisotropically** by default (`MARBLE_MIP=aniso`,
-  `_sample_aniso`): the blur level comes from the *minor* axis of the pixel's footprint
-  (the Jacobian `sample_plane` already computes) and the texture is sampled along the
-  major one. The isotropic sampler kept only 47–54 % of the detail a surface seen at
-  a grazing angle could show - the far end of a worktop missed the sharpness target
-  because of it. It is only used where the surface is actually seen at an angle
-  (`ANISO_RATIO_MIN`): a surface square to the camera is sampled the cheap way.
-  `render.edge_lighting` adds the light on a slab's edge (its tone, the corner's
-  crease or lit corner, the hairline under it, the shadow it casts on the base) -
-  all placed from the band's own outline, so they do not move when the tile changes;
-  `MARBLE_SLAB_EDGE` (off by default) turns it on.
+  photo (`shading_map`). The texture is sampled **anisotropically** by default
+  (`MARBLE_MIP=aniso`, `_sample_aniso`): the blur level comes from the *minor* axis
+  of the pixel's footprint (the Jacobian `sample_plane` already computes) and the
+  texture is sampled along the major one. `render.edge_lighting` adds the light on a
+  slab's edge (its tone, the corner's crease or lit corner, the hairline under it,
+  the shadow it casts on the base) - all placed from the band's own outline, so they
+  do not move when the tile changes.
+- `band.py` **the rim of old surface around objects, re-toned to the new tile** (`MARBLE_BAND`,
+  **default off**: on real rooms it paints up to the label map's ragged outline and roughens edges
+  the scan had drawn cleanly, `docs/acceptance-edges.md`; only `on` / `1` / `true` / `yes` turn it on).
+  The scan errs towards objects, so a few px of old wall / floor stay between the tile
+  and every object (the safety ring) and keep the photo's colour: a pale halo once the tile is dark.
+  `doubt_band(labels, tiled, codes)` gives the `ring` (old surface of the laid kinds within
+  `RING_PX` of an object, reached from the surely tiled pixels without crossing the object), the
+  `weight` (the first `INSIDE_PX` of untiled object pixels beside the ring, fading) and `sure` (the
+  tile's mask eroded, not object). `retone` does not decide what is tile: it keeps each pixel's own
+  detail and lays it on the tile's tone, `new + (photo - old) * gain`, where `old` / `new` are the
+  Gaussian local means of the photo / the render over `sure` (`SIGMA_PX`, the wide reach where little
+  tile is near), `gain` = the tones' ratio, bounded by `GAIN_MAX`. It is the last step of
+  `main.compose` (after every surface is drawn, `tiled` and the laid kinds' `codes` known; only
+  with `MARBLE_BAND=on`) and touches no alpha. `codes` is by kind, so an unlaid wall or split part
+  beside a laid one, within reach, can be re-toned too (known, left). A bare surface or an unlaid worktop has no sure tile near it and keeps its photo;
+  a clad object's faces are not in `codes`. The editor's `/api/render` does not run it.
+- `countertop.py` **the one place a worktop is drawn** (`render_worktop`): its top and
+  all its faces as one slab (`SlabSpec`: thickness, overhang, profile). Used by
+  `main.compose`, the editor's `/api/render`, `tests/render_cases.py` (the reference
+  images) and `scripts/diagnose_top.py`, so they cannot drift apart. The faces are not
+  straightened (it snapped a thicker band back onto the photo's edge); the top is, and
+  within `SEAM_STRIP_PX` above a face's seam it keeps its own outline (else the photo's
+  dark line showed between top and face). What stands in front of a face cuts it **by
+  its depth** (`occlusion`: a point more than max(`EDGE_OCCLUDER_MM`, 3 %) in front of
+  the face's plane); the cabinet behind is covered (the old blanket OBJECT cut capped
+  every slab at the photo's own 40 mm edge).
 - `config.py` the `MARBLE_*` switches and the slab edge's constants, read when they
   are asked for (not at import), so a test can set them with `monkeypatch.setenv`.
+- `faces.py` `split_faces`: the planar faces of an object the customer clads ("This is a box
+  or pillar: tile every side" in Fix a surface, `ScanSurfaceIn.clad`). Sequential RANSAC on the
+  selection's depth points with an **absolute** mm band (`band_mm`: an edge-on face is near the
+  camera's line of sight, a band relative to the plane's distance would be nothing there), then,
+  with gravity, the level planes it left (`_level_fit`: the small tops). Faces within 20 deg of
+  level or upright are **squared to gravity** (`_square`; a small face's free fit tilts by many
+  degrees) unless the squared plane loses the points. A face is judged by its **real size**
+  (60 x 120 mm of its largest piece, with width: not a rim one point wide), never by its share of
+  the selection, and that size counts its own points along the edges it shares with the faces
+  already accepted (`_with_shared_edges`: their bands took those points first - a pilaster's
+  110 mm front between the wall and its own side had 50 mm left on a real room, was dropped as a
+  sliver, and the wall's tile ran flat across it). A candidate **parallel** to an accepted face (`_is_step`) is a fixture on it
+  (the face is all around it: a flush plate), the face's own bend (no jump at its border), or a
+  **step** (set back >= 30 mm with a jump, reaching the outline or another face: a ledge, the wall
+  behind a box) - only a step is a face. A point near two planes says nothing (their crossing
+  line), a labelled piece another face surrounds is a fixture - surrounds from **every side**
+  (`_all_round`), counting the unlabelled points within that face's reach too (around a narrow
+  face nearly all are unlabelled: judged by the labelled few, a pilaster's front was "a fixture"
+  on whichever neighbour had more of them); the rest take their nearest labelled neighbour's
+  face. Where two faces share an edge the seam is the line where their
+  planes meet (`_seam_shares`): the ray's last plane at a **convex** edge, its first at a
+  **concave** one, only near both that line and the labels' boundary; where one face only hides
+  another, the labels' boundary. The faces' alphas add up to the selection's. `main._clad_faces`
+  gives each face its quad (`plane_from_fit(..., plausible=False)`) and its grid origin (the corner
+  with another vertical face, the floor line from `_room_down`'s refitted floor; a step continues
+  the front's grid); `_save_clad` saves them as `wall-N` surfaces with one `group` ("box-1", labels
+  "Box 1 front/step/side/top"), takes the object out of the floor and the walls behind, closes
+  the hairline of photo left between it and them (`_close_gaps`), and replacing any face replaces
+  the whole object. One plane or no depth -> one surface as before, and the response says why
+  (`clad.reason`). Where one face only hides another (a box before a ledge: no planes meet, the
+  boundary was the depth grid's own ragged line) the front face's edge is redrawn straight on the
+  photo's own line (`_straighten_hidden_edges`, `straighten_alpha`).
+- `level.py` **one frame for a room's walls**, computed when the room is drawn (nothing stored, so
+  nothing stale), used by `main.compose` (`_wall_frames`, cached by the scan's and the points' mtime).
+  Without the room's points or its floor a wall is drawn as saved.
+  - `wall_planes`: every plain wall's plane, fitted to the room's points under it and **held
+    upright** by gravity (`_upright`; the floor refitted by `main._room_down`). A free fit leans a
+    degree or two (2.2 deg on a real wall): on a wall seen at a grazing angle that was 7 % of the
+    height, 45 mm at the corner.
+  - `wall_frames`: one rule for every wall, hand-made or scanned. Its quad from that plane (a
+    hand-made wall was saved with the editor's own quad: 15 % and 6 % off the room's scale on two
+    walls of one real room; a scanned one with a free-fitted plane), its grid on the one floor line
+    and on its corner with the neighbouring wall. Measured on four real rooms: a joint 600 / 1200 /
+    1800 mm up reads exactly that on both walls of every corner.
+  - `join_walls`: the strip of photo between a hand-made wall and its neighbour is closed - never
+    between two scanned walls (the scan's margin around an object), never into an object's margin.
+  - `corner_seams`: the seam of two walls that form a corner is drawn **on the line where their
+    planes meet** (the ray's first plane at an inside corner), only among pixels the two already
+    have. Outlines end on one side of a rounded plaster corner (26 px from the planes' line on a
+    real room, at both corners), and joints coincide on that line only. The wall drawn first keeps
+    the strip, the next is laid over it with the line as its edge: one clean edge.
+- `roomscale.py` **a room has one scale, and the customer's measurement sets it.** `Room.scale` is
+  real mm per mm of the depth model (1 until the customer measures). "Width of yellow area" typed
+  in Fix a surface (or a measured line: the save's `width_set: true`) is a statement about the
+  whole room: `main._in_room_scale` asks what the model takes that quad's width for
+  (`roomscale.measure`: the quad's top and bottom edge on the surface's plane - a wall's the
+  upright plane it is drawn on, the floor's the room's one floor) and the scale becomes typed /
+  measured. A width nobody typed (the field's own estimate, rounded to 10 cm) is not used: the
+  surface is stored at the room's measure. `main.compose` draws the room through
+  `roomscale.scaled_scan` / `scaled_frames` / `scaled_geometry`: **the one place the scale enters
+  the room view**, so no kind of surface can be left out (walls ignored a typed width, a slab's
+  face and thickness too, the floor took it - one room, three scales). The editor's preview
+  (`/api/render`) and the sizes it shows (`_selection_block`) use the same scale. The points, the
+  scan's planes (`scan.json`, and the `width_mm` in the API's scan block) and a slab's seam
+  geometry stay in the **model's** mm, and every fit is made on them unscaled: their thresholds
+  were tuned on the model's output (`CAMERA_HEIGHT_RANGE_MM`, the faces' noise bands). A scale
+  outside `MIN_SCALE`-`MAX_SCALE` (0.2-5) is refused (400: 15 typed for 1.5). Without depth
+  points, or where the selection is not one plane, the room cannot measure: the typed width is
+  that surface's own, as before. When the scale is set, hand-made surfaces saved with a width of
+  their own (before this) join the room's (`main._set_room_scale`).
 - `sharpness.py` how sharp the tile is, **against the slab's own texture** resampled
   to the density the surface is rendered at (`measure`): a soft marble must not be
-  blamed for being soft. `scripts/diagnose_top.py` runs it over a room (the sharpness
-  at near/mid/far, the edge's straightness, the band's height, the top/band
-  contrast); the results are in `docs/e1-sharpness.md` and
-  `docs/acceptance-countertop.md`.
+  blamed for being soft.
 
 The contract between estimation and rendering is only the quad + its mm size; the
 render path never sees the camera model. Change `render.py` / `texture.py` without
@@ -104,7 +256,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `semantic_scores` = class prob × mask prob); `code_scores` sums them per code
   (`class_lut`), then `upsampled_argmax` upsamples the 6 code scores in row bands.
 - `layout.py` `fit_room_planes` labels + points → `ScanPlane`s (floor, ceiling, walls
-  left to right, countertop top + `-edge`); a countertop's **front faces** come from
+  left to right, countertop top + `-edge`); `_edge_top_strips` recovers the
+  horizontal top between a detected front edge and the fitted wall boundary when
+  the semantic model called a far L-shaped arm `object`. It accepts only broad
+  horizontal components, never a vertical side/end face. A countertop's **front
+  faces** come from
   the surface's own front edge (`_front_boundary` → `_straight_runs`, one run per arm:
   an L-shaped worktop has perpendicular faces, and one plane for the whole worktop
   matches neither) → one vertical plane per arm (`_edge_planes`); the face is fitted
@@ -163,15 +319,22 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   alpha, splits, parts)`; `_surfaces` builds quads via `geometry.plane_from_fit` and the installer grid
   origin `offset_mm` (gravity from floor, else ceiling, else the wall corner line).
   A countertop can have more than one front face (`counter-1-edge`, `counter-1-edge2`,
-  … - an L-shaped worktop); the compose renders every edge of a top with it, and
-  replacing a top by hand drops all of them.
+  … - an L-shaped worktop; match them with `countertop.top_id_of`, never a `-edge`
+  suffix test); the compose renders every face of a top with it. Replacing a top by
+  hand fits new faces to the customer's outline (`main._hand_faces`, stored with their
+  geometry). Each extra face's tile grid starts on its own seam, at the corner it
+  shares with another (non-parallel) face (`scan._arm_origin`).
   A front face also keeps the **geometry of its band** (`ScanSurface.edge`: the top's
   plane, the face's plane, the gravity, the arm's columns and the focal), because the
-  slab's thickness is the *product's*, not the room's: the band is computed when the
-  room is composed (`main._band_alpha` → `slab_edge.band_mask`), not when it was scanned.
-  `scan.json` says `scan_version: 2`; the scans made before that (no `edge`) keep the
-  band they were made with.
-  Cached in `storage/scans/{room_id}/` (`scan.json` written last, `labels.png`, alpha PNGs).
+  slab's thickness is the *product's*, not the room's: the slab is built when the room
+  is composed (`countertop.build_slab`), not when it was scanned. `ScanSurface.source`
+  ("scan" | "hand", saved as `made_by`) says who made a surface.
+  `RoomScan.version` is the scan's own (`SCAN_VERSION` = 3 for a new scan, kept by a
+  re-save; 1 = from before it was kept); the scans without `edge` keep the band they
+  were made with. `RoomScan.classes` is the label model's class id per pixel
+  (`classes.png`).
+  Cached in `storage/scans/{room_id}/` (`scan.json` written last, `labels.png`,
+  `classes.png`, alpha PNGs).
 - `training.py` fine-tuning data log (`MARBLE_TRAINING_LOG`, default on): `save_auto`
   copies the saved scan to `storage/training/{room_id}/auto/` once (fixes overwrite the
   scan's own alphas, so this is the only copy of the models' original output);
@@ -201,8 +364,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   past the line (6 %), gaps filled up to it where the selection returns within 3 %; at save
   `_edits` treats its fill as added (skips the object cut) and its trim as cut.
   `POST .../segment/loop` stores each result with a `masks/{id}.json` record (`parent`,
-  mode, snap, polygon); `add_scan_surface` walks that chain (`_edits`): pixels add loops (and
-  exact redraws) put in skip the object cut, and `log_fix` records start / loops / added / cut
+  mode, snap, polygon); `add_scan_surface` walks that chain (`_edits`): what the editor showed
+  and the user kept skips the object cut (`_Edits.kept`: what add loops / exact redraws put in,
+  what they were drawn over though already selected, and the outline the fix started from), and `log_fix` records start / loops / added / cut
   (`start.png`, `edits.json`, `added.png`, `cut.png`; the export labels added pixels as the
   surface).
   `POST .../scan/surfaces/{sid}/selection` turns a scanned surface into the starting selection.
@@ -221,18 +385,33 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   `POST .../scan/surfaces` adds or replaces a hand-made surface (alpha cut by the stored
   labels); `GET /api/rooms/{id}` returns a room with its scan (the room link).
 - `slab_edge.py` owns the slab's edge: the seam between a worktop's top and its front
-  face (`seam_rows`), the band below it (`band_mask`), the front edge and its straight
+  face (`seam_rows`), the band below it (`band_mask` for exact membership and
+  `band_alpha` for the anti-aliased render), the front edge and its straight
   runs (`front_boundary`, `straight_runs`) and the vertical face plane (`vertical_plane`,
-  `face_from_boundary`). The scan uses it for the automatic band (the face plane from
-  the depth, the band at the scan's thickness); the manual editor (`main._hand_band`)
-  uses it for a countertop the customer drew by hand (the face plane from the selection's
-  own boundary, the band at the **product's** thickness). Both go through the same
-  `band_mask`, so the two paths cannot drift apart. The fitted face is tilted by a few
+  `face_from_boundary`) and **the slab model** (`slab_face`: the band at the
+  product's thickness below a front moved out by the overhang, the top's strip in
+  front of the photo's edge, and the profile's light from a closed-form ray /
+  cross-section intersection - `PROFILES`, `profile_shape`, `profile_tone`). The scan
+  uses it for the automatic band (the face plane from the depth, the band at the
+  scan's thickness); the manual editor (`main._hand_faces`) uses it for a countertop
+  the customer drew by hand (the face plane from the selection's
+  own boundary, the band at the **product's** thickness). Both paths use the same
+  `band_alpha`, so the two cannot drift apart. The fitted face is tilted by a few
   degrees, so the seam **slopes in 3D**: the band is measured from the seam *line*, per
   pixel - one height for the whole arm left the band's top edge wandering up to 17 px
-  below the seam (the wobbly line along a worktop).
+  below the seam (the wobbly line along a worktop). `band_alpha` derives fractional
+  coverage from the signed distance to the seam and an analytic local millimetres-per-
+  pixel scale (not a masked finite difference, which widened the transition at an arm's
+  end), so the straight seam has a one-pixel transition instead of a jagged pixel-centre
+  boundary.
 
 ## Conventions that must not break
+- **The settings file** (`.env.local`, the repository root, gitignored) is read
+  in `app/__init__.py` - before any module, because `MARBLE_STORAGE` is
+  captured at import. `KEY=VALUE` lines; the shell wins over the file.
+  `MARBLE_ENV_FILE` points at another one. A test that spawns a process must
+  point `MARBLE_ENV_FILE` at an empty file, or the repository's own secrets
+  leak into it.
 - Camera frame: x right, y down, z forward, millimetres. `Camera.down` is gravity.
 - Quads are `tl, tr, br, bl`, clockwise on screen; plane `u` runs right, `v` runs
   down the quad (towards the camera on floors). `_surface_frame` orients the axes so
@@ -244,7 +423,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   the grid preview stops matching the render. Likewise `frontend/src/partition.ts`
   mirrors `partition.py`'s part keys (`keyAt` / `key_at`): stored part tiles are keyed by it.
 - Auto quads must pass `quad_is_valid` and stay on screen (`_quad_from_homography`
-  shrinks them), because `/api/render` rejects invalid quads with 400.
+  shrinks them; one on screen but too thin - a worktop's narrow lip seen nearly
+  edge-on - is first grown along its short side, else the surface was dropped
+  whole), because `/api/render` rejects invalid quads with 400. The quad only places
+  the tile grid: the alpha decides where tile goes.
 - Room focal length: `Room.focal_source` is `exif | moge | vanishing | default`;
   only `default` lets vanishing points re-estimate it. MoGe points are only
   consistent with MoGe's own focal, so never mix them with another focal.
@@ -254,54 +436,84 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   later does (the dev databases have that table).
 - **A slab's edge belongs to the product, not to the room.** `thickness_mm`,
   `overhang_mm` and `edge_profile` are on `Marble` *and* `SavedTile` (publishing
-  copies them); the band of a countertop is computed **when the room is composed**
-  (`main._band_alpha`), not when it was scanned, so one room can be shown with a
-  20 mm and a 40 mm slab. The scan only keeps the geometry of the seam
-  (`ScanSurface.edge`: the top's plane, the face's plane, the gravity, the arm's
-  columns and the focal the planes were fitted with). `scan.json` says
-  `scan_version: 2`; the scans made before that keep the band they were made with.
-  The focal in the edge geometry is the **geometry model's** own, not the room's
-  (`Room.focal_px` may be the photo's) - the two must not be mixed.
+  copies them); new products default to a square edge, while existing rows keep
+  the profile they were created with. The slab of a countertop is built **when
+  the room is composed** (`countertop.build_slab`), not when it was scanned, so one
+  room can be shown with a 20 mm and a 40 mm slab. `ComposeLayer` may carry optional
+  thickness/overhang/profile as a **room-preview override**; absent those fields
+  the product's values are authoritative; a face always takes its top's layer.
+  Profiles: `slab_edge.PROFILES` (square, eased, bevel, half_bullnose, full_bullnose),
+  mirrored by `catalogue.EdgeProfile` and `frontend/src/edgeProfiles.ts` (parity-tested).
+  **Overhang**: `config.EDGE_REFERENCE_OVERHANG_MM` (20) is the photo's own front edge;
+  more moves the front out by the difference, less keeps the edge (the photo cannot show
+  what is under it) and only shortens the shadow. A slab thinner than the photo's edge
+  sits on the platform: the old edge shows below it, shadowed. The scan only keeps the
+  geometry of the seam (`ScanSurface.edge`: the top's plane, the face's plane, the
+  gravity, the arm's columns and the focal the planes were fitted with).
+  The scans made before that was kept (no `edge`) keep the band they were made
+  with. The focal in the edge geometry is the **geometry model's**
+  own, not the room's (`Room.focal_px` may be the photo's) - the two must not be
+  mixed.
 - The engine is created once, under a lock (`models.engine`): two requests at the
-  same time (the shop page loads the catalogue and the tile library at once) would
+  same time (the seller's page loads the catalogue and the tile library at once) would
   otherwise create the tables twice ("table marble already exists").
 - Optional ML packages (SAM 2, MoGe, the label models, intrinsic) are imported lazily and
   fail over to the classical path; keep that pattern (`get_segmenter`, `get_estimator`,
   `get_labeler`, `get_decomposer`). No labeller or no MoGe → scan `status: "unavailable"`, manual tools only.
+- A tile laid over an object takes the light of the surface around it (`covered`), unless the
+  object is at least half the surface (`render.COVER_SELF_FRAC`): then the customer is cladding
+  the object (a cistern box, a column) and it keeps its own light. Never for a slab's face
+  (`object_is_surface=False`, every `draw` closure passes `surf.kind != "counter_edge"`).
 - The scan errs towards objects: an unsure pixel is the object's (a small untiled strip
   is fine, tile on furniture is not).
-- Customers never see other customers' tiles: the shop page is only at `/#shop`
-  (the customer page has a shop **icon** in the top bar that leads there, but it
-  never calls `?all=true`). With `MARBLE_SHOP_KEY` set, `?all=true`, shop uploads,
-  deletes and `/api/shop/*` (the tile library and the history) need `X-Shop-Key`
-  (`_require_shop`); customer uploads and `?session_id=` stay open. Unset = open (dev).
-  A room's link (`#room=<id>`) opens it for anyone with the link (ids are random).
-- The shop's own tile library (`SavedTile`, `/api/shop/tiles`, shop key) is the
-  shop's own list: it is never in `/api/marbles`, so the customers do not see it.
-  Publishing copies the photo into `storage/marbles`, so a saved tile and a
-  catalogue product stay independent (deleting one keeps the other).
-- A catalogue product can be changed (`PUT /api/marbles/{id}`, shop key): the
-  shop's own products only - a customer's upload is shown, not changed. The
-  texture cache is cleared after a change (`_texture.cache_clear()`), or the
-  render would keep the old tile.
-- The shop's history (`Event`, `/api/shop/history`, shop key) is written by
-  `_log_event` on every change to a tile (saved, changed, new photo, published,
-  forgotten) and to a catalogue product (changed, new photo, deleted). It never
-  fails the request it belongs to. The times are UTC (SQLite keeps no time
-  zone: `r.at.replace(tzinfo=timezone.utc)` on the way out).
-- A chosen photo is taken out of the file input (`e.target.value = ""`): the
-  browser would otherwise put it back on a reload, and the preview comes from the
-  state anyway. The shop form empties itself after adding (`resetForm`).
+- **A seller's catalogue is the seller's.** Nobody else sees it: not another
+  seller, not a visitor. The admin sees every seller's, and owns the rows from
+  before the sellers existed. `Marble.owner_id` / `SavedTile.owner_id` /
+  `Event.owner_id` say whose a row is; `Marble.source` says whether it is a
+  seller's (`seller`) or a customer's own upload (`customer`). The customer
+  session is a cookie (`mv_customer`), so the browser never asserts who it is.
+- The files follow the rows: `/files/{kind}/{name}` checks the owner for
+  `marbles` and `tiles` and serves the rest open. A route that hands out a
+  seller's photo without the check is a leak.
+- The training corpus is the sellers' own declarations: the size, the finish
+  and the sections they set, plus the photo's own `source_px_per_mm`. It is
+  captured as the sellers work (`seller_training.py`), never fails a request,
+  and only the admin sees it.
+- A chosen photo is taken out of the file input (`e.target.value = ""` after
+  reading it), so the same file can be picked again.
 - Scan files (`storage/scans/{room_id}/`) are written atomically (temp + `os.replace`,
   `scan.json` last); hold `scan.room_lock(room_id)` around any load-modify-save.
-- The render path is guarded by **reference images** (`tests/reference/`, written by
-  `scripts/freeze_reference.py`): `tests/test_reference.py` renders the same ray-cast
-  scenes and compares them pixel by pixel. A change to `render.py`, `layout.py`,
-  `coverage.py` or `scan.py` that alters the output must fail that test - re-freeze it
-  (`--update`) only when the change is deliberate, and say so in the commit.
+  These are thread locks: they do not serialise several server processes.
+- Product changes must clear the texture cache (`_texture.cache_clear()`), or old
+  renders persist.
 - The behaviour switches and the slab edge's constants live in `pipeline/config.py`, and
   are read when they are asked for (not at import), so a test can set them with
   `monkeypatch.setenv`.
+- **A clad object's faces** (`ScanSurface.group`, saved in `scan.json`, returned by `scan_block`):
+  stored already straightened (the compose does not straighten them: per face it would open the
+  seams), drawn after the plain walls (`main._render_key`, used by both sorts: the wall behind must
+  not cover them), with `covered=None` (the object is the surface), without the glossy mirror
+  image (`reflect=False`: it mirrored the bare wall above the object and bleached the face), and
+  lit by `main._group_light`: the reference is the object's **largest face**
+  (`render_surface(..., light_ref=...)`: each face against its own median made every face equally
+  bright; against all the faces together the front came out 1.4 x too bright), times a gain that
+  sets the object against the wall it stands on, bounded by `GROUP_GAIN` (an object in the
+  window's light before a wall in the shade is 2.5 x its light: unbounded it bleached).
+  `/selection` of a face returns the whole object. **A box's faces live and die together**: a
+  plain fix of one (the box option unticked) makes the whole object one plain wall. Replacing only
+  that face left its siblings under it (the same pixels tiled twice, a ragged seam) and gave it
+  the editor's private quad; a scan saved that way is read as that one wall
+  (`scan._one_wall_per_refixed_object`). Split lines on a box are not offered.
+- **Every wall of a room is in the room's one frame** (`level.py`): scale and gravity from the
+  room's depth points, the floor line as the datum. A hand-made wall's saved quad and `offset_mm`
+  are what it falls back to without depth, not what it is drawn with. The "width of yellow area"
+  a customer types never sizes one wall alone (it made that wall's tiles another size than the
+  next wall's) - it sets the **room's scale** (`roomscale.py`, `Room.scale`), which the frames
+  are multiplied by when the room is drawn. For a while it did nothing at all on a wall: the
+  frame overrode it, and the customer's 1.5 m was drawn as the model's 0.5 m. Where a surface is drawn over another (a clad
+  object's faces over the wall behind, a wall over its neighbour's strip), the one below reaches
+  `level.UNDERLAP_PX` under the other's edge: where two soft edges only met, a quarter of the photo
+  showed through as a hairline.
 - The sharpness of a surface is measured against **the slab's own texture, resampled to the
   density the surface is rendered at** (`pipeline/sharpness.py`): a soft marble must not be
   blamed for being soft, and a graphic tile must not be credited for being sharp. A ratio
@@ -309,30 +521,85 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   through) — that is the `residue` column, not sharpness.
 
 ## Frontend behaviour worth knowing
-- Customer flow: `Catalogue` → `RoomView` (upload, scan, compose, chips, `AdjustPanel`)
-  → "Fix a surface" opens `Visualize` with a surface to replace; its result goes back
-  through `/scan/surfaces`. Customer tiles (`OwnTileForm`) carry `session.ts`'s id.
-  "Fix a surface" replaces the chip-picked surface or the only one of its kind; with
-  several and "All" picked it asks which one (or "Add a missing wall" = append).
-- Shop flow (`ShopUpload`): one form for four jobs - a new tile (*Add to catalog* /
-  *Save to my tiles*), a saved tile being edited, a saved tile being published
-  (its details come up first, so the same slab can go out in another size), and a
-  product of the catalogue being changed (*Edit* on its card). The library is the
-  shop's own list; publishing copies the photo, so the saved tile and the
-  catalogue product are independent. The *Section* filter (All / Floor / Wall /
-  Countertop) filters both lists; a tile in more than one section is listed under
-  each. The *History* panel (the same page) lists what the shop changed on its
-  photos. *See it in a room* on a catalogue card links `#tile=<id>`, which the
-  App opens in the room view (`restore.ts`'s `tileLink` / `parseTileLink`).
+- Customer flow: `Catalogue` (the customer's own tiles) → `RoomView` (upload,
+  scan, compose, chips, `AdjustPanel`) → "Fix a surface" opens `Visualize` with a
+  surface to replace; its result goes back through `/scan/surfaces`. A
+  customer's tile belongs to their session - the `mv_customer` cookie, not an id
+  the browser sends (`session.ts` is gone).
+  "Fix a surface" goes straight to the floor (there is only ever one). For walls and
+  countertops it **always asks** (the chooser, also with a single wall): a surface's chip
+  redraws it, "Add a missing wall" appends one, the cross beside a chip removes it after
+  `window.confirm` (`DELETE /api/rooms/{id}/scan/surfaces/{sid}`, `main.remove_scan_surface`:
+  a clad object's faces and a countertop's front faces go with it; logged in
+  `training/{room}/removed/`). With one wall the button used to replace it without asking,
+  so a second wall could not be added. Two walls the scan found as one: remove it, then
+  add each on its own. A layer that named the removed surface goes back to "all".
+- **A view follows what it shows** (the class of bug behind "the second room still shows the
+  first"): `RoomView` keeps its room in its own state and stays mounted, so a link to another room
+  starts a new one (`App`'s `restore.n` is its `key`; fed to the mounted one, the new room was
+  ignored); the catalogue (`App`'s `products`) is read again whenever the signed-in person changes
+  (`useEffect(refresh, [refresh, user?.id])`: read once, a seller who signed in saw the visitor's
+  empty catalogue, and the next visitor saw the seller's tiles); `RoomView`'s layers take the fresh
+  product when the catalogue is read again; the admin's lists show each as it arrives. A state copied
+  from a prop or the server needs a key or an effect that follows its source.
+- **Deleting**: the cross (`components/DeleteCross.tsx`) in a card's corner or at a history line's
+  end, always after `window.confirm`. The admin's page: a room (`DELETE /api/admin/rooms/{id}`:
+  photo, depth points, scan, its selections and its fine-tuning log; the benchmark keeps its own
+  copy; renders stay), a product, a saved photo, a history line. The seller's page: their own
+  product (*Delete*), saved tile (*Forget*) and history line (`DELETE /api/seller/history/{id}`:
+  the line only, never the photo or the corpus; somebody else's answers 404).
+- **Shortcuts** (`keys.ts`): `undoRedoKey` reads Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (Cmd on a Mac) for
+  the editor and the split editor; `isTyping` leaves the keys to a field that takes text only - a
+  checkbox or a slider keeps the focus after a click, and stopping for any `<input>` made Ctrl+Z
+  dead after ticking "Snap to edges".
+- Fix a surface on a wall has the checkbox "This is a box or pillar: tile every side" (sends
+  `clad: true`; ticked when the surface fixed is a box's face, `cladInitially`). In RoomView a box's
+  faces are one chip, "Box 1" (`surfaceGroups.ts`: `surfaceTargets` / `targetIds`, target id
+  `group:box-1`, kept in the room link); "All walls" includes them. When a clad save came back as one
+  surface, RoomView says why (`scan.clad.reason`).
+- `AdjustPanel` adds a countertop-only slab-edge preview: thickness and overhang
+  steppers (5 mm steps, presets; a typed value is a draft committed on blur / Enter and
+  clamped) plus the five profiles. `RoomView` sends them as optional `ComposeLayer`
+  overrides and keeps them in the room link; the catalogue product remains the
+  permanent default.
+- Seller flow (`SellerConsole`, at `#seller`): one form for four jobs - a new tile
+  (*Add to catalog* / *Save to my tiles*), a saved tile being edited, a saved tile
+  being published (its details come up first, so the same slab can go out in another
+  size), and a product of the catalogue being changed (*Edit* on its card). The
+  library is the seller's own list; publishing copies the photo, so the saved tile
+  and the catalogue product are independent. The *Section* filter (All / Floor /
+  Wall / Countertop) filters both lists; a tile in more than one section is listed
+  under each. The *History* panel (the same page) lists what the seller changed on
+  its photos, and the *Your account* panel holds the profile and the password.
+  *See it in a room* on a catalogue card links `#tile=<id>`, which the App opens in
+  the room view (`restore.ts`'s `tileLink` / `parseTileLink`) - it works for the
+  seller, who may see their own product.
+- The admin's page (`Admin`, at `#admin`): every seller (with what they uploaded,
+  and a button to deactivate them or make them an admin), every room (`/api/admin/rooms`:
+  surfaces fixed by hand, fixes logged, in the benchmark or not; *Open* links `#room=<id>`,
+  where the admin's `BenchmarkButton` is), every product and every
+  saved photo with whose it is, every edit any seller made, and the training
+  corpus's summary. The rooms load on their own (a failure there does not empty the
+  page). `BenchmarkButton` (RoomView, admin only) asks the status again whenever the
+  room's scan changes.
+- The top bar (`App.tsx`'s `TopBar`) has *Sign out* on every page while signed in;
+  it goes back to the customer page.
   The form shows the slab's edge (thickness, overhang, edge profile) only when
-  the tile is offered for **countertop**; the fields travel with the product and
-  with a saved tile, and publishing copies them. The editor's render request
-  carries the `surface` it drew, because only a countertop has a slab's face.
+  the tile is offered for **countertop**; thickness and overhang are numeric
+  steppers (direct entry preserves fractional millimetres) with common presets,
+  and `EdgeProfilePreview` shows the schematic cross-section. The fields travel
+  with the product and with a saved tile, and
+  publishing copies them. New products default to a square edge; existing rows
+  keep their profile. The editor's render request carries the `surface` it drew,
+  because only a countertop has a slab's face.
 - Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
   first point / Finish shape). The editor canvas fits the screen height (no scrolling on
   phones, where its `touch-action: none` would block it).
 - Fix mode starts from the scan outline (`/selection`) with the Add tool; each edit pushes a
-  history entry (Undo pops it, client-side). Add / cut / edge keep the current quad and size;
+  history entry (Undo pops it onto a redo stack, Redo / Ctrl+Y brings it back, a new edit empties
+  it; `editHistory.ts`, client-side). The *Dot size* slider (`dotScale`, 30-150 %, remembered in
+  `localStorage` as `mv.dotScale`) scales every editor dot and its grab radius (`grabPx`, at least
+  6 px), so a corner no longer steals taps in a tight spot. Add / cut / edge keep the current quad and size;
   click and redraw adopt the new auto quad. One selection request at a time (`editing` ref):
   each loop edits the previous result's `mask_id`. The Edge tool (`EditTool` "edge", not a
   `LoopMode`) is press-drag-release in CanvasEditor (`onEdge`) → `api.segmentEdge`; Circle /
@@ -356,16 +623,33 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   not on quad drags or measuring – otherwise users get pulled out of the editor.
 - Scale: the "width of yellow area" field is the single source of truth; the
   measure tool just computes it client-side (`planeDistance`). Typing a width
-  clears the measurement.
+  clears the measurement. `Visualize` remembers whether the customer set it (`widthSet`: typed or
+  measured; a new automatic estimate resets it) and sends `width_set: true` with the save and the
+  preview: only then is it a measurement, and it sizes the whole room (`roomscale.py`). The field
+  shows the room's scale, so after a measurement every surface opens with its measured size.
 
 ## Testing
+- `tests/people.py` makes the people in the tests: a seller, another seller, the
+  admin, an anonymous visitor - each a client of its own, so each has its own
+  cookies (that is what makes the isolation tests mean something).
+  `tests/conftest.py` lifts the rate limits and lowers the password rounds.
+- `tests/test_tenancy.py` is the isolation matrix: two sellers, every endpoint
+  and every photo in both directions, plus a guard that walks the OpenAPI paths
+  and fails if a `/api/seller/*` or `/api/admin/*` route answers an anonymous
+  caller with anything but 401/403. `scripts/audit_isolation.py` does the same
+  over real HTTP. `test_auth.py`, `test_files.py`, `test_seller_training.py`,
+  `test_create_admin.py` and `test_env_file.py` cover the accounts, the file
+  chokepoint, the corpus, the admin bootstrap and the settings file.
 - `tests/synthetic.py`: `make_room()` (older flat scene, matches
   `samples/rooms/synthetic_room.jpg`) and `Scene` (ray-cast room with pitch, roll,
   yaw, focal, camera height, tiled floor + wall, true 3D points, optional cast `shadow`
   with its true `light`). Geometry changes
   should be checked against `Scene` ground truth in `tests/test_geometry.py`.
 - API tests force `MARBLE_SEGMENTER=classic`, `MARBLE_GEOMETRY=classic`,
-  `MARBLE_LABELER=off` and `MARBLE_INTRINSIC=off` and reset the module singletons, so they never load GPU models;
+  `MARBLE_LABELER=off` and `MARBLE_INTRINSIC=off` (`conftest.py` sets the last for
+  every test: the code's default is on) and reset the
+  module singletons, so they never load GPU models; the shading tests set
+  `MARBLE_INTRINSIC=auto` and stub the decomposer;
   scan tests stub `labels.get_labeler` / `depth.get_estimator` with a `Scene`'s true
   labels and points. `objects.refine_objects` takes the refiner as an argument
   (tests pass `ClassicRefiner` or a fake SAM).
@@ -385,24 +669,67 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   API tests that stub `lasso.apply_loop` must accept its full signature (`geo`, `snap`);
   stubs of `lasso.apply_edge` take `(base, line)`.
 - **The render path is guarded by reference images.** `tests/reference/*.png` is
-  what the render path produced at the time it was frozen;
-  `tests/test_reference.py` renders the same ray-cast scenes
-  (`tests/render_cases.py`) and compares them **pixel by pixel**. Any change to
-  `render.py`, `layout.py`, `coverage.py` or `scan.py` that moves a pixel fails
-  that test. When the change is deliberate, re-freeze with
+  the ordinary render (the slab edge on, a new product's slab); every other variant
+  (`render_cases.VARIANTS`: `edge-eased`, `edge-half-bullnose`, `edge-thick-overhang`,
+  and `edge-off`, the edge-lighting rollback) has a folder of its own, for the scenes
+  with a countertop face (the `l-kitchen` scene is an L-shaped worktop).
+  `tests/test_reference.py` renders the same ray-cast scenes (`tests/render_cases.py`)
+  and compares them **pixel by pixel**. `freeze` never deletes a variant that is no
+  longer listed. Any change
+  to `render.py`, `layout.py`, `coverage.py` or `scan.py` that moves a pixel
+  fails that test. When the change is deliberate, re-freeze with
   `scripts/freeze_reference.py --update` and say so in the commit; the images
   are the record of what the renderer did.
-- `test_slab_edge.py` (the slab's edge: the seam's straightness, the band's
-  thickness, the light on the band, the corner's crease, the shadow, and a
-  countertop drawn by hand), `test_sharpness.py` (the sharpness metric itself:
-  1.0 on an unblurred texture, ordered by the blur), `test_product_fields.py`
-  (the product's edge fields, their limits, the migration, and the band
-  following the product's thickness).
+- `test_faces.py` (a ray-cast box, `Scene(obj=...)`, and a stepped one, `obj2=` a ledge beside
+  it; `Scene.obj_axis` / `obj_box` are the true face of every pixel: three faces within 3 deg, the
+  partition, the seams on the true edges, a flat wall and a bent wall are one plane, a plate on a
+  face, noisy depth, missing depth, a concave corner, a face without a quad, a ledge as a step
+  with its own top, an inside corner's straight seam, a small top in a big selection, the
+  selection's rim, faces squared to gravity, a narrow pilaster in a corner keeps its front, a
+  narrow face between two neighbours is not a fixture on one); the clad API tests in `test_api.py` (`_box_room`:
+  the faces saved as one group, the grid origin on the box's corner and the floor line, the
+  fallbacks, replace the whole box, the compose order, the closed hairline, `_group_light`);
+  `frontend/src/__tests__/surfaceGroups.test.ts` and `cladCheckbox.test.tsx`, `fixChooser.test.tsx` (one wall: fix / add / remove; the floor goes straight in);
+  `staleViews.test.tsx` (a second room link opens the second room; the catalogue follows who is
+  signed in), `adminDelete.test.tsx` (the crosses ask first), `keys.test.ts`; the delete endpoints
+  in `test_benchmark.py` (a room: admin only, everything made from it goes) and `test_tenancy.py`
+  (a history line: its seller or the admin only).
+- `test_band.py` (the rim re-toned: the rim takes the tile's tone and keeps the room's light, nothing
+  to do returns the image itself, an unlaid worktop keeps its photo, a thin object between a laid
+  and a bare wall, a light tile on a dark and on a black wall, tile laid over an object (all or
+  part) is left alone, the band's own ring / weight, the switch); `test_api.py` has the compose
+  with the band off by default (no object pixel touched) and switched on (inner pixels untouched).
+- `test_room_scale.py` (the room's one scale: a width typed on a wall, the floor or a countertop
+  draws every surface at that scale - measured as mm per pixel of the planes `render_surface` gets;
+  a width nobody typed moves nothing; the slab's thickness follows the scale; a width far from the
+  photo is refused; the rooms fixed before the scale existed; no depth; the editor's preview; the
+  migration; the floor measured on the room's own floor), `frontend/src/__tests__/widthSet.test.tsx`
+  (the save says `width_set` only when the customer typed).
+- `test_level.py` (two walls at a corner, one saved 15 % too large: a joint is at the same height
+  on both, the grid starts on the corner, a scanned wall is in the same frame, a leaning wall is
+  held upright; the strip between two walls is closed, not between scanned walls, not over an
+  object; the seam is the corner of the planes, watertight, and only for walls that form one).
+- `test_slab_edge.py` (the slab's edge: the seam's straightness, the anti-aliased
+  band, the band's thickness, the light on the band, the corner's crease, the
+  shadow, and a countertop drawn by hand), `test_sharpness.py` (the sharpness
+  metric itself: 1.0 on an unblurred texture, ordered by the blur),
+  `test_product_fields.py` (the product's edge fields, their limits, the
+  migration, the band following the product's thickness, and every profile reaching
+  the render), `test_countertop_bugs.py` (the countertop bugs, each reproduced: the
+  thickness capped at the photo's edge, the overhang that moved nothing, the profile
+  that never showed, the L's second arm left bare, an arm the labeller called
+  "cabinet" joining its worktop while the sink beside it is not grown into, a basin /
+  toilet as a countertop, the scan's version and the rescan's guards),
+  `test_benchmark.py` (the benchmark's numbers and its label / after-label split, a
+  `--run` that writes nothing of the room, the admin-only endpoints, the rooms list),
+  `test_model_memory.py` (the GPU memory: Marigold's text encoder off the GPU, MoGe on
+  it only while it runs, the startup preload).
 - The split editor's Undo / Redo / line dragging has no unit tests; check it in
   headless Edge (draw, drag an end past the other, Ctrl+Z / Ctrl+Y). The frontend
   has vitest (`frontend/src/__tests__/`) for the maths it reimplements and for the
-  shop page's library (`shopUpload.test.tsx`: the requests it makes, nothing else
-  is mocked); `backend/scripts/make_parity.py` writes the backend's own answers as
+  seller page's library (`sellerConsole.test.tsx`: the requests it makes, nothing
+  else is mocked), the top bar (`app.test.tsx`, sign in / sign out) and the admin's
+  benchmark button (`benchmarkButton.test.tsx`); `backend/scripts/make_parity.py` writes the backend's own answers as
   fixtures (`frontend/src/__fixtures__/parity.json`), so `homography.ts` and `geometry.py`
   (and `partition.ts` and `partition.py`) cannot drift apart unnoticed.
 - **The real rooms are the acceptance.** `scripts/diagnose_top.py --room <id>
@@ -412,9 +739,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   results are in `docs/e1-sharpness.md` (what makes the countertop soft) and
   `docs/acceptance-countertop.md` (the acceptance). The side by side with a
   reference island is a **human** check: the numbers cannot judge it.
-- The `/files` mount is created when the app is imported, so in the API tests it
-  serves the first test's temporary folder: check the files on disk
-  (`storage.root() / "tiles" / ...`), not over HTTP.
+- `/files/{kind}/{name}` is a route (`main.py`), not a static mount. The API
+  fixtures monkeypatch `storage.ROOT` to `tmp_path`: check the files on disk
+  (`storage.root() / "tiles" / ...`) when a test is about what was written.
 - For UI checks there is no committed browser driver; headless Edge via
   `playwright-core` (`channel: "msedge"`) works on this machine. On portrait photos give it a
   tall viewport (or scroll the canvas into view) and wait for `.scan-overlay` to go before
@@ -428,6 +755,80 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   (`from .pipeline.render import edge_lighting, local_scale, render_surface`).
 - `backend/storage/` (database, uploads, renders, geometry cache) is gitignored dev
   data; test runs add rooms there.
+- **The rate limits are per process.** The buckets live in the module, so with
+  more than one worker each has its own; a deployment behind a load balancer
+  needs a shared limiter (Redis) to make the limit mean what it says.
+- **Env vars have three lifetimes.** Read per call (`monkeypatch.setenv` works):
+  everything in `pipeline/config.py` (`BAND` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
+  `LABEL_FOLDING`, the training logs, the rate limits, `ALLOWED_ORIGINS`,
+  `SECURE_COOKIES`. Captured at import (restart): `STORAGE`, `MOGE_MODEL`,
+  `LABEL_MODEL`, `SAM_MODEL`, `WORKTOPS`, `PROMOTE_COUNTERS`.
+  Latched on first model load in a singleton (a failed load is never retried;
+  restart): `GEOMETRY`, `LABELER`, `MOGE_PARK`, and the intrinsic decomposer itself.
+- **The tile under the band is a local mean, not its pattern.** `band.retone` re-tones the rim
+  to the Gaussian mean of the laid tile near it, so a joint or a vein that crosses the band is not
+  continued there (a plain tile shows a smooth strip, a patterned one loses its lines for a few px),
+  and a pixel that is really the object takes a little of the tile's tone at its outer 3 px
+  (`INSIDE_PX`). Rendering the tile itself under the band is left for later; see
+  `docs/acceptance-edges.md` for what the crops show (the reason the band is off by default).
+- **The GPU is 6 GB and shared by four models.** When they overflow it, Windows pages
+  GPU memory into system RAM instead of failing: nothing errors, Marigold just goes
+  from 2.5 s to 16-90 s per photo. So MoGe waits on the CPU between photos
+  (`depth.MogeEstimator.park`) and Marigold's text encoder leaves the GPU after
+  embedding the empty prompt. The server preloads all four at startup
+  (`main._preload_models`, `MARBLE_PRELOAD`; off in the tests). A test process that
+  touches CUDA competes for the same card: time uploads with no tests running.
+- The backend mounts `frontend/dist` only if it exists at import: build once before
+  the first server start; later builds are served without a restart.
+- Limits: product thickness 12-100 mm (default 20), overhang 0-40 mm (default 20),
+  profile one of `slab_edge.PROFILES` (migrated legacy rows keep `eased`). Compose takes
+  at most three layers, each surface once, only products offered for that surface kind;
+  edge surfaces cannot be split. A hand-drawn countertop gets a slab face only with
+  MoGe geometry (`main._hand_faces` returns nothing without it).
+- **Worktops the labeller did not name** (`layout._worktop_planes`) come only from
+  objects whose class is worktop-like (shelf, cabinet, ...: `labels.WORKTOP_LIKE_NAMES`)
+  and never from a fixture (sink, toilet, stove, ...: `FIXTURE_NAMES`), when the label
+  model gives its classes (`label_full` -> `ClassHints`; a labeller with only `label`,
+  like the test stubs, keeps the old behaviour). A candidate must also be at least
+  600 x 250 mm on its plane, and one solid piece of it must fill the rows (strays at
+  the same height are dropped). A fixture is never relabelled countertop. Coplanar
+  counters merge only when joined through countertop/object pixels and within 1 m.
+  A counter the labeller named only in part grows over the worktop-like objects on
+  its own fitted plane that touch it (`layout._grow_on_plane`, in `_fit_counters`: an
+  L's other arm or the lip beside a sink called "cabinet"); never over a fixture (the
+  sink stays the worktop's hole), and nothing without the label model's classes.
+- **An L-shaped worktop**: each face competes for pixels only along its own arm's
+  columns (`coverage._face_columns`; a face's plane taken as infinite stole the other
+  arm's top). After the merge, `layout._shape_arms` cleans each arm's columns, grows it
+  along its seam (a lens-bent end) and clips both arms at their corner.
+- **Two kinds of millimetres.** Everything fitted or stored from the depth model is in the model's
+  mm (points, `scan.json`, `ScanSurface.edge`, the scan block's `width_mm`); products and what the
+  customer reads or types are real mm; `Room.scale` converts, in `main.compose`, `/api/render`
+  and `_selection_block` only. Never fit on scaled points, and never draw a surface from the scan
+  without `roomscale.scaled_scan`. The diagnostic scripts (`countertop_acceptance.py`,
+  `clad_acceptance.py`, `diagnose_top.py`, the benchmark) work in the model's mm: a room a
+  customer measured is drawn there at the model's scale.
+- `RoomGeometry.points` is a strided grid (~400 samples per side max) with a `valid`
+  mask: `points[i, j]` is photo pixel `(j * stride, i * stride)`.
+- The quad corner threshold is the backend's 4° `MIN_QUAD_CORNER_SIN_SHALLOW` on both
+  sides (a worktop seen edge-on is a legitimate thin rectangle); `make_parity.py`
+  brackets it, so a stricter browser constant fails the parity test.
+- Reference tests skip missing images, so keep all three variants committed (the edge
+  variants exist only for `kitchen` and `portrait`). The harness clears only
+  `SLAB_EDGE`, `GLOSS`, `SHADING_MODE`, `MIP`; scan-time flags can still move pixels.
+- The owner comes from the session, never the request (`owner_id` in a body is
+  ignored; `source` / `session_id` are derived server-side). Compose, `/api/render`
+  and the split editor may only use a product the caller may see.
+- The session cookie means `allow_origins` cannot be a wildcard; `MARBLE_SHOP_KEY` /
+  `X-Shop-Key` no longer exist. The admin deletes a room with what was made from it
+  (`DELETE /api/admin/rooms/{id}`); there is no cleanup path for renders.
+- `export_training.py` copies customer room photos into datasets: treat retention and
+  privacy explicitly. The SegFormer fallback is non-commercial and is picked
+  automatically when the chosen label model fails; there is no `LICENSE` for the
+  product code - see the README's model-licence section before a commercial deploy.
+- Diagnostic scripts write to the server's storage (`bench_scan.py` adds products,
+  `diagnose_top.py --rescan` replaces a scan): point `MARBLE_STORAGE` elsewhere
+  when that matters.
 - First MoGe-2 use downloads ~1.3 GB of weights and takes ~90 s to load; OneFormer
   Swin-L ~0.9 GB, SegFormer-B5 ~340 MB, SAM 2.1 small ~180 MB. Transformers logs a
   "LOAD REPORT" for OneFormer / Mask2Former (Swin `layernorm` MISSING): harmless, the

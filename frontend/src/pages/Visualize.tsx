@@ -2,19 +2,35 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Layout, type Marble, type Pt, type Room, type Scan, type Segmentation, type Surface } from "../api";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { CanvasEditor, type ClickPoint, type EditTool, type LoopShape, type TileGrid } from "../components/CanvasEditor";
+import { pushState, redoState, undoState, type Stacks } from "../editHistory";
 import { planeDistance, rectangleAspect } from "../homography";
 import { prepareRoomUpload } from "../roomUpload";
+import { isTyping, undoRedoKey } from "../keys";
 
 interface Measure {
   line: [Pt, Pt];
   lengthMm: number | null; // null until the user types the real length
 }
 
-/** One state of the selection; Undo steps back through them. */
+/** One state of the selection; Undo steps back through them, Redo forward again. */
 interface Entry {
   seg: Segmentation;
   /** the clicks that made it (a click selection), else [] */
   points: ClickPoint[];
+}
+
+const DOT_KEY = "mv.dotScale";
+const DOT_MIN = 0.3;
+const DOT_MAX = 1.5;
+
+/** The dot size the viewer picked last time (per browser), else 1. */
+function savedDotScale(): number {
+  try {
+    const v = Number(localStorage.getItem(DOT_KEY));
+    return v >= DOT_MIN && v <= DOT_MAX ? v : 1;
+  } catch {
+    return 1;
+  }
 }
 
 const TOOLS: { id: EditTool; label: string; title: string }[] = [
@@ -45,16 +61,19 @@ interface Props {
   kind?: Surface;
   /** id of the scan surface this selection replaces */
   replaces?: string;
+  /** the surface replaced is a face of a clad object: "tile every side" starts ticked */
+  cladInitially?: boolean;
   onDone?: (scan: Scan) => void;
 }
 
 /** Customer side: upload a room, tap the surface, pick a marble, see it installed. */
-export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: Props) {
+export function Visualize({ marbles, room: givenRoom, kind, replaces, cladInitially = false, onDone }: Props) {
   const fixMode = !!givenRoom;
   const [room, setRoom] = useState<Room | null>(givenRoom ?? null);
   const [surface, setSurface] = useState<Surface>(kind ?? "floor");
   const [tool, setTool] = useState<EditTool>(fixMode ? (replaces ? "add" : "redraw") : "click");
-  const [history, setHistory] = useState<Entry[]>([]);
+  const [stacks, setStacks] = useState<Stacks<Entry>>({ past: [], future: [] });
+  const history = stacks.past;
   // Fix mode with a surface to replace: its scanned outline, where editing starts.
   const [start, setStart] = useState<Entry | null>(null);
   const current = history.length ? history[history.length - 1] : null;
@@ -63,10 +82,16 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
   const editing = useRef(false); // one selection request at a time: each edits the last result
   const [shape, setShape] = useState<LoopShape>("freehand");
   const [snap, setSnap] = useState(true); // false: shapes are used exactly as drawn
+  const [clad, setClad] = useState(cladInitially); // the selection is an object: one surface per face
   const [draft, setDraft] = useState<Pt[]>([]); // the points shape being drawn
+  const [dotScale, setDotScale] = useState(savedDotScale); // size of the editor's dots
   const [quad, setQuad] = useState<Pt[] | null>(null);
   const [quadEdited, setQuadEdited] = useState(false);
   const [refWidthM, setRefWidthM] = useState(3);
+  // The customer typed the width or measured a line: their word about the room's size
+  // (it sets the whole room's scale at the save). False: the field holds the room's own
+  // estimate, rounded - sent back, it must not count as a measurement.
+  const [widthSet, setWidthSet] = useState(false);
   const [marbleId, setMarbleId] = useState<string | null>(null);
   const [layout, setLayout] = useState<Layout>("straight");
   const [groutMm, setGroutMm] = useState(2);
@@ -115,6 +140,8 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
         quad_width_mm: widthMm,
         quad_height_mm: quadEdited ? undefined : seg.quad_height_mm * (widthMm / seg.quad_width_mm),
         replaces,
+        ...(clad && surface === "wall" ? { clad: true } : {}),
+        ...(widthSet ? { width_set: true } : {}),
       });
       onDone(scan);
     } catch (e) {
@@ -124,7 +151,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
   }
 
   function resetSelection() {
-    setHistory([]);
+    setStacks({ past: [], future: [] });
     setQuad(null);
     setResult(null);
     setView("edit");
@@ -152,7 +179,10 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
     const measured = planeDistance(quad, w, h, ...measure.line);
     if (!(measured > 0) || !isFinite(measured)) return;
     const next = Math.round((w * measure.lengthMm) / measured) / 1000;
-    if (next >= 0.05 && next <= 200) setRefWidthM(next);
+    if (next >= 0.05 && next <= 200) {
+      setRefWidthM(next);
+      setWidthSet(true);
+    }
   }, [measure, quad, planeSize]);
 
   const marble = marbles.find((m) => m.id === marbleId);
@@ -172,6 +202,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
     setQuad(s.quad);
     setQuadEdited(false);
     setRefWidthM(exact ? Math.round(s.quad_width_mm / 10) / 100 : Math.round(s.quad_width_mm / 100) / 10);
+    setWidthSet(false); // the room's own estimate again
     setMeasure(null);
   }
 
@@ -183,7 +214,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
         ? { ...s, quad: prev.quad, quad_width_mm: prev.quad_width_mm, quad_height_mm: prev.quad_height_mm,
             geometry_source: prev.geometry_source, focal_px: prev.focal_px }
         : s;
-    setHistory((h) => [...h, { seg: next, points: pts }]);
+    setStacks((h) => pushState(h, { seg: next, points: pts }));
     if (!(keepPlane && prev)) adoptGeometry(next);
   }
 
@@ -199,7 +230,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
         if (!alive) return;
         const e = { seg: s, points: [] };
         setStart(e);
-        setHistory([e]);
+        setStacks({ past: [e], future: [] });
         adoptGeometry(s, true);
       })
       .catch((e) => {
@@ -309,7 +340,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
   useEffect(() => {
     if (!draft.length) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      if (isTyping(e.target)) return;
       if (e.key === "Enter") finishDraft();
       else if (e.key === "Backspace") setDraft((d) => d.slice(0, -1));
       else if (e.key === "Escape") setDraft([]);
@@ -323,14 +354,48 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
   const loopTool = tool !== "click" && tool !== "edge"; // the tools that draw a loop (shape, snap)
   const canUndo = history.length > (start ? 1 : 0);
   function undo() {
-    const next = history.slice(0, -1);
+    if (!canUndo) return;
+    const undone = undoState(stacks);
+    const next = undone.past;
     if (!next.length) {
       resetSelection();
+      setStacks(undone); // the reset empties the stacks; the undone entry stays redoable
       return;
     }
     const prev = next[next.length - 1].seg;
-    setHistory(next);
+    setStacks(undone);
     if (current && prev.quad !== current.seg.quad && !quadEdited) adoptGeometry(prev, next.length === 1 && !!start);
+  }
+
+  const canRedo = stacks.future.length > 0;
+  function redo() {
+    const entry = stacks.future[stacks.future.length - 1];
+    if (!entry) return;
+    setStacks(redoState(stacks));
+    // the same rule as undo: a step that changed the plane brings its plane back
+    if ((!current || entry.seg.quad !== current.seg.quad) && !quadEdited) adoptGeometry(entry.seg);
+  }
+
+  // Ctrl+Z undoes a selection step, Ctrl+Y (or Ctrl+Shift+Z) redoes it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const what = undoRedoKey(e);
+      if (!what || busy || draft.length) return;
+      if (what === "undo") undo();
+      else redo();
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  function changeDotScale(v: number) {
+    setDotScale(v);
+    try {
+      localStorage.setItem(DOT_KEY, String(v));
+    } catch {
+      /* private window: the size is just not remembered */
+    }
   }
 
   function clearSelection() {
@@ -338,7 +403,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
       resetSelection();
       return;
     }
-    setHistory([start]);
+    setStacks({ past: [start], future: [] });
     adoptGeometry(start.seg, true);
   }
 
@@ -370,6 +435,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
           rotation_deg: rotation,
           // a countertop drawn by hand gets its slab's face (the front edge)
           surface,
+          width_set: widthSet,
         });
         if (seq === renderSeq.current) {
           setResult(r.image_url);
@@ -383,7 +449,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
       }
     }, 250);
     return () => clearTimeout(t);
-  }, [room, seg, quad, quadEdited, marbleId, refWidthM, layout, groutMm, groutColor, rotation]);
+  }, [room, seg, quad, quadEdited, marbleId, refWidthM, widthSet, layout, groutMm, groutColor, rotation]);
 
   return (
     <div className="visualize">
@@ -446,6 +512,7 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
                 onAddPoint={addPoint}
                 onLoop={runLoop}
                 onEdge={runEdge}
+                dotScale={dotScale}
                 onQuadChange={(q) => {
                   setQuad(q);
                   setQuadEdited(true);
@@ -539,13 +606,30 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
           </div>
         )}
         <div className="row">
-          <button className="ghost small" disabled={!canUndo || !!busy} onClick={undo}>
-            Undo
+          <button className="ghost small" disabled={!canUndo || !!busy} title="Undo (Ctrl+Z)" onClick={undo}>
+            ↶ Undo
+          </button>
+          <button className="ghost small" disabled={!canRedo || !!busy} title="Redo (Ctrl+Y)" onClick={redo}>
+            ↷ Redo
           </button>
           <button className="ghost small" disabled={!canUndo || !!busy} onClick={clearSelection}>
             {start ? "Back to scan" : "Clear"}
           </button>
         </div>
+        {view === "edit" && (
+          <label className="dot-size">
+            <span>Dot size</span>
+            <input
+              type="range"
+              min={DOT_MIN}
+              max={DOT_MAX}
+              step={0.1}
+              value={dotScale}
+              onChange={(e) => changeDotScale(Number(e.target.value))}
+            />
+            <span className="dot-size-value">{Math.round(dotScale * 100)}%</span>
+          </label>
+        )}
         {seg && view === "edit" && (
           <p className="hint small warn">
             {seg.geometry_source === "vanishing"
@@ -599,12 +683,25 @@ export function Visualize({ marbles, room: givenRoom, kind, replaces, onDone }: 
                 if (!(Number(e.target.value) > 0)) return;
                 setMeasure(null); // a typed width overrides the measured one
                 setRefWidthM(Number(e.target.value));
+                setWidthSet(true);
               }}
             />
-            <small>{measure?.lengthMm ? "Set by your measurement." : "Estimated automatically. Correct it if you know the real size; it scales the tiles."}</small>
+            <small>
+              {measure?.lengthMm
+                ? "Set by your measurement: it sets the size of the whole room."
+                : widthSet
+                  ? "Your size. It sets the size of the whole room, so the tiles are right on every surface."
+                  : "Estimated from the photo. Correct it if you know the real size: it sets the size of the whole room, so the tiles are right on every surface."}
+            </small>
           </label>
         )}
 
+        {fixMode && surface === "wall" && (
+          <label className="check clad">
+            <input type="checkbox" checked={clad} onChange={(e) => setClad(e.target.checked)} />
+            This is a box or pillar: tile every side
+          </label>
+        )}
         {fixMode && (
           <button className="primary" disabled={!seg || !!busy} onClick={saveSurface}>
             Use this surface

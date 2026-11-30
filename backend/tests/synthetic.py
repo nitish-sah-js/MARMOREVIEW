@@ -79,7 +79,8 @@ class Scene:
     `counter` (x0, x1, z0, z1, top_y) a countertop: a slab SLAB_MM thick at top_y (its
     top and its edge, both labelled COUNTERTOP) over a cabinet (labelled OBJECT, as
     the labeller calls it),
-    `obj` the same kind of box labelled OBJECT (furniture), and
+    `obj` the same kind of box labelled OBJECT (furniture), `obj2` a second one (a
+    ledge beside the first: a stepped object), and
     `rug` (x0, x1, z0, z1) a flat rectangle on the floor labelled OBJECT,
     `shadow` (x0, x1, z0, z1, factor) a cast shadow on the floor: its light times
     `factor`, with an 80 mm penumbra (`light` holds the true factor per pixel).
@@ -94,7 +95,7 @@ class Scene:
     def __init__(self, f=F, cam_h=1400.0, pitch_deg=25.0, roll_deg=0.0, yaw_deg=15.0,
                  wall_z=5000.0, tile=600.0, wall_tile=400.0, size=(W, H), seed=0,
                  side_wall_x=None, ceiling_y=None, counter=None, counter2=None, obj=None,
-                 rug=None, shadow=None):
+                 rug=None, shadow=None, obj2=None):
         self.w, self.h = size
         self.f, self.cam_h, self.tile = f, cam_h, tile
         self.K = geometry.intrinsics(f, self.w, self.h)
@@ -145,9 +146,20 @@ class Scene:
             tb, axis = _box_hit(d, (x0 + self.OVER_MM, slab_bottom, z0 + self.OVER_MM),
                                 (x1 - self.OVER_MM, cam_h, z1))
             add(tb, np.where(axis == 1, C_FRONT, C_FRONT).astype(np.uint8))
+        obj_axis = np.full(d.shape[:2], -1, np.int8)
         if obj is not None:
             x0, x1, z0, z1, top = obj
-            add(_box_hit(d, (x0, top, z0), (x1, cam_h, z1))[0], OBJ)
+            tb, axis = _box_hit(d, (x0, top, z0), (x1, cam_h, z1))
+            add(tb, OBJ)
+            obj_axis = np.where(part == OBJ, axis, -1).astype(np.int8)
+        obj_box = np.where(part == OBJ, 0, -1).astype(np.int8)
+        if obj2 is not None:
+            x0, x1, z0, z1, top = obj2
+            tb, axis = _box_hit(d, (x0, top, z0), (x1, cam_h, z1))
+            second = tb < t
+            add(tb, OBJ)
+            obj_axis = np.where(second, axis, obj_axis).astype(np.int8)
+            obj_box = np.where(second, 1, obj_box).astype(np.int8)
 
         finite = np.isfinite(t)
         hit = d * np.where(finite, t, 0)[..., None]
@@ -192,6 +204,11 @@ class Scene:
         self.labels = labels  # uint8 codes of app.pipeline.labels
         self.floor = labels == FLOOR
         self.part = part  # which part of the room a pixel shows
+        # the face of the `obj` box a pixel shows: the axis (0 x, 1 y, 2 z, room frame)
+        # it is perpendicular to; -1 where the box is not seen
+        self.obj_axis = np.where(part == OBJ, obj_axis, -1).astype(np.int8)
+        # ... and which box it is of: 0 `obj`, 1 `obj2`; -1 neither
+        self.obj_box = np.where(part == OBJ, obj_box, -1).astype(np.int8)
         self.wall = (part == BACK) & finite
         rng = np.random.default_rng(seed)
         self.image = np.clip(img + rng.normal(0, 3, img.shape), 0, 255).astype(np.uint8)

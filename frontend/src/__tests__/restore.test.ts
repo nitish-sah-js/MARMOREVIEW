@@ -18,7 +18,8 @@ const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => 
   finish: "polished",
   image_url: `/files/marbles/${id}.jpg`,
   surfaces,
-  source: "shop",
+  source: "seller",
+  owner_id: null,
   thickness_mm: 20,
   overhang_mm: 20,
   edge_profile: "eased",
@@ -113,7 +114,7 @@ describe("the room link", () => {
   });
 
   it("is not a room link", () => {
-    expect(parseRoomLink("#shop")).toBeNull();
+    expect(parseRoomLink("#seller")).toBeNull();
     expect(parseRoomLink("")).toBeNull();
   });
 });
@@ -134,8 +135,26 @@ describe("the tile link", () => {
   });
 
   it("is not a tile link", () => {
-    expect(parseTileLink("#shop")).toBeNull();
+    expect(parseTileLink("#seller")).toBeNull();
     expect(parseTileLink("#room=0123456789abcdef")).toBeNull();
     expect(parseTileLink("")).toBeNull();
+  });
+});
+
+describe("restoreLayers: the slab preview a link carries", () => {
+  const counterLayer = (e: unknown): StoredLayer =>
+    ({ k: "countertop", p: "c1", l: look, t: "all", e } as unknown as StoredLayer);
+
+  it("keeps a valid preview", () => {
+    const out = restoreLayers([counter], [counterLayer({ thickness_mm: 40, overhang_mm: 30, edge_profile: "full_bullnose" })]);
+    expect(out.countertop?.edge).toEqual({ thickness_mm: 40, overhang_mm: 30, edge_profile: "full_bullnose" });
+  });
+
+  it("clamps what the server would refuse, so an old link still opens the room", () => {
+    const out = restoreLayers([counter], [counterLayer({ thickness_mm: 500, overhang_mm: -3, edge_profile: "round" })]);
+    // within the limits, and the product's own profile for an unknown one
+    expect(out.countertop?.edge).toEqual({ thickness_mm: 100, overhang_mm: 0, edge_profile: "eased" });
+    const broken = restoreLayers([counter], [counterLayer({ thickness_mm: "x", overhang_mm: null, edge_profile: 3 })]);
+    expect(broken.countertop?.edge).toEqual({ thickness_mm: 20, overhang_mm: 20, edge_profile: "eased" });
   });
 });

@@ -11,7 +11,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
     monkeypatch.setenv("MARBLE_LABELER", "off")
     monkeypatch.setenv("MARBLE_INTRINSIC", "off")
-    monkeypatch.delenv("MARBLE_SHOP_KEY", raising=False)
+    monkeypatch.setenv("MARBLE_PBKDF2_ROUNDS", "10000")  # the tests hash a lot of passwords
     from app import models, storage
     from app.pipeline import depth, intrinsic, labels, segment
 
@@ -189,23 +189,25 @@ def _post_marble(client, **extra):
     )
 
 
-def test_marble_surfaces_and_sources(client):
-    shop = _post_marble(client, surfaces="floor").json()
-    c1 = _post_marble(client, source="customer", session_id="s1").json()
-    _post_marble(client, source="customer", session_id="s2")
+def test_a_customers_tile_is_their_own(client):
+    """A customer uploads a tile: it is theirs, and nobody else's."""
+    from app.main import app
+    from tests.people import anonymous
 
-    assert shop["surfaces"] == ["floor"] and shop["source"] == "shop"
-    assert c1["surfaces"] == ["floor", "wall", "countertop"] and c1["source"] == "customer"
+    tile = _post_marble(client, surfaces="floor").json()
+    assert tile["source"] == "customer"
+    assert tile["surfaces"] == ["floor"]
+    # it is in their own listing
+    assert [m["id"] for m in client.get("/api/marbles").json()] == [tile["id"]]
+    # another visitor does not see it, and cannot fetch it by its id
+    other = anonymous(app)
+    assert other.get("/api/marbles").json() == []
+    assert other.get(f"/api/marbles/{tile['id']}").status_code == 404
 
-    ids = {m["id"] for m in client.get("/api/marbles?session_id=s1").json()}
-    assert ids == {shop["id"], c1["id"]}
-    assert {m["id"] for m in client.get("/api/marbles").json()} == {shop["id"]}
-    assert len(client.get("/api/marbles?all=true").json()) == 3
 
+def test_marble_surfaces_are_checked(client):
     assert _post_marble(client, surfaces="roof").status_code == 400
     assert _post_marble(client, surfaces=",").status_code == 400
-    assert _post_marble(client, source="customer").status_code == 400
-    assert _post_marble(client, source="bogus").status_code == 400
     # normalised: deduplicated, canonical order
     assert _post_marble(client, surfaces="countertop, floor,floor").json()["surfaces"] == [
         "floor", "countertop"]
@@ -213,153 +215,181 @@ def test_marble_surfaces_and_sources(client):
 
 def _saved_tile(client, **extra):
     data = {"name": "Slab", "width_mm": "1200", "height_mm": "600", **extra}
-    return client.post("/api/shop/tiles",
+    return client.post("/api/seller/tiles",
                        files={"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}, data=data)
 
 
-def test_saved_tiles_are_kept_out_of_the_catalogue(client):
-    """The shop's own tiles: stored, editable, and not in the customers' catalogue."""
+def test_saved_tiles_stay_in_their_owners_library(client):
+    """A seller's own tiles: stored, editable, and in nobody else's library."""
     from app import storage
+    from app.main import app
+    from tests.people import seller
 
-    r = _saved_tile(client, surfaces="floor")
+    me = seller(app, "me@example.com")
+    r = _saved_tile(me, surfaces="floor")
     assert r.status_code == 200, r.text
     tile = r.json()
     assert tile["name"] == "Slab" and tile["surfaces"] == ["floor"]
     assert tile["image_url"] == f"/files/tiles/{tile['id']}.jpg"
     assert (storage.root() / "tiles" / f"{tile['id']}.jpg").exists()
 
-    # the customers do not see it: not in the catalogue, not in anyone's listing
-    assert client.get("/api/marbles").json() == []
-    assert client.get("/api/marbles?all=true").json() == []
-
-    # the shop does
-    tiles = client.get("/api/shop/tiles").json()
-    assert [t["id"] for t in tiles] == [tile["id"]]
+    # it is in the seller's own library, and in nobody else's
+    assert [t["id"] for t in me.get("/api/seller/tiles").json()] == [tile["id"]]
+    other = seller(app, "other@example.com")
+    assert other.get("/api/seller/tiles").json() == []
+    assert other.get(f"/api/seller/tiles/{tile['id']}").status_code == 404
 
     # it can be changed (the photo stays)
-    r = client.put(f"/api/shop/tiles/{tile['id']}",
-                   json={"name": "Statuario", "width_mm": 600, "height_mm": 600,
-                         "finish": "honed", "surfaces": "wall,countertop"})
+    r = me.put(f"/api/seller/tiles/{tile['id']}",
+               json={"name": "Statuario", "width_mm": 600, "height_mm": 600,
+                     "finish": "honed", "surfaces": "wall,countertop"})
     assert r.status_code == 200, r.text
     assert r.json()["name"] == "Statuario"
     assert (r.json()["width_mm"], r.json()["height_mm"]) == (600, 600)
     assert r.json()["finish"] == "honed" and r.json()["surfaces"] == ["wall", "countertop"]
-    assert client.put("/api/shop/tiles/0123456789abcdef", json={"name": "x"}).status_code == 404
-    assert client.put(f"/api/shop/tiles/{tile['id']}", json={"surfaces": "roof"}).status_code == 400
-    assert client.put(f"/api/shop/tiles/{tile['id']}", json={"width_mm": 0}).status_code == 422
+    assert me.put("/api/seller/tiles/0123456789abcdef", json={"name": "x"}).status_code == 404
+    assert me.put(f"/api/seller/tiles/{tile['id']}", json={"surfaces": "roof"}).status_code == 400
+    assert me.put(f"/api/seller/tiles/{tile['id']}", json={"width_mm": 0}).status_code == 422
 
 
-def test_publishing_a_saved_tile_puts_it_in_the_catalogue(client):
+def test_publishing_a_saved_tile_puts_it_in_the_sellers_catalogue(client):
     """Publishing copies the photo, so the saved tile and the catalogue entry stay apart."""
     from app import storage
+    from app.main import app
+    from tests.people import seller
 
-    tile = _saved_tile(client, surfaces="floor").json()
-    r = client.post(f"/api/shop/tiles/{tile['id']}/publish", json={})
+    me = seller(app, "me@example.com")
+    tile = _saved_tile(me, surfaces="floor").json()
+    r = me.post(f"/api/seller/tiles/{tile['id']}/publish", json={})
     assert r.status_code == 200, r.text
     marble = r.json()
     assert marble["name"] == tile["name"] and marble["surfaces"] == ["floor"]
-    assert marble["source"] == "shop" and marble["image_url"].startswith("/files/marbles/")
-    assert client.get("/api/marbles").json()[0]["id"] == marble["id"]
+    assert marble["source"] == "seller" and marble["image_url"].startswith("/files/marbles/")
+    assert [m["id"] for m in me.get("/api/marbles").json()] == [marble["id"]]
 
     # the same slab in another size: the catalogue entry may differ from the saved tile
-    r = client.post(f"/api/shop/tiles/{tile['id']}/publish",
-                    json={"name": "Slab 60", "width_mm": 600, "height_mm": 600, "surfaces": "floor,wall"})
+    r = me.post(f"/api/seller/tiles/{tile['id']}/publish",
+                json={"name": "Slab 60", "width_mm": 600, "height_mm": 600, "surfaces": "floor,wall"})
     assert r.status_code == 200, r.text
     other = r.json()
     assert (other["width_mm"], other["height_mm"]) == (600, 600)
     assert other["surfaces"] == ["floor", "wall"]
     # the saved tile is unchanged
-    assert client.get("/api/shop/tiles").json()[0]["width_mm"] == 1200
+    assert me.get("/api/seller/tiles").json()[0]["width_mm"] == 1200
 
     # deleting the catalogue entry keeps the saved tile (and its photo)
-    assert client.delete(f"/api/marbles/{marble['id']}").status_code == 200
-    assert client.get("/api/shop/tiles").json()[0]["id"] == tile["id"]
+    assert me.delete(f"/api/marbles/{marble['id']}").status_code == 200
+    assert me.get("/api/seller/tiles").json()[0]["id"] == tile["id"]
     assert (storage.root() / "tiles" / f"{tile['id']}.jpg").exists()
 
     # deleting the saved tile keeps the catalogue
-    assert client.delete(f"/api/shop/tiles/{tile['id']}").status_code == 200
-    assert client.get("/api/shop/tiles").json() == []
-    assert client.get("/api/marbles").json()[0]["id"] == other["id"]
-    assert client.delete(f"/api/shop/tiles/{tile['id']}").status_code == 404
+    assert me.delete(f"/api/seller/tiles/{tile['id']}").status_code == 200
+    assert me.get("/api/seller/tiles").json() == []
+    assert me.get("/api/marbles").json()[0]["id"] == other["id"]
+    assert me.delete(f"/api/seller/tiles/{tile['id']}").status_code == 404
 
 
-def test_the_shop_tile_library_needs_the_shop_key(client, monkeypatch):
-    monkeypatch.setenv("MARBLE_SHOP_KEY", "s3cret")
-    key, wrong = {"X-Shop-Key": "s3cret"}, {"X-Shop-Key": "nope"}
+def test_the_sellers_library_needs_a_signed_in_seller(client):
+    """Nobody without an account reaches a seller's library."""
+    from app.main import app
+    from tests.people import anonymous, seller
+
+    me = seller(app, "me@example.com")
+    tile = _saved_tile(me).json()
+    other = seller(app, "other@example.com")
+    visitor = anonymous(app)
     files = {"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}
     data = {"name": "Slab", "width_mm": "600", "height_mm": "600"}
 
-    assert client.get("/api/shop/tiles").status_code == 403
-    assert client.get("/api/shop/tiles", headers=wrong).status_code == 403
-    assert client.post("/api/shop/tiles", files=files, data=data).status_code == 403
-    r = client.post("/api/shop/tiles", files=files, data=data, headers=key)
-    assert r.status_code == 200, r.text
-    tile = r.json()
-    assert client.put(f"/api/shop/tiles/{tile['id']}", json={"name": "x"}, headers=wrong).status_code == 403
-    assert client.post(f"/api/shop/tiles/{tile['id']}/publish", json={}, headers=wrong).status_code == 403
-    assert client.delete(f"/api/shop/tiles/{tile['id']}", headers=wrong).status_code == 403
-    assert client.delete(f"/api/shop/tiles/{tile['id']}", headers=key).status_code == 200
+    assert visitor.get("/api/seller/tiles").status_code == 401
+    assert visitor.post("/api/seller/tiles", files=files, data=data).status_code == 401
+    # another seller may not touch it either
+    assert other.get("/api/seller/tiles").status_code == 200
+    assert other.get(f"/api/seller/tiles/{tile['id']}").status_code == 404
+    assert other.put(f"/api/seller/tiles/{tile['id']}", json={"name": "x"}).status_code == 404
+    assert other.post(f"/api/seller/tiles/{tile['id']}/publish", json={}).status_code == 404
+    assert other.delete(f"/api/seller/tiles/{tile['id']}").status_code == 404
+    # the owner can
+    assert me.delete(f"/api/seller/tiles/{tile['id']}").status_code == 200
 
 
-def test_the_shop_can_change_a_product_in_the_catalogue(client):
-    """The catalogue's products are editable: their details and their photo."""
+def test_a_seller_can_change_a_product_in_their_catalogue(client):
+    """A seller's products are editable: their details and their photo."""
     from app import storage
+    from app.main import app
+    from tests.people import seller
 
-    product = _post_marble(client, name="Statuario", surfaces="floor").json()
-    r = client.put(f"/api/marbles/{product['id']}",
-                   json={"name": "Statuario White", "width_mm": 600, "height_mm": 600,
-                         "finish": "honed", "surfaces": "floor,wall,countertop"})
+    me = seller(app, "me@example.com")
+    product = _post_marble(me, name="Statuario", surfaces="floor").json()
+    r = me.put(f"/api/marbles/{product['id']}",
+               json={"name": "Statuario White", "width_mm": 600, "height_mm": 600,
+                     "finish": "honed", "surfaces": "floor,wall,countertop"})
     assert r.status_code == 200, r.text
     changed = r.json()
     assert changed["name"] == "Statuario White"
     assert (changed["width_mm"], changed["height_mm"]) == (600, 600)
     assert changed["finish"] == "honed"
     assert changed["surfaces"] == ["floor", "wall", "countertop"]
-    assert client.get(f"/api/marbles/{product['id']}").json()["name"] == "Statuario White"
+    assert me.get(f"/api/marbles/{product['id']}").json()["name"] == "Statuario White"
 
     # a new photo
-    r = client.post(f"/api/marbles/{product['id']}/photo",
-                    files={"image": ("m.jpg", _jpg(syn.make_marble(seed=2)), "image/jpeg")})
+    r = me.post(f"/api/marbles/{product['id']}/photo",
+                files={"image": ("m.jpg", _jpg(syn.make_marble(seed=2)), "image/jpeg")})
     assert r.status_code == 200, r.text
     assert r.json()["image_url"] != product["image_url"]
     assert (storage.root() / "marbles" / f"{product['id']}.jpg").exists() is False  # the old one went
 
-    # a customer's tile is not the shop's to change
-    own = _post_marble(client, source="customer", session_id="s1").json()
-    assert client.put(f"/api/marbles/{own['id']}", json={"name": "x"}).status_code == 400
-    assert client.post(f"/api/marbles/{own['id']}/photo",
-                       files={"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}).status_code == 400
-    assert client.put("/api/marbles/0123456789abcdef", json={"name": "x"}).status_code == 404
-    assert client.put(f"/api/marbles/{product['id']}", json={"surfaces": "roof"}).status_code == 400
+    # another seller may not change it
+    other = seller(app, "other@example.com")
+    assert other.put(f"/api/marbles/{product['id']}", json={"name": "x"}).status_code == 404
+    assert other.post(f"/api/marbles/{product['id']}/photo",
+                      files={"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}).status_code == 404
+    assert other.delete(f"/api/marbles/{product['id']}").status_code == 404
+
+    # an id that does not exist
+    assert me.put("/api/marbles/0123456789abcdef", json={"name": "x"}).status_code == 404
+    assert me.put(f"/api/marbles/{product['id']}", json={"surfaces": "roof"}).status_code == 400
 
 
 def test_one_product_by_its_id(client):
-    product = _post_marble(client).json()
-    assert client.get(f"/api/marbles/{product['id']}").json()["id"] == product["id"]
-    assert client.get("/api/marbles/0123456789abcdef").status_code == 404
+    from app.main import app
+    from tests.people import seller
+
+    me = seller(app, "me@example.com")
+    product = _post_marble(me).json()
+    assert me.get(f"/api/marbles/{product['id']}").json()["id"] == product["id"]
+    assert me.get("/api/marbles/0123456789abcdef").status_code == 404
 
 
-def test_the_shop_key_guards_the_catalogue_changes(client, monkeypatch):
-    product = _post_marble(client).json()
-    monkeypatch.setenv("MARBLE_SHOP_KEY", "s3cret")
-    key, wrong = {"X-Shop-Key": "s3cret"}, {"X-Shop-Key": "nope"}
+def test_the_catalogue_changes_need_a_signed_in_seller(client):
+    """Nobody without an account changes a product."""
+    from app.main import app
+    from tests.people import anonymous, seller
+
+    me = seller(app, "me@example.com")
+    product = _post_marble(me).json()
+    visitor = anonymous(app)
     files = {"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}
-    assert client.put(f"/api/marbles/{product['id']}", json={"name": "x"}).status_code == 403
-    assert client.put(f"/api/marbles/{product['id']}", json={"name": "x"}, headers=wrong).status_code == 403
-    assert client.post(f"/api/marbles/{product['id']}/photo", files=files).status_code == 403
-    r = client.put(f"/api/marbles/{product['id']}", json={"name": "x"}, headers=key)
-    assert r.status_code == 200, r.text
-    assert client.post(f"/api/marbles/{product['id']}/photo", files=files, headers=key).status_code == 200
+    assert visitor.put(f"/api/marbles/{product['id']}", json={"name": "x"}).status_code == 401
+    assert visitor.post(f"/api/marbles/{product['id']}/photo", files=files).status_code == 401
+    assert visitor.delete(f"/api/marbles/{product['id']}").status_code == 401
+    # the owner can
+    assert me.put(f"/api/marbles/{product['id']}", json={"name": "x"}).status_code == 200
+    assert me.post(f"/api/marbles/{product['id']}/photo", files=files).status_code == 200
 
 
-def test_the_shop_history_says_what_it_changed(client):
-    """The shop's history: what it did to its photos, newest first."""
-    tile = _saved_tile(client, name="Statuario").json()
-    client.put(f"/api/shop/tiles/{tile['id']}", json={"width_mm": 600})
-    client.post(f"/api/shop/tiles/{tile['id']}/publish", json={})
-    client.delete(f"/api/shop/tiles/{tile['id']}")
+def test_the_history_says_what_the_seller_changed(client):
+    """A seller's history: what it did to its photos, newest first."""
+    from app.main import app
+    from tests.people import seller
 
-    events = client.get("/api/shop/history").json()
+    me = seller(app, "me@example.com")
+    tile = _saved_tile(me, name="Statuario").json()
+    me.put(f"/api/seller/tiles/{tile['id']}", json={"width_mm": 600})
+    me.post(f"/api/seller/tiles/{tile['id']}/publish", json={})
+    me.delete(f"/api/seller/tiles/{tile['id']}")
+
+    events = me.get("/api/seller/history").json()
     assert [e["kind"] for e in events] == ["tile_forgotten", "tile_published", "tile_edited", "tile_saved"]
     assert "Statuario" in events[-1]["what"] and events[-1]["tile_id"] == tile["id"]
     # the forgotten tile's photo is gone, so it has no picture any more
@@ -370,11 +400,13 @@ def test_the_shop_history_says_what_it_changed(client):
     assert events[0]["at"].endswith("+00:00")
 
 
-def test_the_shop_history_needs_the_shop_key(client, monkeypatch):
-    monkeypatch.setenv("MARBLE_SHOP_KEY", "s3cret")
-    assert client.get("/api/shop/history").status_code == 403
-    assert client.get("/api/shop/history", headers={"X-Shop-Key": "nope"}).status_code == 403
-    assert client.get("/api/shop/history", headers={"X-Shop-Key": "s3cret"}).status_code == 200
+def test_the_history_needs_a_signed_in_seller(client):
+    from app.main import app
+    from tests.people import anonymous
+
+    visitor = anonymous(app)
+    assert visitor.get("/api/seller/history").status_code == 401
+    assert visitor.get("/api/seller/history", headers={"X-Shop-Key": "s3cret"}).status_code == 401
 
 
 def test_migrate_adds_marble_columns(tmp_path, monkeypatch):
@@ -399,11 +431,45 @@ def test_migrate_adds_marble_columns(tmp_path, monkeypatch):
     eng = models.engine()
     with eng.connect() as c:
         cols = {r[1] for r in c.exec_driver_sql("PRAGMA table_info(marble)")}
-    assert {"surfaces", "source", "session_id"} <= cols
+    assert {"surfaces", "source", "session_id", "owner_id"} <= cols
     with models.session() as s:
         m = s.exec(select(models.Marble)).one()
     assert m.surfaces == "floor,wall,countertop" and m.source == "shop" and m.session_id is None
+    # nobody owns it yet: the admin takes it when there is one
+    assert m.owner_id is None
     monkeypatch.setattr(models, "_engine", None)
+
+
+def test_the_legacy_rows_belong_to_the_admin(client, tmp_path):
+    """The products, tiles and events from before the sellers existed are the
+    admin's: nobody else sees them."""
+    from sqlmodel import select
+
+    from app import models
+    from app.main import app
+    from tests.people import admin, seller
+
+    admin(app, "admin@example.com")
+    other = seller(app, "seller@example.com")
+    product = _post_marble(other).json()
+    # a row with no owner (the shop's own, from before the sellers)
+    with models.session() as s:
+        s.add(models.Marble(id="legacy1", name="Old slab", width_mm=600, height_mm=600,
+                            finish="polished", image="legacy1.jpg", surfaces="floor",
+                            source="shop", owner_id=None))
+        s.commit()
+
+    with models.session() as s:
+        admin_row = s.exec(select(models.User).where(models.User.role == "admin")).first()
+    moved = models.assign_legacy_owner(models.engine(), admin_row.id)
+    assert moved >= 1
+    with models.session() as s:
+        assert s.get(models.Marble, "legacy1").owner_id == admin_row.id
+    # the seller cannot see it, and cannot fetch its photo either
+    assert other.get("/api/marbles/legacy1").status_code == 404
+    assert other.get("/files/marbles/legacy1.jpg").status_code == 404
+    # their own product is still theirs
+    assert product["id"] in {m["id"] for m in other.get("/api/marbles").json()}
 
 
 # ------------------------------------------------------------------ room scan
@@ -450,8 +516,9 @@ def test_scan_on_upload(client, monkeypatch):
     ids = {x["id"] for x in block["surfaces"]}
     assert {"floor", "wall-1", "wall-2", "counter-1"} <= ids
     for x in block["surfaces"]:
-        assert set(x) == {"id", "kind", "label", "quad", "width_mm", "height_mm", "offset_mm", "splits", "parts"}
-        assert x["splits"] == [] and x["parts"] == {}
+        assert set(x) == {"id", "kind", "label", "quad", "width_mm", "height_mm", "offset_mm", "splits", "parts",
+                          "group"}
+        assert x["splits"] == [] and x["parts"] == {} and x["group"] is None
         assert len(x["quad"]) == 4 and len(x["offset_mm"]) == 2
         assert x["kind"] in ("floor", "wall", "countertop", "counter_edge")
     r = client.get(f"/api/rooms/{room['id']}/scan")
@@ -547,7 +614,7 @@ def test_compose_two_layers(client, monkeypatch):
     import numpy as np
 
     from app import storage
-    from app.pipeline import scan
+    from app.pipeline import band, scan
     from app.pipeline.labels import OBJECT
 
     s, room = _scene_room(client, monkeypatch, obj=(-1900.0, -1400.0, 3600.0, 4200.0, 300.0))
@@ -573,7 +640,20 @@ def test_compose_two_layers(client, monkeypatch):
         assert diff[by_id[w].alpha > 0.99].mean() > 10, w
     objects = s.labels == OBJECT
     assert objects.sum() > 100
-    assert (diff[objects] == 0).all()
+    assert (diff[objects] == 0).all()  # by default no pixel of an object is touched
+
+    # With the band switched on (`pipeline/band.py`) an object's outer pixels are re-toned towards
+    # the tile; deeper in, the object is the photo's, pixel for pixel.
+    monkeypatch.setenv("MARBLE_BAND", "on")
+    r = client.post(f"/api/rooms/{room['id']}/compose", json={"layers": [
+        _layer(wall_marble["id"], walls), _layer(floor_marble["id"], ["floor"], layout="staggered")]})
+    assert r.status_code == 200, r.text
+    assert len(saved) == 2
+    on = saved[1]
+    diff = np.abs(on.astype(int) - photo).max(-1)
+    depth = cv2.distanceTransform(objects.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    assert (diff[objects & (depth > band.INSIDE_PX + 1)] == 0).all()
+    assert (diff[objects] != 0).sum() < 0.05 * objects.sum()
 
 
 def test_compose_unknown_surface_400(client, monkeypatch):
@@ -608,7 +688,7 @@ def test_compose_without_scan_409(client):
 
 
 class _StubDecomposer:
-    name = "stub"
+    name = "marigold"  # today's model: a map from another model is ignored
 
     def __init__(self, band=None):
         self.band, self.calls = band, 0  # band: rows (y0, y1) in shadow
@@ -624,6 +704,7 @@ class _StubDecomposer:
 def test_upload_caches_shading(client, monkeypatch):
     from app.pipeline import intrinsic
 
+    monkeypatch.setenv("MARBLE_INTRINSIC", "auto")
     dec = _StubDecomposer()
     monkeypatch.setattr(intrinsic, "get_decomposer", lambda: dec)
     s, room = _scene_room(client, monkeypatch)
@@ -644,6 +725,7 @@ def test_upload_without_decomposer_caches_nothing(client):
 def test_compose_uses_cached_shading(client, monkeypatch):
     from app.pipeline import intrinsic, scan
 
+    monkeypatch.setenv("MARBLE_INTRINSIC", "auto")
     s, room = _scene_room(client, monkeypatch)  # no decomposer: no cached shading
     floor = scan.load_scan(room["id"]).surfaces[0]
     assert floor.id == "floor"
@@ -669,6 +751,7 @@ def test_compose_uses_cached_shading(client, monkeypatch):
 def test_render_uses_cached_shading(client, monkeypatch):
     from app.pipeline import intrinsic
 
+    monkeypatch.setenv("MARBLE_INTRINSIC", "auto")
     img, mask = syn.make_room()
     room = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")}).json()
     marble = _post_marble(client).json()
@@ -770,7 +853,12 @@ def test_compose_unavailable_scan_409(client):
     assert r.json()["detail"] == "this room has no automatic scan"
 
 
-def test_manual_countertop_replace_drops_edge(client, monkeypatch):
+def test_manual_countertop_replace_keeps_a_slab(client, monkeypatch):
+    """A countertop fixed by hand keeps its slab: its faces are fitted again to the
+    customer's own outline (the scanned ones no longer match it) and keep the
+    geometry the slab is built from, so thickness, overhang and profile still
+    apply in the room (they were dropped, and the room lost its front edge)."""
+    import cv2
     import numpy as np
 
     from app import storage
@@ -789,14 +877,29 @@ def test_manual_countertop_replace_drops_edge(client, monkeypatch):
         "kind": "countertop", "mask_id": mask_id, "quad": top.plane.quad.tolist(),
         "quad_width_mm": top.plane.width_mm, "replaces": "counter-1"})
     assert r.status_code == 200, r.text
-    after = [x["id"] for x in r.json()["surfaces"]]
-    assert after == [i for i in ids if i != "counter-1-edge"]
     assert client.get(f"/api/rooms/{rid}/scan").json() == r.json()
-    assert not (storage.root() / "scans" / rid / "counter-1-edge.png").exists()
+    after = scan.load_scan(rid)
+    by_id = {x.id: x for x in after.surfaces}
+    assert by_id["counter-1"].source == "hand"
+    faces = [x for x in after.surfaces if x.kind == "counter_edge"]
+    assert faces, "the hand-made countertop has no slab face"
+    for face in faces:
+        assert face.id.startswith("counter-1-edge") and face.source == "hand"
+        assert face.edge and face.edge["col_ranges"], face.edge
+        assert max(abs(v) for v in face.offset_mm) < 10000, face.offset_mm
 
     marble = _post_marble(client, surfaces="countertop").json()
-    r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(marble["id"], ["counter-1"])]})
-    assert r.status_code == 200, r.text
+
+    def compose(**edge):
+        r = client.post(f"/api/rooms/{rid}/compose",
+                        json={"layers": [{**_layer(marble["id"], ["counter-1"]), **edge}]})
+        assert r.status_code == 200, r.text
+        name = r.json()["image_url"].rsplit("/", 1)[1]
+        return cv2.imdecode(np.fromfile(str(storage.root() / "renders" / name), np.uint8), cv2.IMREAD_COLOR)
+
+    thin, thick = compose(thickness_mm=20), compose(thickness_mm=60)
+    assert (np.abs(thin.astype(int) - thick.astype(int)).max(axis=2) > 6).sum() > 300, \
+        "the hand-made countertop's slab does not follow the thickness"
 
 
 def test_concurrent_manual_surfaces_both_kept(client, monkeypatch):
@@ -1004,39 +1107,20 @@ def test_training_log_failure_does_not_break_fix(client, monkeypatch):
     _hand_wall(client, room["id"], wall, replaces="wall-1")
 
 
-def test_shop_key_guards_shop_endpoints(client, monkeypatch):
-    """With MARBLE_SHOP_KEY set, listing everything, shop uploads and deletes need the
-    X-Shop-Key header; customer uploads and their own listing stay open."""
-    monkeypatch.setenv("MARBLE_SHOP_KEY", "s3cret")
-    key, wrong = {"X-Shop-Key": "s3cret"}, {"X-Shop-Key": "nope"}
-    files = {"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}
-    data = {"name": "Shop tile", "width_mm": "600", "height_mm": "600", "source": "shop"}
+def test_the_catalogue_is_only_the_callers_own(client):
+    """There is no public catalogue: the listing holds what the caller may use."""
+    from app.main import app
+    from tests.people import seller
 
-    assert client.post("/api/marbles", files=files, data=data).status_code == 403
-    assert client.post("/api/marbles", files=files, data=data, headers=wrong).status_code == 403
-    r = client.post("/api/marbles", files=files, data=data, headers=key)
-    assert r.status_code == 200, r.text
-    shop = r.json()
-    mine = _post_marble(client, source="customer", session_id="s1")
-    assert mine.status_code == 200, mine.text
-    _post_marble(client, source="customer", session_id="s2")
+    me = seller(app, "me@example.com")
+    mine = _post_marble(me).json()
+    theirs = _post_marble(client).json()  # the customer's own tile
 
-    assert client.get("/api/marbles?all=true").status_code == 403
-    assert client.get("/api/marbles?all=true", headers=wrong).status_code == 403
-    assert len(client.get("/api/marbles?all=true", headers=key).json()) == 3
-    ids = {m["id"] for m in client.get("/api/marbles?session_id=s1").json()}
-    assert ids == {shop["id"], mine.json()["id"]}
-
-    assert client.delete(f"/api/marbles/{shop['id']}").status_code == 403
-    assert client.delete(f"/api/marbles/{shop['id']}", headers=wrong).status_code == 403
-    assert client.delete(f"/api/marbles/{shop['id']}", headers=key).status_code == 200
-
-
-def test_shop_key_unset_is_open(client, monkeypatch):
-    monkeypatch.delenv("MARBLE_SHOP_KEY", raising=False)
-    shop = _post_marble(client).json()
+    assert [m["id"] for m in me.get("/api/marbles").json()] == [mine["id"]]
+    assert [m["id"] for m in client.get("/api/marbles").json()] == [theirs["id"]]
+    # and the old "everything" query is gone
     assert client.get("/api/marbles?all=true").status_code == 200
-    assert client.delete(f"/api/marbles/{shop['id']}").status_code == 200
+    assert [m["id"] for m in client.get("/api/marbles?all=true").json()] == [theirs["id"]]
 
 
 # ------------------------------------------------------------------ fix a surface with loops
@@ -1179,6 +1263,43 @@ def test_loop_endpoint_rejects_bad_input(client, monkeypatch):
     other_sel = client.post(f"/api/rooms/{other['id']}/scan/surfaces/floor/selection").json()
     assert client.post(url, json={"polygon": square, "mode": "cut",
                                   "base_mask_id": other_sel["mask_id"]}).status_code == 400
+
+
+def test_second_fix_keeps_what_the_editor_showed(client, monkeypatch):
+    """Fix a surface twice: the second fix starts from the first one's outline, which
+    holds OBJECT pixels the user added. An add loop drawn over them (already selected,
+    so it adds nothing new) and the outline itself must both survive the save; they were
+    cut by the labels, leaving a hole where the editor showed the selection."""
+    import numpy as np
+
+    from app.pipeline import labels, lasso, scan
+
+    s, room = _scene_room(client, monkeypatch, rug=RUG)
+    rid = room["id"]
+    rug = s.labels == labels.OBJECT
+    inner_rug = cv2.erode(rug.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+
+    def fake_apply(img, polygon, mode, base=None, labels=None, segmenter=None, room_id="", geo=None, snap=True):
+        return base | rug
+
+    monkeypatch.setattr(lasso, "apply_loop", fake_apply)
+    ys, xs = np.nonzero(rug)
+    over_rug = [[int(xs.min()), int(ys.min())], [int(xs.max()), int(ys.min())],
+                [int(xs.max()), int(ys.max())], [int(xs.min()), int(ys.max())]]
+
+    def fix_floor():
+        sel = client.post(f"/api/rooms/{rid}/scan/surfaces/floor/selection").json()
+        r = client.post(f"/api/rooms/{rid}/segment/loop", json={
+            "polygon": over_rug, "mode": "add", "base_mask_id": sel["mask_id"], "surface": "floor"})
+        assert r.status_code == 200, r.text
+        r = client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+            "kind": "floor", "mask_id": r.json()["mask_id"], "quad": sel["quad"],
+            "quad_width_mm": sel["quad_width_mm"], "quad_height_mm": sel["quad_height_mm"], "replaces": "floor"})
+        assert r.status_code == 200, r.text
+        return next(x for x in scan.load_scan(rid).surfaces if x.id == "floor").alpha
+
+    assert fix_floor()[inner_rug].min() > 0.95  # first fix: circled in
+    assert fix_floor()[inner_rug].min() > 0.95  # second fix: already in, drawn over again
 
 
 def test_edge_line_chain_save_and_training_record(client, monkeypatch, tmp_path):
@@ -1451,3 +1572,457 @@ def test_get_room_reopens_it_with_its_splits(client, monkeypatch):
     wall = next(x for x in got["scan"]["surfaces"] if x["id"] == "wall-1")
     assert wall["splits"] == [line] and wall["parts"] == {"+": None}
     assert client.get("/api/rooms/0123456789abcdef").status_code == 404
+
+
+# ------------------------------------------------------------ clad an object (a box)
+
+CLAD_BOX = (700.0, 1300.0, 1800.0, 2300.0, 700.0)  # x0, x1, z0, z1, top: front, side and top in view
+
+
+def _box_room(client, monkeypatch):
+    """A room with a box standing on the floor (the labeller calls it an object)."""
+    from app.pipeline import depth, labels
+
+    s = syn.Scene(yaw_deg=-20, obj=CLAD_BOX)
+    monkeypatch.setattr(labels, "get_labeler", lambda: _StubLabeler(s.labels))
+    monkeypatch.setattr(depth, "get_estimator", lambda: _StubEstimator(s.geometry(stride=4)))
+    png = cv2.imencode(".png", s.image)[1].tobytes()
+    r = client.post("/api/rooms", files={"image": ("r.png", png, "image/png")})
+    assert r.status_code == 200, r.text
+    return s, r.json()
+
+
+def _save_selection(client, rid, mask, kind="wall", **extra):
+    import numpy as np
+
+    from app import storage
+
+    mask_id = storage.new_id()
+    storage.save_image("masks", f"{mask_id}.png", mask.astype(np.uint8) * 255)
+    ys, xs = np.nonzero(mask)
+    quad = [[float(xs.min()), float(ys.min())], [float(xs.max()), float(ys.min())],
+            [float(xs.max()), float(ys.max())], [float(xs.min()), float(ys.max())]]
+    return client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+        "kind": kind, "mask_id": mask_id, "quad": quad, "quad_width_mm": 800.0, **extra})
+
+
+def test_clad_a_box_saves_one_surface_per_face(client, monkeypatch):
+    import json
+
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import scan
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    box = s.obj_axis >= 0
+    r = _save_selection(client, rid, box, clad=True)
+    assert r.status_code == 200, r.text
+    block = r.json()
+    assert block["clad"] == {"group": "box-1", "faces": 3}
+    faces = [x for x in block["surfaces"] if x["group"] == "box-1"]
+    assert len(faces) == 3 and all(x["kind"] == "wall" for x in faces)
+    assert sorted(x["label"] for x in faces) == ["Box 1 front", "Box 1 side", "Box 1 top"]
+    # kept on disk, alphas included
+    meta = json.loads((storage.root() / "scans" / rid / "scan.json").read_text(encoding="utf-8"))
+    assert sorted(m["group"] for m in meta["surfaces"] if m.get("group")) == ["box-1"] * 3
+    for x in faces:
+        assert (storage.root() / "scans" / rid / f"{x['id']}.png").exists()
+    by_id = {x.id: x for x in scan.load_scan(rid).surfaces}
+    # tiled although the labels say OBJECT: each true face is covered by one of them
+    for a in range(3):
+        inner = cv2.erode((s.obj_axis == a).astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+        best = max(by_id[x["id"]].alpha[inner].mean() for x in faces)
+        assert best > 0.95, a
+    total = np.sum([by_id[x["id"]].alpha for x in faces], axis=0)
+    inner_box = cv2.erode(box.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+    assert total[inner_box].min() > 0.95
+    # the wall behind and the floor lose the box
+    for x in by_id.values():
+        if x.kind in ("floor", "wall") and x.group is None:
+            assert x.alpha[inner_box].max() < 0.05, x.id
+
+
+def test_clad_faces_start_their_grid_on_the_box_corner(client, monkeypatch):
+    import numpy as np
+
+    from app.pipeline import geometry, scan
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    assert _save_selection(client, rid, s.obj_axis >= 0, clad=True).status_code == 200
+    faces = [x for x in scan.load_scan(rid).surfaces if x.group == "box-1"]
+    K = geometry.intrinsics(s.f, s.w, s.h)
+    x0, x1, z0, z1, top = CLAD_BOX
+    # the camera (x = 0) sees the box's front (z = z0) and its left side (x = x0): they
+    # share the vertical edge at (x0, z0); on the floor (room frame -> camera)
+    corner = s.R @ np.array([x0, s.cam_h, z0])
+    for face in faces:
+        if face.label.endswith("top"):
+            continue
+        u, v = scan._plane_coords(face.plane, corner, K)
+        assert abs(u - face.offset_mm[0]) < 2.0, face.label
+        assert abs(v - face.offset_mm[1]) < 2.0, face.label  # the floor line
+
+
+def test_clad_a_flat_wall_or_without_depth_is_one_surface(client, monkeypatch):
+    from app import storage
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    flat = s.wall.copy()
+    flat[:, :] &= False
+    flat[60:200, 100:400] = s.wall[60:200, 100:400]
+    r = _save_selection(client, rid, flat, clad=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["clad"] == {"faces": 1, "reason": "one_plane"}
+    assert all(x["group"] is None for x in r.json()["surfaces"])
+    storage.path("geometry", f"{rid}.npz").unlink()
+    r = _save_selection(client, rid, s.obj_axis >= 0, clad=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["clad"] == {"faces": 1, "reason": "no_depth"}
+
+
+def test_clad_is_for_walls_only(client, monkeypatch):
+    s, room = _box_room(client, monkeypatch)
+    for kind in ("floor", "countertop"):
+        r = _save_selection(client, room["id"], s.obj_axis >= 0, kind=kind, clad=True)
+        assert r.status_code == 400, kind
+
+
+def test_clad_again_replaces_the_whole_box(client, monkeypatch):
+    from app import storage
+    from app.pipeline import scan
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    first = _save_selection(client, rid, s.obj_axis >= 0, clad=True).json()
+    old = [x["id"] for x in first["surfaces"] if x["group"] == "box-1"]
+    r = _save_selection(client, rid, s.obj_axis >= 0, clad=True, replaces=old[1])
+    assert r.status_code == 200, r.text
+    assert r.json()["clad"]["group"] == "box-1"
+    surfaces = scan.load_scan(rid).surfaces
+    assert sum(x.group == "box-1" for x in surfaces) == 3
+    assert not any(x.group not in (None, "box-1") for x in surfaces)
+    on_disk = {p.stem for p in (storage.root() / "scans" / rid).glob("*.png")} - {"labels", "classes"}
+    assert on_disk == {x.id for x in surfaces}
+
+
+def test_a_plain_fix_of_a_box_makes_it_one_wall(client, monkeypatch):
+    """Fix a surface on a box with "tile every side" unticked: the customer says it is
+    not a box. The whole box becomes one plain wall. Replacing only the face that was
+    opened left the other faces under it (the same pixels tiled twice, a ragged seam
+    between them) and gave that face a frame of its own, so nothing lined up."""
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import scan
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    box = s.obj_axis >= 0
+    block = _save_selection(client, rid, box, clad=True).json()
+    faces = [x["id"] for x in block["surfaces"] if x["group"] == "box-1"]
+    assert len(faces) == 3
+    side = next(x["id"] for x in block["surfaces"] if x["label"] == "Box 1 side")
+    # as the editor does it: it starts from the object's own outline (all its faces)
+    sel = client.post(f"/api/rooms/{rid}/scan/surfaces/{side}/selection").json()
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+        "kind": "wall", "mask_id": sel["mask_id"], "quad": sel["quad"], "quad_width_mm": sel["quad_width_mm"],
+        "quad_height_mm": sel["quad_height_mm"], "replaces": side})
+    assert r.status_code == 200, r.text
+    after = r.json()["surfaces"]
+    assert all(x["group"] is None for x in after)
+    assert [x["id"] for x in after if x["id"] in faces] == [side]
+    wall = next(x for x in after if x["id"] == side)
+    assert wall["label"].startswith("Wall ")
+    surfaces = scan.load_scan(rid).surfaces
+    inner = cv2.erode(box.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    covered = np.sum([x.alpha for x in surfaces], axis=0)
+    assert covered[inner].min() > 0.95 and covered[inner].max() < 1.05  # once, not twice
+    on_disk = {q.stem for q in (storage.root() / "scans" / rid).glob("*.png")} - {"labels", "classes"}
+    assert on_disk == {x.id for x in surfaces}
+
+
+def test_a_box_left_half_fixed_by_an_older_save_is_read_as_one_wall(client, monkeypatch):
+    """A scan written before that: one face of a box saved again as a plain surface (its
+    plane the editor's own quad), its sibling faces still under it. It is read as the
+    one wall the customer made of it."""
+    import dataclasses
+
+    from app.pipeline import geometry, scan
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    box = s.obj_axis >= 0
+    _save_selection(client, rid, box, clad=True)
+    with scan.room_lock(rid):
+        saved = scan.load_scan(rid)
+        front = next(x for x in saved.surfaces if x.label == "Box 1 front")
+        own = geometry.Plane(front.plane.quad, front.plane.width_mm, front.plane.height_mm)  # source "quad"
+        k = saved.surfaces.index(front)
+        saved.surfaces[k] = dataclasses.replace(front, plane=own, offset_mm=(0.0, 0.0), alpha=box.astype("float32"))
+        scan.save_scan(rid, saved)
+    read = scan.load_scan(rid)
+    assert all(x.group is None for x in read.surfaces)
+    assert [x.id for x in read.surfaces if x.label.startswith("Box")] == []
+    wall = next(x for x in read.surfaces if x.id == front.id)
+    assert wall.label == "Wall " + front.id.split("-")[1] and wall.source == "hand"
+    assert len([x for x in read.surfaces if x.kind == "wall"]) == len([x for x in saved.surfaces if x.kind == "wall"]) - 2
+    block = client.get(f"/api/rooms/{rid}").json()["scan"]
+    assert all(x["group"] is None for x in block["surfaces"])
+
+
+def test_fixing_a_box_face_selects_the_whole_box(client, monkeypatch):
+    from app import storage
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    block = _save_selection(client, rid, s.obj_axis >= 0, clad=True).json()
+    face = next(x for x in block["surfaces"] if x["label"] == "Box 1 side")
+    sel = client.post(f"/api/rooms/{rid}/scan/surfaces/{face['id']}/selection").json()
+    mask = storage.load_image("masks", f"{sel['mask_id']}.png", cv2.IMREAD_GRAYSCALE) > 127
+    box = s.obj_axis >= 0
+    assert (mask & box).sum() > 0.97 * box.sum()
+
+
+def test_compose_draws_the_box_over_the_wall_behind(client, monkeypatch):
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import scan
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    block = _save_selection(client, rid, s.obj_axis >= 0, clad=True).json()
+    faces = [x["id"] for x in block["surfaces"] if x["group"] == "box-1"]
+    walls = [x["id"] for x in block["surfaces"] if x["kind"] == "wall" and x["group"] is None]
+    marble = _post_marble(client, surfaces="wall").json()
+    saved = _capture_renders(monkeypatch)
+    # the frontend lists the box's faces first: the render order must not depend on it
+    r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(marble["id"], faces + walls)]})
+    assert r.status_code == 200, r.text
+    out = saved[-1].astype(int)
+    photo = storage.load_image("rooms", f"{rid}.jpg").astype(int)
+    diff = np.abs(out - photo).max(-1)
+    by_id = {x.id: x for x in scan.load_scan(rid).surfaces}
+    for f in faces:
+        assert diff[by_id[f].alpha > 0.99].mean() > 10, f
+    r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(marble["id"], walls)]})
+    assert r.status_code == 200, r.text
+    walls_only = saved[-1].astype(int)
+    inner = cv2.erode((s.obj_axis >= 0).astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+    assert np.abs(out - walls_only).max(-1)[inner].mean() > 10
+
+
+def test_clad_closes_the_hairline_between_the_object_and_the_wall(client, monkeypatch):
+    """The object's selection stops a few pixels short of its outline, and the wall's own
+    outline keeps clear of the object: tiled on both sides, the strip of photo left
+    between them showed as a dark line around the box. The wall goes on behind it."""
+    import numpy as np
+
+    from app.pipeline import scan
+
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    box = s.obj_axis >= 0
+    tight = cv2.erode(box.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)  # 3 px short all round
+    before = np.sum([x.alpha for x in scan.load_scan(rid).surfaces if x.kind in ("floor", "wall")], axis=0)
+    ring = cv2.dilate(box.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & ~tight
+    assert (before[ring] < 0.5).mean() > 0.5  # most of the ring is nobody's
+    r = _save_selection(client, rid, tight, clad=True)
+    assert r.status_code == 200, r.text
+    after = np.sum([x.alpha for x in scan.load_scan(rid).surfaces], axis=0)
+    assert (after[ring] >= 0.5).mean() > 0.97
+    # the wall and the floor stop a little *under* the object's edge (the faces are drawn
+    # over them: where two soft edges only met, the photo showed through), nowhere else
+    twice = after > 1.02
+    k = lambda n: np.ones((n, n), np.uint8)  # noqa: E731
+    saved = np.sum([x.alpha for x in scan.load_scan(rid).surfaces if x.group], axis=0) >= 0.5  # the object, as saved
+    near_edge = (cv2.dilate(saved.astype(np.uint8), k(9)) & ~cv2.erode(saved.astype(np.uint8), k(17))).astype(bool)
+    assert not (twice & ~near_edge).any()
+
+
+def test_a_clad_object_is_lit_against_its_largest_face_and_the_wall_behind():
+    """The other faces keep their light relative to the largest one; the whole object is
+    as much brighter than the wall behind as the room's light says, within bounds."""
+    import numpy as np
+
+    from app import main
+    from app.pipeline import geometry, scan
+
+    h, w = 120, 200
+    plane = geometry.Plane(np.array([[0, 0], [10, 0], [10, 10], [0, 10]], np.float64), 100.0, 100.0)
+
+    def surf(sid, x0, x1, group=None):
+        a = np.zeros((h, w), np.float32)
+        a[20:100, x0:x1] = 1.0
+        return scan.ScanSurface(sid, "wall", sid, plane, (0.0, 0.0), a, source="hand", group=group)
+
+    room_scan = scan.RoomScan("ok", [surf("wall-1", 0, 80), surf("wall-2", 80, 150, "box-1"),
+                                     surf("wall-3", 150, 170, "box-1")])
+    shading = np.ones((h, w), np.float32)
+    shading[:, 80:150] = 2.5  # the front, in the window's light
+    shading[:, 150:170] = 0.5  # the side, in the shade
+    ref, gain = main._group_light(room_scan, None, shading)["box-1"]
+    assert np.array_equal(ref, room_scan.surfaces[1].alpha >= 0.5)  # the largest face, not all of them
+    assert gain == pytest.approx(main.GROUP_GAIN[1] ** (1 / 2.2))  # 2.5 x the wall: bounded
+    shading[:, 80:150] = 1.1
+    assert main._group_light(room_scan, None, shading)["box-1"][1] == pytest.approx(1.1 ** (1 / 2.2))
+    assert main._group_light(room_scan, None, None)["box-1"][1] == 1.0  # no light map: no gain
+    room_scan.surfaces.pop(0)  # no wall beside it
+    assert main._group_light(room_scan, None, shading)["box-1"][1] == 1.0
+
+
+def test_remove_a_wall(client, monkeypatch):
+    """A wall the scan got wrong (two walls found as one) can be taken out, so the
+    customer can draw the real ones; the rest of the room stays as it was."""
+    from app import storage
+
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    before = room["scan"]["surfaces"]
+    assert (storage.root() / "scans" / rid / "wall-1.png").exists()
+
+    r = client.delete(f"/api/rooms/{rid}/scan/surfaces/wall-1")
+    assert r.status_code == 200, r.text
+    block = r.json()
+    assert block["status"] == "ok"
+    assert block["surfaces"] == [x for x in before if x["id"] != "wall-1"]
+    assert client.get(f"/api/rooms/{rid}/scan").json() == block
+    assert not (storage.root() / "scans" / rid / "wall-1.png").exists()
+    # the room still composes with what is left, and no longer with the removed wall
+    marble = _post_marble(client).json()
+    r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(marble["id"], ["wall-2"])]})
+    assert r.status_code == 200, r.text
+    r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(marble["id"], ["wall-1"])]})
+    assert r.status_code >= 400
+    # gone is gone: a second remove finds nothing
+    assert client.delete(f"/api/rooms/{rid}/scan/surfaces/wall-1").status_code == 404
+
+
+def test_remove_surface_refusals(client, monkeypatch):
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    assert client.delete(f"/api/rooms/{rid}/scan/surfaces/wall-9").status_code == 404
+    assert client.delete("/api/rooms/0123456789abcdef/scan/surfaces/wall-1").status_code == 404
+    # a slab's face is not a surface of its own: it goes with its countertop
+    assert client.delete(f"/api/rooms/{rid}/scan/surfaces/counter-1-edge").status_code == 400
+    assert client.get(f"/api/rooms/{rid}/scan").json() == room["scan"]
+
+
+def test_remove_surface_without_scan_404(client):
+    img, _ = syn.make_room()
+    bare = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")}).json()
+    assert client.delete(f"/api/rooms/{bare['id']}/scan/surfaces/floor").status_code == 404
+
+
+def test_remove_a_countertop_takes_its_faces(client, monkeypatch):
+    _, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    ids = [x["id"] for x in room["scan"]["surfaces"]]
+    assert {"counter-1", "counter-1-edge"} <= set(ids)
+    r = client.delete(f"/api/rooms/{rid}/scan/surfaces/counter-1")
+    assert r.status_code == 200, r.text
+    assert [x["id"] for x in r.json()["surfaces"]] == [i for i in ids if not i.startswith("counter-1")]
+
+
+def test_remove_a_box_face_takes_the_whole_box(client, monkeypatch):
+    s, room = _box_room(client, monkeypatch)
+    rid = room["id"]
+    block = _save_selection(client, rid, s.obj_axis >= 0, clad=True).json()
+    faces = [x["id"] for x in block["surfaces"] if x["group"] == "box-1"]
+    assert len(faces) == 3
+    r = client.delete(f"/api/rooms/{rid}/scan/surfaces/{faces[1]}")
+    assert r.status_code == 200, r.text
+    assert [x["id"] for x in r.json()["surfaces"]] == [x["id"] for x in block["surfaces"] if x["group"] != "box-1"]
+
+
+def test_removed_wall_can_be_drawn_again_and_is_logged(client, monkeypatch):
+    """Remove, then add by hand: the new wall takes the free id; the training log keeps
+    what was removed (the scan's mistake) beside the fixes."""
+    import json
+
+    from app import storage
+    from app.pipeline import scan
+
+    s, room = _scene_room(client, monkeypatch)
+    rid = room["id"]
+    wall = next(x for x in scan.load_scan(rid).surfaces if x.id == "wall-1")
+    click = _wall_click(s, wall.alpha)
+    assert client.delete(f"/api/rooms/{rid}/scan/surfaces/wall-1").status_code == 200
+
+    removed = sorted((storage.root() / "training" / rid / "removed").iterdir())
+    assert len(removed) == 1
+    meta = json.loads((removed[0] / "meta.json").read_text(encoding="utf-8"))
+    assert meta["surface_ids"] == ["wall-1"] and meta["kind"] == "wall" and meta["made_by"] == ["scan"]
+    assert (removed[0] / "wall-1.png").exists()
+    assert not list((storage.root() / "training").rglob("*.tmp"))
+
+    seg = client.post(f"/api/rooms/{rid}/segment", json={"points": [click], "labels": [1], "surface": "wall"}).json()
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+        "kind": "wall", "mask_id": seg["mask_id"], "quad": seg["quad"], "quad_width_mm": seg["quad_width_mm"]})
+    assert r.status_code == 200, r.text
+    assert sorted(x["id"] for x in r.json()["surfaces"]) == sorted(x["id"] for x in room["scan"]["surfaces"])
+
+
+def test_remove_surface_without_training_log(client, monkeypatch):
+    from app import storage
+
+    monkeypatch.setenv("MARBLE_TRAINING_LOG", "off")
+    _, room = _scene_room(client, monkeypatch)
+    assert client.delete(f"/api/rooms/{room['id']}/scan/surfaces/wall-1").status_code == 200
+    assert not (storage.root() / "training").exists()
+
+
+def _spy_on_the_band(monkeypatch):
+    from app import main
+
+    calls = []
+    real = main.band.retone
+
+    def spy(render, photo, label_map, tiled, codes):
+        out = real(render, photo, label_map, tiled, codes)
+        calls.append({"render": render.copy(), "out": out.copy(), "labels": label_map, "tiled": tiled.copy(),
+                      "codes": set(codes)})
+        return out
+
+    monkeypatch.setattr(main.band, "retone", spy)
+    return calls
+
+
+def test_the_room_view_re_tones_the_rim_around_objects(client, monkeypatch):
+    """With the band switched on, the last step of the room view: the rim of old surface around an
+    object is re-toned, and nothing away from objects changes."""
+    from app.pipeline import band
+    from app.pipeline.labels import FLOOR, OBJECT, WALL
+
+    from .test_room_scale import _dark_marble, _layer
+
+    _, room = _scene_room(client, monkeypatch, obj=(-1200.0, -400.0, 3000.0, 3600.0, 600.0))
+    calls = _spy_on_the_band(monkeypatch)
+    monkeypatch.setenv("MARBLE_BAND", "on")
+    r = client.post(f"/api/rooms/{room['id']}/compose",
+                    json={"layers": [_layer(_dark_marble(client)["id"], ["floor", "wall-1", "wall-2"])]})
+    assert r.status_code == 200, r.text
+    assert len(calls) == 1 and calls[0]["codes"] == {FLOOR, WALL}
+    c = calls[0]
+    obj = c["labels"] == OBJECT
+    changed = (c["out"] != c["render"]).any(-1)
+    assert changed.sum() > 200
+    d_out = cv2.distanceTransform((~obj).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    d_in = cv2.distanceTransform(obj.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    assert (d_out[changed & ~obj] <= band.RING_PX).all()
+    assert (d_in[changed & obj] <= band.INSIDE_PX + 1).all()
+
+
+def test_the_room_view_is_not_re_toned_by_default(client, monkeypatch):
+    from .test_room_scale import _dark_marble, _layer
+
+    _, room = _scene_room(client, monkeypatch, obj=(-1200.0, -400.0, 3000.0, 3600.0, 600.0))
+    calls = _spy_on_the_band(monkeypatch)
+    r = client.post(f"/api/rooms/{room['id']}/compose",
+                    json={"layers": [_layer(_dark_marble(client)["id"], ["floor", "wall-1", "wall-2"])]})
+    assert r.status_code == 200, r.text
+    assert calls == []

@@ -1,69 +1,96 @@
 # Marble Visualizer
 
-Shopkeepers upload photos of their marble slabs and tiles with the real size;
-customers pick a product, upload or take a photo of their room, and within a few
-seconds see it laid on the right surfaces (floor, walls or countertops) in correct
-perspective and real-world scale, with furniture and rugs left in front and clean,
-straight edges along cabinets and walls. A surface can be split into parts with
-different tiles (or none), and a wrong surface can be corrected with rough loops that
-the model snaps to the real edges.
+A platform for marble and tile sellers. Every seller has an account with its
+own catalogue and its own library of slabs; nobody else sees them. The admin
+sees every seller's uploads and edits, and everything the sellers upload goes
+into the training corpus.
+
+On the customer side, a customer uploads a room photo and sees a tile laid on
+the floor, the walls or a countertop in correct perspective and real-world
+scale, with furniture and rugs left in front and clean, straight edges along
+cabinets and walls. A surface can be split into parts with different tiles (or
+none), and a wrong surface can be corrected with rough loops that the model
+snaps to the real edges.
+
+`README.md` is the product, API, setup and environment reference; `CLAUDE.md`
+has the implementation notes; `AGENTS.md` is the short list of what is easy to
+get wrong.
 
 ## Using it
-**Shop page** (`/#shop`; the **shop icon** in the top bar of the customer page takes
-you there; asks for the shop key when `MARBLE_SHOP_KEY` is set and keeps it in that
-browser) – upload a straight, evenly lit photo of one slab or tile with:
+**Seller page** (`/#seller`; the **Sign in** link in the top bar leads there; a
+seller signs up at `/#login` and is active at once) - upload a straight, evenly
+lit photo of one slab or tile with:
 - its real size in mm (this sets how big the pattern appears in rooms),
 - its finish (polished / honed / matte),
-- **the sections it is offered for** – floor, wall and/or countertop (one tile can
-  be in more than one; the customers see it under each of them),
-- for a **countertop**, how its edge looks: the **thickness** (12–100 mm, the form
-  offers 20 / 30 / 40 / 60), the **overhang** (how far the slab reaches over its
-  base, 0–40 mm; it decides how deep the shadow under it falls) and the **edge
-  profile** (*eased* – a rounded, lit corner – or *square*). The thickness is
-  what the countertop's front face is drawn with.
+- **the sections it is offered for** - floor, wall and/or countertop (one tile
+  can be in more than one; it is listed under each of them),
+- for a **countertop**, how its edge looks: the **nominal thickness** (12-100 mm,
+  entered directly with -/+ controls in 1 mm steps and common presets), the
+  **overhang** (how far the slab reaches over its base, 0-40 mm, also entered
+  directly) and the **edge profile**: *square* (a crisp, sharp corner, the default
+  for new products), *eased* (the corners just softened - about a pixel in a room
+  photo), *bevel* (a 45° chamfer on top), *half bullnose* (a rounded top) or *full
+  bullnose* (a rounded front). A cross-section previews the choices, to scale. The
+  thickness is what the countertop's front face is drawn with; the room's own scale
+  is still an estimate until it is measured in the editor.
 
-The shop is told when a photo is too coarse to show its pattern (fewer pixels
+The seller is told when a photo is too coarse to show its pattern (fewer pixels
 than millimetres): the slab's detail is spread over the surface, and a bigger
 photo would show it better.
 
 Two ways to add it:
-- **Add to catalog** – the tile goes straight to the catalogue the customers see.
-- **Save to my tiles** – the tile is kept in the shop's own library (*My tiles*),
-  out of the customers' catalogue, to be used another time.
+- **Add to catalog** - the tile goes straight to the seller's own catalogue.
+- **Save to my tiles** - the tile is kept in the seller's own library (*My
+  tiles*), to be used another time.
 
-**My tiles** (the shop's library) is where the shop keeps its slabs for later:
-- **Add to catalog…** puts a saved tile into the catalogue (its details come up
-  first, so the same slab can be offered in another size); the catalogue gets its
-  own copy of the photo, so the saved tile stays as it is;
+**My tiles** is where the seller keeps its slabs for later:
+- **Add to catalog...** puts a saved tile into the catalogue (its details come up
+  first, so the same slab can be offered in another size); the catalogue gets
+  its own copy of the photo, so the saved tile stays as it is;
 - **Edit** changes what is stored (name, size, finish, sections, and the photo);
 - **Forget** removes it from the library (the catalogue keeps its own copy).
 
-**Catalog** (the products the customers see) has the same buttons:
-- **Edit** changes a product of the shop's own (name, size, finish, sections, and
-  the photo) – a customer's upload is shown too, but not changed;
-- **See it in a room** opens the customer view with that tile picked, so the shop
-  can put it in a room photo right away;
+**Catalog** (the products the seller offers) has the same buttons:
+- **Edit** changes a product of the seller's own (name, size, finish, sections,
+  and the photo);
+- **See it in a room** opens the customer view with that tile picked, so the
+  seller can put it in a room photo right away;
 - **Delete** removes it from the catalogue.
 
 **Section** (above the two lists) filters them: *All / Floor / Wall /
-Countertop*. A tile that is in more than one section is listed under each of them.
+Countertop*. A tile in more than one section is listed under each of them.
 
-**History** (the same page) says what the shop changed on its photos, newest first:
-a tile saved, changed, given a new photo, published to the catalogue or forgotten
-(with the photo it was about). Only the shop sees it.
+**History** (the same page) says what the seller changed on its photos, newest
+first: a tile saved, changed, given a new photo, published to the catalogue or
+forgotten (with the photo it was about). Only the seller sees it.
 
-The customers never see the library: only the shop page lists it. After a tile is
-added the form is empty again, and a reload does not bring the picture back (the
-browser would otherwise put the chosen file back into the input).
+**Your account** (the same page) holds the name, the shop's name and the
+password.
 
-**See it in your room** (the customer page at `/`, phone first)
-1. **Catalogue**: three tabs, *Floor tiles / Wall tiles / Countertops*. Each
-   product has *See it in my room*. *Try my own tile* takes a photo of the
-   customer's tile plus its size (presets 300×600, 600×600, 600×1200, 800×800 or
-   custom mm) and floor, wall or countertop; it is visible only in that browser session and to
-   the shop, never to other customers, and is not kept across visits.
-   A tile of the shop's can also be opened straight from the shop page (*See it
-   in a room*): the link `#tile=<id>` opens it in the room view.
+**Admin page** (`/#admin`; the admin's link in the top bar) - every seller, with
+what they have uploaded; every **room** (newest first: how many of its surfaces
+someone fixed by hand, how many fixes are logged, and whether it is in the
+benchmark - *Only rooms fixed by hand* narrows the list, *Open* opens the room);
+every product and every saved photo with whose it is; every edit any seller made;
+and the **training corpus**: what has been kept from the sellers, ready to be
+turned into a dataset. The admin can deactivate a seller, make one an admin, and
+reset a password.
+
+**This room is correct** (the admin only, under a room's *Fix a surface* / *New
+photo* buttons) saves the room, every surface as it is now, to the real-room
+benchmark (below, under the training log). Fix every wrong surface first: the
+benchmark trusts it completely. It shows how many rooms are saved, says when the
+room was fixed again after it was saved (*Save again*), and *Remove* takes it out.
+
+**Sign out** is at the right end of the top bar on every page while signed in (and
+in *Your account*).
+
+**The customer page** (at `/`, phone first)
+1. **Catalogue**: the tiles the customer uploaded themselves. *Try my own tile*
+   takes a photo of a tile plus its size (presets 300x600, 600x600, 600x1200,
+   800x800 or custom mm) and floor, wall or countertop; it is visible only in
+   that browser session and is not kept across visits. There is no public
+   catalogue any more: a product belongs to its seller.
 2. **Photo**: take one (phones open the camera) or upload one. The browser
    shrinks it to 1600 px on the long side; *Scanning your room…* finds the floor,
    walls, ceiling, countertops and everything standing in front of them.
@@ -72,7 +99,11 @@ browser would otherwise put the chosen file back into the input).
    product tray and the category tabs switch tile or category without uploading
    again; a floor tile and a wall tile (and a countertop slab) can be shown
    together, each removable. *Adjust* holds pattern, direction and joint width /
-   colour. *Download* saves the result; *New photo* starts over with another room.
+   colour. For a countertop it also shows the slab-edge controls: thickness,
+   overhang (in 5 mm steps, with presets) and the five corner profiles. Those are a
+  room-preview override; the
+   catalogue product keeps its own values. *Download* saves the result; *New
+   photo* starts over with another room.
 4. **Split into parts** (below the chips; pick one wall / countertop first when there are
    several): tap two points on the photo and the straight line through them splits the
    whole surface; draw as many lines as needed (2, 4, 6… parts). *Pick part* (or tap a part
@@ -138,7 +169,9 @@ browser would otherwise put the chosen file back into the input).
    to the automatic estimate.
 4. For exact tile size, click **Measure for exact size**, drag a line over
    something whose length you know (a tile edge, a door width) and type that
-   length. Or type the width of the yellow area directly.
+   length. Or type the width of the yellow area directly. In a room with a scan,
+   that size is the whole room's: every surface is drawn at the scale it gives
+   (the photo's own estimate of a room's size is often 15-30 % off).
 5. Pick a marble, pattern (straight / staggered / continuous slab), direction
    (straight / 90° / 45°) and joint width and colour. The result appears with a
    before/after slider and can be downloaded.
@@ -191,14 +224,19 @@ recommended; the editor says so, and the result screen points at it.
    largest wall's base line from its corner; countertop rows run along the front
    edge. Gravity (which way wall columns run) comes from the floor plane, else the
    ceiling, else the corner line of two walls.
-7. **Lighting** – an intrinsic decomposition (Careaga & Aksoy, ordinal shading +
-   colorful diffuse pipeline, `compphoto/Intrinsic`, weights v2.1, fp16 at 1024 px
-   on the long side) splits the photo into albedo (the old tiles, grout, paint
-   colour) and diffuse shading (shadows, darker corners, window light). Only the
-   shading is kept, for every later render of the room.
+7. **Lighting** — an intrinsic decomposition splits the photo into albedo (the old
+   tiles, grout, paint colour) and diffuse shading (shadows, darker corners, window
+   light); only the shading is kept, for every later render of the room. The model
+   is **Marigold IID Lighting v1.1** (`prs-eth/marigold-iid-lighting-v1-1`, through
+   `diffusers`, fp16, ~2 s per photo on a laptop GPU; CreativeML Open RAIL++-M), on
+   by default. `MARBLE_INTRINSIC=off` (or the model failing to load) lights the tile
+   from the photo's luminance blurred in real-world millimetres instead.
+   `scripts/compare_intrinsic.py` renders a room with and without the model.
 
 Results are cached in `storage/scans/{room}/` (`scan.json` with each surface's quad,
-split lines and part tiles, `labels.png`, one alpha PNG per surface, `shading.npy`). A
+split lines and part tiles, `labels.png`, one alpha PNG per surface, and `shading.npy`
++ `shading.json` - the lighting and the model that made it; a map from another
+model than today's is ignored, and `scripts/relight_rooms.py` recomputes them). A
 tile switch only re-renders (**compose**): every chosen surface is rendered with its
 layer's product and look into one image (floor, then walls, then countertops). Before
 rendering, each surface's outline is **straightened** (`pipeline/straighten.py`): long,
@@ -220,19 +258,38 @@ as a slab rather than a decal:
   the whole arm left the band's top edge wandering up to 17 px below the seam – the
   wobbly line along a worktop);
 - the **band** is the slab's thickness below the seam, and the thickness is the
-  **product's**: the scan keeps the geometry of the seam and the band is computed when
-  the room is composed, so the same room can be shown with a 20 mm and a 40 mm slab
-  without being scanned again;
+  **product's**: the scan keeps the geometry of the seam and the slab is built when the
+  room is composed (`pipeline/countertop.py`), so the same room can be shown with a
+  20 mm and a 60 mm slab without being scanned again. The face covers the cabinet
+  behind it; only what stands in front of it (by its depth) keeps its pixels. A slab
+  thinner than the photo's own edge sits on the platform: the old edge shows below it;
+- the **overhang**: 20 mm is the photo's own front edge. A bigger one moves the slab's
+  front out by the difference (the top fills the strip in front of the old edge); a
+  smaller one keeps the edge (the photo cannot show what is under it) and only
+  shortens the shadow under the slab;
+- the **profile** is a cross-section: every pixel's view ray meets the slab's profile,
+  and the light follows the turning surface - a bevel's bright strip, a bullnose's
+  rounding, a full bullnose's darker underside;
 - the face is **lit a shade darker** than the top it belongs to (every surface is lit
-  to its own median, so a face and its top would otherwise end up the same tone), the
-  top corner **catches the light**, a **hairline** sits under the slab and it casts a
-  **shadow** on the base below (deeper with the overhang);
+  to its own median, so a face and its top would otherwise end up the same tone), a
+  **hairline** sits under the slab and it casts a **shadow** on the base below (deeper
+  with the overhang);
 - where two arms of a worktop meet, the corner is drawn: a **crease** where the
   material wraps around it (the inside corner of an L), a **lit corner** where the two
   faces stand away from each other (the tip of a peninsula).
 
-`MARBLE_SLAB_EDGE=on` turns this on; it is off by default until the side-by-side
-with the reference island is signed off (`docs/acceptance-countertop.md`).
+The slab edge is on by default. `MARBLE_SLAB_EDGE=off` is the explicit rollback
+switch. The slab face's top and bottom boundaries are anti-aliased so a straight
+geometric seam does not become a jagged raster edge. The measurements and the
+side-by-side acceptance are in `docs/acceptance-countertop.md`.
+
+An **L-shaped worktop** is one top with a front face per arm; each face keeps to its
+own arm, and the arms end at their corner. The worktops the label model did not name
+(it calls a concrete worktop "shelf") are found in the room, but only among the
+objects a worktop is mistaken for - never a basin, a toilet or a stove, whatever
+their height. Rooms scanned before these fixes (`scan_version` below 3) can be
+scanned again with `cd backend && .venv/Scripts/python scripts/rescan_rooms.py --run`
+(a dry run without `--run`; the rooms a customer worked on are left alone).
 
 The texture is sampled **anisotropically** by default (`MARBLE_MIP=aniso`): the blur
 level comes from the *minor* axis of a pixel's footprint and the texture is sampled
@@ -276,13 +333,15 @@ the customer gets the manual editor.
    real size with random flips and slight brightness changes, plus anti-aliased
    grout joints (straight / staggered), or blended into a seamless continuous slab.
 4. **Render** – every masked pixel is mapped back onto the plane and samples the
-   texture with mip-mapping (no moiré in the distance). The original lighting comes
-   from the room's cached intrinsic shading: normalised to the surface's median,
-   cleared of dark/bright lines thinner than 30 mm on the plane (old grout the
-   decomposition took for shading), lightly blurred (two grout widths) and
-   clipped to 0.3–1.6; so shadows keep their edges and the old pattern stays out.
-   Rooms without it (no model, or uploaded before) use the photo's luminance
-   blurred at about one tile size *in real-world mm* instead. Where the tile covers
+   texture with mip-mapping (no moiré in the distance). By default the lighting
+   comes from the old surface's luminance, low-pass filtered on the surface plane
+   at about one tile size *in real-world mm* and normalised to the surface's
+   median. With the lighting model (on by default), its cached diffuse
+   shading replaces that fallback: it is cleared of dark/bright lines thinner
+   than 30 mm on the plane (old grout the decomposition took for shading),
+   lightly blurred (two grout widths) and clipped to 0.3–1.6, so shadows keep
+   their edges and the old pattern stays out. With `MARBLE_INTRINSIC=off`, any
+   cached model shading is ignored too. Where the tile covers
    an object the user added to the surface (a rug or board tiled over), the lighting
    is filled in from the surface around it, so the object does not show through.
    Polished marble gets a soft reflection.
@@ -294,6 +353,7 @@ floor), but the absolute scale ~16 % small – single-photo metric depth is the
 weakest link. One measurement in the UI removes that error.
 
 ## Run (development)
+
 Backend (Python 3.12):
 ```
 cd backend
@@ -305,29 +365,48 @@ uv pip install --python .venv transformers huggingface_hub
 uv pip install --python .venv --no-build-isolation "git+https://github.com/facebookresearch/sam2.git"
 # optional metric geometry (recommended): real tile scale and plane orientation
 uv pip install --python .venv "git+https://github.com/microsoft/MoGe.git"
-# optional intrinsic shading (recommended): room lighting without the old surface's pattern.
-# Its own deps minus opencv-python (opencv-python-headless provides cv2), then the
-# three git packages without theirs:
-# ACADEMIC USE ONLY (see "Model licences" below); MARBLE_INTRINSIC=off turns it off.
-uv pip install --python .venv "timm==1.0.30" antialiased_cnns kornia scikit-image imageio beautifulsoup4 gdown matplotlib tqdm requests scipy
-uv pip install --python .venv --no-deps "intrinsic @ git+https://github.com/compphoto/Intrinsic@1a93aaf" "altered_midas @ git+https://github.com/CCareaga/MiDaS@fb51e3a" "chrislib @ git+https://github.com/CCareaga/chrislib@9a4c63f"
 .venv/Scripts/python -m uvicorn app.main:app --reload --port 8000
 ```
+
+**The admin account** (the one that owns the rows from before the sellers
+existed, and that sees every seller's):
+```
+cd backend
+.venv/Scripts/python scripts/create_admin.py --email admin@company.com --password "..."
+```
+The password can also come from `MARBLE_ADMIN_PASSWORD` (safer: a password on
+the command line is visible in the process list) or be typed with `--prompt`.
+The script also gives the admin the products, tiles and history that existed
+before the sellers did; they are the admin's, and nobody else sees them. It is
+idempotent: `--force` resets the password of an account that already exists.
+
+The sellers sign themselves up at `/#login`.
+
+**The settings file** (`.env.local` in the repository root, gitignored): the app
+reads it when it starts, so a developer's own secrets do not have to be typed
+into every shell. It holds `KEY=VALUE` lines:
+
+```
+MARBLE_ADMIN_EMAIL=admin@example.com
+MARBLE_ADMIN_PASSWORD=...
+```
+
+What the shell already says wins - the file only fills in what is missing. The
+admin's email and password are read from it, so
+`.venv/Scripts/python scripts/create_admin.py` needs no arguments at all.
+
 Model downloads (first use only): MoGe-2 ViT-L ~1.3 GB (Hugging Face cache; about
 a minute and a half to load the first time), OneFormer Swin-L ~0.9 GB
 (SegFormer-B5 ~340 MB only if it is chosen or OneFormer fails), SAM 2.1
 small ~180 MB. The label model needs only `transformers` (installed above). The
-intrinsic decomposition's five networks (v2.1) are ~1.7 GB in the torch hub cache
-(`~/.cache/torch/hub/checkpoints/stage_*_v21.pt`, from the repo's GitHub
-releases); their backbones are built locally (torchvision / timm), not with
-`torch.hub.load`. ~10 s to load, ~0.9 GB of GPU memory in fp16, ~1.7 GB at peak.
+Marigold lighting model is ~2 GB in the Hugging Face cache (downloaded on the first
+upload, through `diffusers` from `requirements-ml.txt`).
 
 Model licences (checked 2026-10-28 from the LICENSE files / Hugging Face model cards):
-- **Intrinsic decomposition (compphoto/Intrinsic code and weights): academic use only**
-  ("This software is for academic use only … The methods implemented as a part of this
-  software may be covered under patents or patent applications"). It is **not cleared
-  for commercial use**; `MARBLE_INTRINSIC=off` (or not installing it) restores the
-  blurred-photo shading. Its helper `altered_midas` (a MiDaS fork) is MIT.
+- **Marigold IID Lighting v1.1** (`prs-eth/marigold-iid-lighting-v1-1`, the default
+  lighting model): CreativeML Open RAIL++-M - commercial use is allowed, under the
+  licence's use-based restrictions (which must be passed on to whoever receives the
+  model). Check the model card's licence before a commercial deploy.
 - SegFormer-B5 (`nvidia/segformer-*`, only the fallback / opt-in label model): NVIDIA
   Source Code License for SegFormer – non-commercial ("research or evaluation purposes
   only").
@@ -338,13 +417,13 @@ Model licences (checked 2026-10-28 from the LICENSE files / Hugging Face model c
   says only "other"; not checked further.
 
 Speed on a warm server (RTX 4050 laptop, 6 GB; `backend/scripts/bench_scan.py`,
-1600 px photos, with the depth gate): upload → first finished result 1.8–5.0 s
-(target < 10 s; labels ~0.22 s of it), tile switch 0.5–2.2 s (target < 3 s). The
-intrinsic shading adds 0.9–1.2 s to the upload and ~0.1–0.2 s to a surface's first
-render; its lighting is then cached in process, so tile switches skip it (2026-10-28,
-same machine: first result 2.1–6.7 s without it, 3.2–8.1 s with it; switch 0.7–2.8 s
-without, 0.6–2.3 s with). The first upload after a server start also
-loads the models (~15–20 s once downloaded, ~10 s more for the intrinsic networks).
+1600 px photos, with the depth gate; measured 2026-10-28 with the earlier lighting
+model): upload → first finished result 1.8–5.0 s (target < 10 s; labels ~0.22 s of
+it), tile switch 0.5–2.2 s (target < 3 s). The Marigold lighting adds ~1.5–2 s to the
+upload (2026-11-27: 162 rooms relit in 325 s) and ~0.1–0.2 s to a surface's first
+render; its lighting is then cached in process, so tile switches skip it. The first
+upload after a server start also loads the models (~15–20 s once downloaded, plus
+Marigold's own load).
 
 Benchmark: start a server with its log in a file (in the background as here, or
 in a second terminal), then run the script on photos:
@@ -357,7 +436,7 @@ mkdir -p storage/bench
 It prints per-stage times (geometry, labels, planes, objects, alphas, quads,
 shading, compose), upload → first result and tile-switch time, and writes `bench.json`,
 `bench.md` and every composite to `storage/bench/<timestamp>/`. It adds three
-"bench tile" products to the server's catalogue (set `MARBLE_STORAGE` for the
+"bench tile" products to the server's storage (set `MARBLE_STORAGE` for the
 server to keep them out of your dev data). `scripts/make_scenes.py` re-renders
 the synthetic sample rooms.
 
@@ -380,18 +459,37 @@ expectations come from the backend itself:
 `frontend/src/__fixtures__/parity.json` (rerun it after changing any backend
 maths, and the frontend test points at what moved).
 
-The render path is guarded the same way: `backend/tests/reference/` holds what it
-produced before the slab-edge work, and `tests/test_reference.py` compares it
-pixel by pixel. Re-freeze it after a deliberate change with
+The render path is guarded the same way: `backend/tests/reference/` holds the
+ordinary render, and a folder per variant (`tests/render_cases.VARIANTS`: the eased
+and half-bullnose profiles, a thick slab with an overhang, and `edge-off`, the
+explicit edge-lighting rollback) the same scenes rendered that way.
+`tests/test_reference.py` compares them pixel by pixel.
+Re-freeze them after a deliberate change with
 `cd backend && .venv/Scripts/python scripts/freeze_reference.py --update` (the
 test tells you when it differs, and by how many pixels).
 
 Env vars:
-- `MARBLE_SHOP_KEY` – the shop key. When set, listing every product
-  (`?all=true`), shop uploads and deletes need it in the `X-Shop-Key` header (403
-  otherwise); customer uploads and their own listing stay open. Unset = open (dev;
-  the server logs a warning at startup). Set it in production;
-- `MARBLE_STORAGE` – data folder (default `backend/storage`);
+- `MARBLE_ENV_FILE` - a settings file to read instead of the repository's
+  `.env.local` (a deployment keeps its own outside the repository);
+- `MARBLE_ALLOWED_ORIGINS` - the origins the API answers to, comma separated.
+  The app and its API are one origin, so nothing is needed by default; a
+  frontend served from somewhere else lists its origin here. A wildcard is not
+  possible: the browser refuses credentials with one, and the session travels
+  in a cookie;
+- `MARBLE_SECURE_COOKIES` - `1` marks the session cookies `Secure` (production
+  behind TLS), `0` never does, `auto` (the default) only over https;
+- `MARBLE_PBKDF2_ROUNDS` - the rounds the passwords are hashed with (600000 by
+  default; a test lowers them);
+- `MARBLE_LOGIN_LIMIT`, `MARBLE_LOGIN_WINDOW`, `MARBLE_LOGIN_ACCOUNT_LIMIT`,
+  `MARBLE_SIGNUP_LIMIT`, `MARBLE_SIGNUP_WINDOW` - the rate limits on signing in
+  and signing up (per caller and per account);
+- `MARBLE_STORAGE` - data folder (default `backend/storage`);
+- `MARBLE_SELLER_TRAINING_LOG=off` - stop collecting the sellers' training
+  corpus (their uploads, their photo revisions and their edits). Default on:
+  the corpus is the material a model would be trained on;
+- `MARBLE_AUDIT_ADMIN`, `MARBLE_AUDIT_ADMIN_PASSWORD` - the account
+  `scripts/audit_isolation.py` uses to check the admin's view (it checks the
+  sellers' isolation without one);
 - `MARBLE_SEGMENTER=classic` – skip SAM 2 (clicks and object outlines use the
   classical path); `MARBLE_SAM_MODEL` (default `facebook/sam2.1-hiera-small`);
 - `MARBLE_GEOMETRY=classic` – skip MoGe-2 (this also turns the room scan off);
@@ -405,15 +503,28 @@ Env vars:
   previous default; other SegFormer ADE20K checkpoints work too). If the chosen
   model fails to load or to label a small test image, SegFormer-B5 is used (with a
   warning in the log).
-- `MARBLE_INTRINSIC=off` – skip the intrinsic decomposition (renders light the tile
-  from the blurred photo instead); `MARBLE_INTRINSIC_WEIGHTS` – the release passed
-  to `intrinsic.pipeline.load_models` (default `v2.1`).
-- `MARBLE_SLAB_EDGE=on` – the slab-edge rendering (a countertop's front face reads
-  as a slab: its own tone, a highlight on the top corner, the crease where two
-  arms meet, a contact shadow on the base below). **Off by default** until the
-  side-by-side with the reference island is signed off
-  (`docs/acceptance-countertop.md`); the numbers are in there, the judgement is
-  yours;
+- `MARBLE_INTRINSIC` – light the tile with the Marigold lighting model's shading; **on
+  by default** (`auto`). `off`: new uploads do not create model shading and any cached
+  `shading.npy` is ignored, so the tile is lit from the blurred photo instead. A
+  room's cached shading records the model that made it (`shading.json`); one made by
+  an earlier model is ignored until `scripts/relight_rooms.py` recomputes it.
+- `MARBLE_PRELOAD` – load the models (MoGe, the label model, SAM 2, Marigold) when the
+  server starts, in the background, so the first upload does not wait for them
+  (about 30 s). **On by default**; `off` loads each on first use (the tests set it).
+- `MARBLE_MOGE_PARK` – keep MoGe-2 on the CPU between photos and move it to the GPU
+  only while it runs (about 1 s per photo). **On by default**: on a 6 GB GPU the
+  four models did not fit together, the driver paged GPU memory into system RAM and
+  Marigold took 16-90 s per photo instead of 2.5 s. `off` keeps MoGe on the GPU (a
+  larger card). Marigold's text encoder leaves the GPU too, once the fixed empty
+  prompt is embedded (the output is identical).
+- `MARBLE_SLAB_EDGE` – the slab-edge rendering (a countertop's front face reads
+  as a slab: its own tone, the profile's light, the crease where two arms
+  meet, a contact shadow on the base below). **On by default**; set it to `off`
+  only as an explicit rollback. The acceptance measurements are in
+  `docs/acceptance-countertop.md`;
+- `MARBLE_BAND` – off by default; `MARBLE_BAND=on` re-tones the rim of old surface
+  around objects in the room view to the new tile (experimental: it can roughen
+  edges that were clean, see `docs/acceptance-edges.md`);
 - `MARBLE_GLOSS` – the soft reflection: `on` (default) is the finish's own
   strength, `off` is none, a number in [0, 1] is a multiplier of it;
 - `MARBLE_SHADING_MODE` – how the room's light is applied to the tile: `full`
@@ -443,6 +554,9 @@ Env vars:
 - `MARBLE_EDGE_REFINE=off` – plain 1 px safety cut around objects on floors / walls
   (default on: the cut follows the photo's edges and thin tile slivers next to objects
   are dropped).
+- `MARBLE_EDGE_TRUST=off` – reserved (`pipeline/edges.py`). Nothing reads it yet: the two
+  rules it was made for (moving an object's outline onto the photo's edge, dropping the
+  safety ring there) were measured and parked, see `docs/acceptance-edges.md`.
 - `MARBLE_TRAINING_LOG=off` – stop collecting fine-tuning data. Default on: each
   room's automatic scan is copied once to `storage/training/{room_id}/auto/`, and every
   "Fix a surface" writes `storage/training/{room_id}/fixes/{time}-{surface}-{n}/`
@@ -460,24 +574,49 @@ Env vars:
   the app's 6 codes, edges weighted up; held-out rooms scored before and after, in
   `report.json`) and saves to `storage/models/<family>-finetuned-<time>/`; point
   `MARBLE_LABEL_MODEL` at that folder to use it. Needs ≥ 100 fixes by default.
+- **The real-room benchmark** (`backend/scripts/benchmark.py`) is the judge of any such
+  change. A room whose every surface a person corrected in the editor is frozen as
+  ground truth, in `storage/benchmark/`: signed in as the admin, open the room (the
+  admin page's **Rooms** list shows every room, what was fixed by hand and whether it
+  is in the benchmark), press **This room is correct** under the room (it says when the room was fixed again after it was saved,
+  and can save it again or remove it), or run `--add <room>`. `--run` scans each photo as
+  an upload does, in memory, and scores it per kind: IoU, missed surface, extra tile,
+  the outline's F-score, and tile on objects. It also charges each wrong pixel to the
+  label model (its own code was already wrong there) or to the steps after it.
+  `--compare A.json B.json` gives the difference between two runs, for example with
+  and without a fine-tuned `MARBLE_LABEL_MODEL`. Train the label model only where
+  the benchmark charges the errors to it.
 
-The models run on CUDA when available (the label and intrinsic models in fp16) and
-on the CPU otherwise (slow, no 10 s promise); when the GPU runs out of memory the
-label and intrinsic models retry once and then process that photo on the CPU (the
-next photo uses the GPU again).
+The models run on CUDA when available (the label model and the lighting model in
+fp16) and on the CPU otherwise (slow, no 10 s promise). The server loads all four at
+startup, in the background (`MARBLE_PRELOAD`, ~30 s), so the first upload does not
+wait for them. On a 6 GB GPU they only fit because MoGe-2 waits on the CPU between
+photos (`MARBLE_MOGE_PARK`) and Marigold's text encoder leaves the GPU once it has
+embedded its empty prompt: past the card's memory, Windows pages it into system RAM
+without an error and Marigold goes from ~2.5 s to 16-90 s per photo. When the GPU
+runs out of memory while labelling, the label model retries once and then labels
+that photo on the CPU (the next photo uses the GPU again); a lighting model that
+cannot be loaded on the GPU stays on the CPU until the server restarts.
 
 ## Project layout
 ```
+backend/app/__init__.py          the settings file (.env.local), read before any module
 backend/app/main.py              FastAPI endpoints, serves /files and frontend/dist
-backend/app/models.py            SQLModel tables (Marble, SavedTile, Event, Room) + tiny SQLite migration
-backend/app/storage.py           local file storage under backend/storage
+backend/app/accounts.py          the accounts: signup, login, logout, the profile
+backend/app/auth.py              passwords, sessions, and who may see what
+backend/app/catalogue.py         the catalogues: the sellers' products, libraries, the admin's views
+backend/app/seller_training.py   the sellers' training corpus (uploads, revisions, edits)
+backend/app/models.py            SQLModel tables (Marble, SavedTile, Event, Room, User, AuthSession) + tiny SQLite migration
+backend/app/storage.py           local file storage under backend/storage (a BlobStore, so it can move to a bucket)
+backend/app/training.py          the training-data log of the room scans and the hand fixes
+backend/app/benchmark.py         the real-room benchmark's rooms (a corrected room frozen as ground truth)
 backend/app/pipeline/segment.py  SAM 2 / classical click segmentation
 backend/app/pipeline/lasso.py    loop edits of a selection (redraw / add / cut): SAM 2 + GrabCut inside the loop
 backend/app/pipeline/partition.py  split lines -> parts of a surface, anti-aliased part alphas
 backend/app/pipeline/straighten.py straight, clean surface edges at render time (snapped to the photo's lines)
 backend/app/pipeline/depth.py    MoGe-2 metric point map per room (optional)
 backend/app/pipeline/labels.py   OneFormer / Mask2Former / SegFormer labels -> floor/wall/ceiling/countertop/object (optional)
-backend/app/pipeline/intrinsic.py intrinsic decomposition -> room shading map, cached per room (optional)
+backend/app/pipeline/intrinsic.py intrinsic decomposition (Marigold) -> room shading map
 backend/app/pipeline/layout.py   room planes (floor, ceiling, walls, countertops) from labels + points
 backend/app/pipeline/objects.py  object outlines at full resolution (SAM 2 + GrabCut)
 backend/app/pipeline/coverage.py per-surface alphas: straight seams, objects cut out
@@ -487,16 +626,30 @@ backend/app/pipeline/geometry.py surface plane estimation, homographies, quad va
 backend/app/pipeline/config.py   the MARBLE_* switches and the slab edge's constants
 backend/app/pipeline/texture.py  slab photo -> tiled texture at real scale
 backend/app/pipeline/render.py   texture onto the masked surface with lighting
+backend/app/pipeline/band.py     the rim of old surface around objects, re-toned to the new tile (last step of compose)
 backend/app/pipeline/sharpness.py how sharp is the tile, against the slab's own texture
 backend/scripts/bench_scan.py    timing benchmark through the API (see above)
+backend/scripts/compare_foldings.py  the two ways of folding the labeller's classes, side by side
+backend/scripts/compare_intrinsic.py  side-by-side model vs license-safe fallback comparison
+backend/scripts/create_admin.py  the admin account, and the rows it takes over
+backend/scripts/audit_isolation.py  walks the API as one seller with another seller's ids
+backend/scripts/export_seller_dataset.py  the sellers' corpus as a dataset
+backend/scripts/export_training.py  the room fixes as a fine-tuning dataset
+backend/scripts/finetune_labeler.py  fine-tunes the label model on that dataset
+backend/scripts/benchmark.py     the scan against rooms a person corrected, per stage
 backend/scripts/freeze_reference.py  the reference renders: what the render path produces today
 backend/scripts/diagnose_top.py    the countertop: how straight is its edge, how thick is its band,
                                    and how sharp is the tile on it (against the slab's own texture)
+backend/scripts/band_acceptance.py  the rim around objects in the room view, off and on, on real rooms:
+                                   the old surface left in it, and a 4x crop pair per object
 backend/scripts/make_scenes.py   renders samples/rooms/scene_*.jpg
 backend/scripts/make_parity.py  the backend's maths as fixtures for the browser's tests
-backend/scripts/compare_foldings.py  the two ways of folding the labeller's classes, side by side
-frontend/src/pages/              Catalogue, RoomView (result, split mode, room link), Visualize (manual editor), ShopUpload
-frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm
+frontend/src/pages/              Catalogue (the customer's own tiles), RoomView (result, split mode, room link),
+                                 Visualize (manual editor), Login, SellerConsole, Admin
+frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm, EdgeProfilePreview, ProfilePanel, BenchmarkButton
+frontend/src/auth.tsx            the signed-in account (the session is an httpOnly cookie)
+frontend/src/App.tsx              the pages, by their hash: #seller, #admin, #login, #room=…, #tile=…
+frontend/src/api.ts              every call to the API
 frontend/src/homography.ts       browser twin of geometry.py for the live grid
 frontend/src/scale.ts           image px per screen px (the canvas may have no layout)
 frontend/src/restore.ts         the room link and what it reopens with
@@ -511,30 +664,53 @@ docs/acceptance-countertop.md    the countertop's acceptance: the numbers, on th
 ## API
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop; default all three), `source` (`shop` / `customer`), `session_id` (required for customer tiles); `thickness_mm` (12–100, default 20), `overhang_mm` (0–40, default 20) and `edge_profile` (`square` / `eased`, default `eased`) say how the slab's edge looks; `source=shop` needs the shop key (`X-Shop-Key`, when `MARBLE_SHOP_KEY` is set) |
-| GET | `/api/marbles` | shop products; `?session_id=` adds that session's own tiles; `?all=true` everything (shop view; shop key) |
-| GET | `/api/marbles/{id}` | one product, by its id (the ids are random: the way a photo's URL works) |
-| PUT | `/api/marbles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?, thickness_mm?, overhang_mm?, edge_profile?}` → change a product of the shop's own (shop key) |
-| POST | `/api/marbles/{id}/photo` | multipart: image → a new photo for a product (the old one goes; shop key) |
-| DELETE | `/api/marbles/{id}` | remove a product (shop key) |
-| GET | `/api/shop/tiles` | the shop's own tiles (its library, not the customers' catalogue; shop key) |
-| POST | `/api/shop/tiles` | multipart: image, name, width_mm, height_mm, finish, surfaces, thickness_mm, overhang_mm, edge_profile → a saved tile (shop key) |
-| PUT | `/api/shop/tiles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?, thickness_mm?, overhang_mm?, edge_profile?}` → change a saved tile (shop key) |
-| POST | `/api/shop/tiles/{id}/photo` | multipart: image → a new photo for a saved tile (the old one goes; shop key) |
-| POST | `/api/shop/tiles/{id}/publish` | the same fields as the PUT, optional → a catalogue product (its own copy of the photo; shop key) |
-| DELETE | `/api/shop/tiles/{id}` | forget a saved tile (shop key) |
-| GET | `/api/shop/history` | what the shop changed on its photos, newest first (shop key) |
-| POST | `/api/rooms` | multipart: image → `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the intrinsic shading when installed); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
+| POST | `/api/auth/signup` | `{email, password, display_name?, shop_name?}` -> a seller account, signed in (the session is an httpOnly cookie) |
+| POST | `/api/auth/login` | `{email, password}` -> the account, signed in (the same answer for a wrong email and a wrong password) |
+| POST | `/api/auth/logout` | end the session at once |
+| GET | `/api/auth/me` | the signed-in account (401 when nobody is signed in) |
+| PATCH | `/api/auth/me` | `{display_name?, shop_name?}` -> the account |
+| POST | `/api/auth/me/password` | `{current_password, new_password}` -> the password is changed and the other sessions end |
+| GET | `/api/marbles` | the products the caller may use: their own catalogue (a seller) or the tiles they uploaded (a customer). There is no public catalogue |
+| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop), `thickness_mm` (12-100, default 20), `overhang_mm` (0-40, default 20) and `edge_profile` (`square` / `eased` / `bevel` / `half_bullnose` / `full_bullnose`, default `square`) -> a product of the caller's own catalogue, or a customer's own tile |
+| GET | `/api/marbles/{id}` | one product, if the caller may see it (404 otherwise) |
+| PUT | `/api/marbles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?, thickness_mm?, overhang_mm?, edge_profile?}` -> change a product of the caller's own |
+| POST | `/api/marbles/{id}/photo` | multipart: image -> a new photo for a product of the caller's own (the old one goes) |
+| DELETE | `/api/marbles/{id}` | remove a product of the caller's own |
+| GET | `/api/seller/tiles` | the caller's own library (nobody else sees it) |
+| POST | `/api/seller/tiles` | multipart: the same fields -> a tile in the caller's own library |
+| GET | `/api/seller/tiles/{id}` | one tile of the caller's own library |
+| PUT | `/api/seller/tiles/{id}` | change a tile of the caller's own library |
+| POST | `/api/seller/tiles/{id}/photo` | a new photo for a tile of the caller's own library |
+| DELETE | `/api/seller/tiles/{id}` | forget a tile of the caller's own library |
+| POST | `/api/seller/tiles/{id}/publish` | the same fields, optional -> a product in the caller's own catalogue (the photo is copied) |
+| GET | `/api/seller/history` | what the caller changed on their own photos (newest first) |
+| GET | `/api/admin/sellers` | every account, with what each has uploaded (admin only) |
+| PATCH | `/api/admin/sellers/{id}` | `{role?, is_active?, display_name?, shop_name?}` (admin only) |
+| POST | `/api/admin/sellers/{id}/reset-password` | `{password}` (admin only) |
+| GET | `/api/admin/marbles` | every seller's products, `?seller_id=` to pick one (admin only) |
+| GET | `/api/admin/tiles` | every seller's saved photos (admin only) |
+| GET | `/api/admin/history` | every seller's edits (admin only) |
+| GET | `/api/admin/training` | what the training corpus holds (admin only) |
+| GET | `/api/admin/rooms` | every room, newest first (`limit`, default 200): `rooms` [{`id`, `image_url`, `created_at`, `scan_status`, `surfaces`, `hand_surfaces`, `fixes`, `in_benchmark`, `changed_since`}], `total`, `benchmark_rooms` (admin only) |
+| GET | `/api/admin/benchmark/{room_id}` | whether the room is in the real-room benchmark: `in_benchmark`, `frozen_at`, `hand_surfaces`, `rooms` (how many), `changed_since` (fixed again after it was saved) (admin only) |
+| POST | `/api/admin/benchmark/{room_id}` | "This room is correct": save the room's surfaces, as they are now, as ground truth (again replaces); the same answer (admin only) |
+| DELETE | `/api/admin/benchmark/{room_id}` | take the room out of the benchmark (admin only) |
+| POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
 | GET | `/api/rooms/{id}` | the room (photo, size) with its current scan: reopening a room from its link |
-| GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`…, `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
-| POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?}]}` (1–3 layers, each surface in one layer; a countertop brings its front edge) → `image_url`; 409 without a scan, 400 if the product is not offered for a surface |
-| POST | `/api/rooms/{id}/scan/surfaces` | `{kind, mask_id, quad, quad_width_mm, quad_height_mm?, replaces?}`: add a hand-selected surface (from `/segment`) to the scan, or replace one of the same kind; cut against the scan's objects → the new scan |
-| POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` → mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback` / `manual`), `focal_px` |
-| POST | `/api/rooms/{id}/segment/loop` | `{polygon, mode: redraw/add/cut, base_mask_id?, surface, snap?}` (`snap: false` = apply the shape exactly): edit a selection with a rough loop (add / cut need `base_mask_id`) → the same answer as `/segment`; the new mask records its parent, so the save knows what was added / cut |
-| POST | `/api/rooms/{id}/segment/edge` | `{line: [x1, y1, x2, y2], base_mask_id, surface}`: the Edge tool – beside the drawn segment the selection's edge is made exactly straight (past the line trimmed up to 6 % of the photo's short side, gaps up to it filled up to 3 %, the side with more of the selection kept) → the same answer as `/segment`; 400 for a line too short or far from the selection, 422 if nothing changed. What it fills is kept at save like an add |
-| PUT | `/api/rooms/{id}/scan/surfaces/{surface_id}/splits` | `{lines: [[x1, y1, x2, y2]…] (≤ 12), parts: {key: marble_id \| null}}`: split a surface with straight lines into parts (key: one `+`/`-` per line, the side of each line) and set each part's tile (null = none; unlisted = the layer's) → the new scan |
+| GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`..., `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
+| POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?, thickness_mm?, overhang_mm?, edge_profile?}]}` (1-3 layers, each surface in one layer; a countertop brings its front edge; the optional edge fields are a room-preview override) -> `image_url`; 409 without a scan, 400 if the product is not offered for a surface or the caller may not use it |
+| POST | `/api/rooms/{id}/scan/surfaces` | `{kind, mask_id, quad, quad_width_mm, quad_height_mm?, replaces?, clad?, width_set?}`: add a hand-selected surface (from `/segment`) to the scan, or replace one of the same kind; cut against the scan's objects -> the new scan. `width_set: true`: the customer typed or measured `quad_width_mm`, and it sets the scale of the whole room (every surface is drawn with it; 400 when it is more than 5 times, or less than a fifth of, what the photo shows); without it the width is the editor's own estimate and the surface is saved at the room's measure. `clad: true` (walls only): the selection is an object (a box, a pillar) and is saved as one surface per face, each on its own plane from the depth points, grouped as one "Box N" (each surface's `group`); replacing any face replaces the whole object. The response adds `clad: {group, faces}`, or `{faces: 1, reason: "one_plane" \| "no_depth"}` when it was saved as one surface |
+| POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` -> mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback` / `manual`), `focal_px` |
+| POST | `/api/rooms/{id}/segment/loop` | `{polygon, mode: redraw/add/cut, base_mask_id?, surface, snap?}` (`snap: false` = apply the shape exactly): edit a selection with a rough loop (add / cut need `base_mask_id`) -> the same answer as `/segment`; the new mask records its parent, so the save knows what was added / cut |
+| POST | `/api/rooms/{id}/segment/edge` | `{line: [x1, y1, x2, y2], base_mask_id, surface}`: the Edge tool - beside the drawn segment the selection's edge is made exactly straight (past the line trimmed up to 6 % of the photo's short side, gaps up to it filled up to 3 %, the side with more of the selection kept) -> the same answer as `/segment`; 400 for a line too short or far from the selection, 422 if nothing changed. What it fills is kept at save like an add |
+| DELETE | `/api/rooms/{id}/scan/surfaces/{surface_id}` | take a surface out of the scan (one the scan should not have found, or two walls found as one: removed, then drawn again one by one). A clad object's faces go together, a countertop takes its front faces; a front face on its own is refused (400); an unknown surface is 404 -> the new scan |
+| PUT | `/api/rooms/{id}/scan/surfaces/{surface_id}/splits` | `{lines: [[x1, y1, x2, y2]...] (<= 12), parts: {key: marble_id \| null}}`: split a surface with straight lines into parts (key: one `+`/`-` per line, the side of each line) and set each part's tile (null = none; unlisted = the layer's) -> the new scan |
+| DELETE | `/api/admin/rooms/{id}` | admin only: remove a room and what was made from it (its photo, depth points, scan, the selections drawn on it, its fine-tuning log). The benchmark keeps its own copy; renders stay -> `{ok, in_benchmark}` |
+| DELETE | `/api/seller/history/{event_id}` | remove a line of the caller's own history (the admin: any seller's); only the line, not the photo. Somebody else's line answers 404 |
 | POST | `/api/rooms/{id}/scan/surfaces/{surface_id}/selection` | a scanned surface as an editable selection: its outline as a mask, its own quad and size (the start of "Fix a surface") |
-| POST | `/api/render` | room, mask, marble, quad, `quad_width_mm` (+ optional `quad_height_mm`), layout, grout, rotation, `surface` → result image URL; 400 for a crossed or degenerate quad. A `surface` of `countertop` also draws the slab's face below the front edge (as the automatic scan does) |
+| POST | `/api/render` | room, mask, marble, quad, `quad_width_mm` (+ optional `quad_height_mm`, `width_set`), layout, grout, rotation, `surface` -> result image URL; 400 for a crossed or degenerate quad, 404 for a product the caller may not use. A `surface` of `countertop` also draws the slab's face below the front edge (as the automatic scan does) |
+| GET | `/api/health` | `{"ok": true}` - the server is up |
+| GET | `/files/{kind}/{name}` | the file. The sellers' photos (`marbles`, `tiles`) are served only to their owner and the admin; the rest (rooms, renders, scans, masks) stay open behind their random ids |
 
 ## Known limits
 - **The scan still needs validation on real furnished-room photos.** So far it has
@@ -582,10 +758,7 @@ docs/acceptance-countertop.md    the countertop's acceptance: the numbers, on th
   would show) is not drawn: it needs the worktop's depth at that end, which
   nothing measures, and a face drawn where there is none is worse than a missing
   one.
-- **The slab's edge is behind a switch** (`MARBLE_SLAB_EDGE`, off by default)
-  until the side-by-side with a reference island is signed off; the measurements
-  are in `docs/acceptance-countertop.md`.
-- **A slab's photo can be too coarse to show its pattern.** The shop is told when
+- **A slab's photo can be too coarse to show its pattern.** The seller is told when
   the photo has fewer pixels than millimetres; the detail is then spread over the
   surface and no renderer can bring it back.
 - Without MoGe-2 the floor scale assumes the photo was taken from ~1.4 m; the
@@ -603,15 +776,21 @@ docs/acceptance-countertop.md    the countertop's acceptance: the numbers, on th
   link (room ids are random, not guessable); a customer's own tile is not shown as the
   main tile in another browser (parts already set to it still render).
 - Reflections only mirror what stands on the surface's far edge.
-- **Licence:** the intrinsic decomposition (on by default when installed) is for
-  academic use only and may be patented – not cleared for commercial use. Set
-  `MARBLE_INTRINSIC=off` (or don't install it) for a commercial deployment; renders then
-  use the blurred-photo shading. The SegFormer fallback label model is non-commercial too
+- **Licence:** the lighting model, Marigold, is Open RAIL++-M (commercial use under
+  its use restrictions). The SegFormer fallback label model is non-commercial
   (see "Model licences").
-- The intrinsic shading is an estimate: on a synthetic hard-edged cast shadow (light
-  x 0.45) the new tile gets ~0.74 of the lit brightness (the blurred-photo fallback
-  ~0.83), and a large old pattern can leave a faint residue (0.1–3 % contrast on
-  the synthetic 600 mm checkerboards, which the photo shows at ~86 %). Very bright
-  window light is clipped at 1.6x.
-- The shop key is one shared secret (no shop accounts); uploaded rooms and renders
-  are never cleaned up.
+- The lighting model's shading is an estimate: it can brighten the floor near a
+  window strongly and leave a faint trace of a large old pattern (seen on the
+  synthetic checkerboard room in the comparison, `fall_image/`). Very bright window
+  light is clipped at 1.6x.
+- **A room's link now only carries the tiles the recipient may use.** A seller's
+  product belongs to that seller, so a shared room link cannot re-compose with
+  it for somebody else; the customer sees the message that the link needs a
+  tile they cannot see. (A room's own product copy would fix it; it is not
+  done yet.)
+- The sellers' photos are the sellers': only they and the admin may fetch them,
+  and the API answers 404 (not 403) for an id that is not theirs, so an id
+  cannot be probed. The images of a room, a render and a scan stay open behind
+  their random ids, the way the room links have always been.
+- Uploaded rooms and renders are never cleaned up, and there is no per-customer
+  account on the customer side: a customer's session is a cookie.

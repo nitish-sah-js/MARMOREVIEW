@@ -67,6 +67,17 @@ WORKTOP_MIN_PX = 8000  # the plane's inliers
 WORKTOP_MIN_FRACTION = 0.012
 WORKTOP_MIN_FLATNESS = 0.5  # the inliers' share of the points near the peak
 WORKTOP_BAND_FILL = 0.6  # the inliers fill this share of the rows they span
+WORKTOP_MAIN_SHARE = 0.5  # one solid piece holds this share of a worktop's support
+WORKTOP_STRAY_SHARE = 0.05  # a piece smaller than this share of the main one is a stray
+# A worktop's size on its own plane (its points' 5-95 % extents): a toilet's
+# cistern or a basin's rim is smaller, a worktop is at least a cabinet wide and
+# a slab deep.
+WORKTOP_MIN_LENGTH_MM = 600.0
+WORKTOP_MIN_DEPTH_MM = 250.0
+# Two coplanar pieces are one worktop only when nothing of the room's shell lies
+# between them (a sink splits a worktop; a wall or the floor does not) and they
+# are this close in 3D.
+MERGE_MAX_GAP_MM = 1000.0
 WORKTOP_STACK_OVERLAP = 0.5  # this share of the width: the candidates are one unit
 
 # The worktops the labeller called "cabinet" are looked for by their height and
@@ -98,6 +109,23 @@ WORKTOP_MAX_LINE_DEG = 20.0  # nearly horizontal
 WORKTOP_MIN_BAND_PX = 8.0  # the narrowest band between two edges
 WORKTOP_MAX_BAND_PX = 90.0  # the widest: a worktop seen edge-on is a thin band
 WORKTOP_EDGE_MARGIN_PX = 60.0  # how far the band reaches past its edges
+# How far a front edge's top surface may extend back towards the wall. This is
+# the fallback when no wall boundary is visible; the semantic wall normally
+# gives the exact back edge.
+COUNTER_TOP_MAX_PX = 180.0
+# The end columns of an arm contain the side/end face, not the horizontal top.
+# Leave them to the normal surface fit instead of painting a vertical strip.
+COUNTER_TOP_END_MARGIN_PX = 30
+# A recovered arm must be a broad horizontal surface, not a narrow side/end strip.
+COUNTER_TOP_MIN_NEW_COLS = 80
+COUNTER_TOP_MIN_NEW_HEIGHT_PX = 8
+COUNTER_TOP_MAX_HEIGHT_RATIO = 0.6  # a top strip is broad, not a vertical side face
+# If the top already has this many pixels in a column, it was detected; do
+# not promote object-labelled furniture behind it.
+COUNTER_TOP_DETECTED_MIN_PX = 8
+# A labelled counter grows into the worktop-like objects on its own plane, joined to
+# it (OneFormer calls the rest of a white worktop seen edge-on "cabinet").
+COUNTER_GROW_SEED_PX = 2  # the labelled region is joined across this gap
 
 # A countertop's edge (the slab's thickness): the points just below the top's plane.
 # Without this the "edge" is fitted to the cabinet front below it - 700 mm of
@@ -115,6 +143,8 @@ SLAB_BAND_MM = 40.0
 EDGE_RUN_TOL_PX = 8.0  # the boundary's noise: a run's points are within this of its line
 EDGE_RUN_MIN_PTS = 30  # a shorter piece is not a front face
 EDGE_MAX_OFF_PX = 12.0  # the seam may be this far from the surface's own boundary
+MIN_FACE_MM = 300.0  # a front face shorter than this along its arm is not one
+ARM_GROW_PX = 10.0  # an arm grows along its seam while the boundary is this close to it
 MAX_COUNTER_EDGES = 4  # a worktop with a corner has one front face per arm
 
 # Furniture labelled wall (a kitchen's counter body): a "wall" with most of another
@@ -693,15 +723,49 @@ def _promote_counter_tops(labels: np.ndarray, geo: RoomGeometry, floor: _Fit,
     return promoted
 
 
+def _main_piece(support: np.ndarray) -> tuple[np.ndarray, float]:
+    """The support's largest connected piece, and its share of the support."""
+    n, comp, stats, _ = cv2.connectedComponentsWithStats(support.astype(np.uint8), connectivity=8)
+    if n < 2:
+        return np.zeros_like(support), 0.0
+    big = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return comp == big, float(stats[big, cv2.CC_STAT_AREA]) / max(int(support.sum()), 1)
+
+
 def _band_shape(support: np.ndarray) -> bool:
     """The pixels of a worktop lie in a band across the picture, not in blobs.
 
     A window sill or a bit of wall scatters over many rows; a worktop is one
-    surface, so the rows it covers are (nearly) all there."""
-    rows = np.nonzero(support.any(axis=1))[0]
+    surface: one solid piece holds most of the support, and the rows it covers
+    are (nearly) all there. Measured on that piece: a few points elsewhere at the
+    same height (a bucket's rim) stretched the rows and failed an L-shaped
+    worktop."""
+    main, share = _main_piece(support)
+    if share < WORKTOP_MAIN_SHARE:
+        return False
+    rows = np.nonzero(main.any(axis=1))[0]
     if len(rows) < 2:
         return False
     return len(rows) >= WORKTOP_BAND_FILL * (rows[-1] - rows[0] + 1)
+
+
+def _worktop_size(pts: np.ndarray, normal: np.ndarray) -> tuple[float, float]:
+    """A surface's length and depth on its plane: the 5-95 % extents of its points
+    along their two principal directions (mm)."""
+    if len(pts) < 3:
+        return 0.0, 0.0
+    n = normal / max(float(np.linalg.norm(normal)), 1e-9)
+    q = pts - pts.mean(0)
+    q = q - np.outer(q @ n, n)  # onto the plane
+    try:
+        _, _, vt = np.linalg.svd(q[:: max(len(q) // 4000, 1)], full_matrices=False)
+    except np.linalg.LinAlgError:
+        return 0.0, 0.0
+    ext = []
+    for axis in vt[:2]:
+        t = q @ axis
+        ext.append(float(np.percentile(t, 95) - np.percentile(t, 5)))
+    return max(ext), min(ext)
 
 
 def _keep_topmost(found: list) -> list:
@@ -723,7 +787,7 @@ def _keep_topmost(found: list) -> list:
     return kept
 
 
-def _worktop_planes(labels: np.ndarray, geo: RoomGeometry, floor: _Fit, rng):
+def _worktop_planes(labels: np.ndarray, geo: RoomGeometry, floor: _Fit, rng, hints=None):
     """The counter-height horizontal surfaces the labeller did not name.
 
     OneFormer calls a concrete worktop on open shelving a "shelf", so the
@@ -736,10 +800,19 @@ def _worktop_planes(labels: np.ndarray, geo: RoomGeometry, floor: _Fit, rng):
     height and shaped like a band across the picture. The candidates that stack
     are one unit, and the highest of them is the worktop (see `_keep_topmost`).
 
+    With the label model's classes (`hints`, `labels.ClassHints`), only the
+    objects a worktop is mistaken for (shelf, cabinet...) are looked at: a
+    toilet's lid or a basin's rim is level and at counter height too, and was
+    found as a worktop. Without them, every object is, and the size on the plane
+    keeps the smaller ones out.
+
     Returns (fit, support, height) per worktop: the support are the picture
     pixels that lie on the plane."""
     pix = _PixelPoints(geo, labels.shape)
-    ys, xs = np.nonzero(labels == OBJECT)
+    cand = labels == OBJECT
+    if hints is not None:
+        cand &= hints.worktop_like & ~hints.fixtures
+    ys, xs = np.nonzero(cand)
     gy, gx = pix.iy[ys], pix.ix[xs]
     ok = geo.valid[gy, gx]
     ys, xs, gy, gx = ys[ok], xs[ok], gy[ok], gx[ok]
@@ -782,6 +855,15 @@ def _worktop_planes(labels: np.ndarray, geo: RoomGeometry, floor: _Fit, rng):
         support[ys[near][inl], xs[near][inl]] = True
         if not _band_shape(support):
             continue
+        # the strays at the same height (a bucket's rim) are not the worktop's
+        n, comp, stats, _ = cv2.connectedComponentsWithStats(support.astype(np.uint8), connectivity=8)
+        if n > 2:
+            biggest = int(stats[1:, cv2.CC_STAT_AREA].max())
+            keep = np.nonzero(stats[:, cv2.CC_STAT_AREA] >= WORKTOP_STRAY_SHARE * biggest)[0]
+            support = np.isin(comp, keep[keep > 0])
+        length, depth = _worktop_size(p[near][inl], fit.normal)
+        if length < WORKTOP_MIN_LENGTH_MM or depth < WORKTOP_MIN_DEPTH_MM:
+            continue
         found.append((fit, support, height))
     return _keep_topmost(found)
 
@@ -819,8 +901,8 @@ def _seam_band(top: _Fit, edge: _Fit, cols: np.ndarray, shape, f: float, cx: flo
                                 f, cx, cy, down, max_mm)
 
 
-def _front_extent(support: np.ndarray, rows: np.ndarray, cols: np.ndarray | None = None
-                  ) -> tuple[np.ndarray, np.ndarray]:
+def _front_extent(support: np.ndarray, rows: np.ndarray, cols: np.ndarray | None = None,
+                  allowed: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """The surface's own pixels up to the seam, and the ones below it.
 
     The depth cuts the surface short at its front edge (the depth is unreliable
@@ -843,6 +925,8 @@ def _front_extent(support: np.ndarray, rows: np.ndarray, cols: np.ndarray | None
             ext[int(last) + 1:int(round(seam)) + 1, x] = True
         elif seam < last:  # the surface spilled over the seam
             spill[int(round(seam)) + 1:last + 1, x] = True
+    if allowed is not None:
+        ext &= allowed  # the wall, the floor or a basin are never the surface's own
     return ext, spill
 
 
@@ -888,7 +972,9 @@ def _line_points(rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     pts = np.column_stack([xs - c[0], ys - c[1]])
     _, _, vt = np.linalg.svd(pts, full_matrices=False)
     d = vt[0]
-    t = np.linspace(xs.min(), xs.max(), max(len(xs), 8))
+    # at least as many points as a plane is fitted to: a short (or steep) arm has
+    # few columns, but its line is exact
+    t = np.linspace(xs.min(), xs.max(), max(len(xs), slab_edge.MIN_FIT_PTS))
     return np.column_stack([t, c[1] + (t - c[0]) * (d[1] / d[0] if abs(d[0]) > 1e-6 else 0.0)])
 
 
@@ -931,9 +1017,11 @@ def _edge_planes(top: _Fit, support: np.ndarray, pts: np.ndarray, on_top: np.nda
                 # the seam (where the top's plane and the face's meet) must be
                 # where the surface's own boundary is
                 seam = _seam_row(top, cand, f, K[0, 2], K[1, 2], shape[1])
-                mid = int(cols[len(cols) // 2])
-                near = run[np.abs(run[:, 0] - mid) < 2]
-                if len(near) and np.isfinite(seam[mid]) and abs(seam[mid] - near[0, 1]) <= EDGE_MAX_OFF_PX:
+                rc = run[:, 0].astype(int)
+                ok = np.isfinite(seam[rc])
+                # along the whole run, not at one column: a face tilted the wrong
+                # way can cross the boundary in the middle and be far at the ends
+                if ok.sum() >= 3 and float(np.median(np.abs(seam[rc[ok]] - run[ok, 1]))) <= EDGE_MAX_OFF_PX:
                     fit = cand
         if fit is None:
             # the surface's own boundary, on the top's plane (exact)
@@ -946,6 +1034,8 @@ def _edge_planes(top: _Fit, support: np.ndarray, pts: np.ndarray, on_top: np.nda
             if int(ok.sum()) < 10:
                 continue
             pts3 = q[ok] * (top.distance / cos[ok])[:, None]
+            if float(np.linalg.norm(pts3[-1] - pts3[0])) < MIN_FACE_MM:
+                continue  # a crumb of the boundary, not an arm's face
             fit = _fit_vertical_plane(pts3, down, band)
         if fit is not None:
             out.append((fit, cols))
@@ -968,8 +1058,108 @@ class _Counter:
     columns: list  # the columns of each front face (the arm it runs along)
 
 
+def _edge_top_strips(all_labels: np.ndarray, top: _Fit, face: _Fit, cols: np.ndarray,
+                     shape, f: float, cx: float, cy: float) -> np.ndarray:
+    """The top surface immediately behind a front edge.
+
+    A semantic model often calls the far arm of an L-shaped worktop "object",
+    and monocular depth places it on a different apparent height from the first
+    arm. The front edge is still found. The wall above it says where that arm's
+    top begins, so the strip between the wall and the seam belongs to the same
+    horizontal surface.
+
+    The wall boundary is fitted as one straight line for the whole arm. Taking
+    its last wall pixel independently per column let one bad label create a tall
+    strip and paint a vertical streak with the horizontal tile.
+    """
+    h, w = shape
+    rows = slab_edge.seam_rows(top.normal, top.distance, face.normal, face.distance,
+                               f, cx, cy, w)
+    out = np.zeros(shape, bool)
+    arm = np.asarray(sorted(set(int(c) for c in cols if 0 <= int(c) < w)), int)
+    if len(arm) > 2 * COUNTER_TOP_END_MARGIN_PX:
+        arm = arm[COUNTER_TOP_END_MARGIN_PX:-COUNTER_TOP_END_MARGIN_PX]
+    if not len(arm):
+        return out
+
+    wall_rows = np.full(len(arm), np.nan)
+    for i, c in enumerate(arm):
+        if not np.isfinite(rows[c]):
+            continue
+        wall = np.nonzero(all_labels[:, c] == WALL)[0]
+        if len(wall):
+            wall_rows[i] = float(wall[-1])
+
+    valid = np.isfinite(wall_rows) & np.isfinite(rows[arm])
+    valid &= (rows[arm] - wall_rows > 8) & (rows[arm] - wall_rows < COUNTER_TOP_MAX_PX)
+    # A useful arm has a wall boundary along most of its columns. Otherwise the
+    # labels do not say where this top begins, so leave it alone.
+    if int(valid.sum()) < max(30, int(0.25 * len(arm))):
+        return out
+
+    line = _line_points(wall_rows[valid], arm[valid])
+    if len(line) < 2:
+        return out
+    back_rows = np.interp(arm, line[:, 0], line[:, 1])
+    for c, back, seam_row in zip(arm, back_rows, rows[arm]):
+        seam = int(np.floor(seam_row))
+        start = max(0, int(np.floor(back)) + 1)
+        if start >= seam:
+            continue
+        # Only object/counter pixels are part of the top. A wall pixel belongs
+        # to the room boundary, even where the model mislabelled the top.
+        segment = all_labels[start:seam, c]
+        out[start:seam, c] = (segment == OBJECT) | (segment == COUNTERTOP)
+    return out
+
+
+def _counter_allowed(all_labels: np.ndarray | None, hints) -> np.ndarray | None:
+    """The pixels a worktop's own rows and its slab's band may take: not the
+    room's shell (wall, floor, ceiling) and not a fixture (a basin, a stove)."""
+    if all_labels is None:
+        return None
+    ok = ~np.isin(all_labels, [WALL, FLOOR, CEILING])
+    if hints is not None:
+        ok &= ~hints.fixtures
+    return ok
+
+
+def _grow_on_plane(region: np.ndarray, top: _Fit, geo: RoomGeometry, labels: np.ndarray,
+                   hints, pix: "_PixelPoints") -> np.ndarray:
+    """The counter's region and the worktop-like objects on its plane joined to it.
+
+    The labeller often names only part of a worktop: seen nearly edge-on, the rest
+    of its top (an L's other arm, the lip beside the sink) is "cabinet". The
+    labelled part's plane says where the top is: the object pixels whose point is
+    on that plane and that are joined to the labelled part are the same top. Only
+    the objects a worktop is mistaken for, never a fixture (a sink is level with
+    the worktop and stays its hole); a cabinet's front is vertical and is not on
+    the plane. Without the label model's classes nothing is grown."""
+    if hints is None or labels is None:
+        return region
+    cand = (labels == OBJECT) & hints.worktop_like & ~hints.fixtures
+    ys, xs = np.nonzero(cand)
+    if not len(ys):
+        return region
+    gy, gx = pix.iy[ys], pix.ix[xs]
+    ok = geo.valid[gy, gx]
+    ys, xs = ys[ok], xs[ok]
+    p = geo.points[gy[ok], gx[ok]].astype(np.float64)
+    near = top.inliers(p)  # on the top's plane, as its own support is
+    on = np.zeros(region.shape, bool)
+    on[ys[near], xs[near]] = True
+    if not on.any():
+        return region
+    k = 2 * COUNTER_GROW_SEED_PX + 1
+    seed = cv2.dilate(region.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+    _, comp = cv2.connectedComponents((on | seed).astype(np.uint8), connectivity=8)
+    ids = np.unique(comp[seed])
+    return region | (np.isin(comp, ids[ids > 0]) & on)
+
+
 def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, f: float,
-                  image_bgr: np.ndarray | None = None):
+                  image_bgr: np.ndarray | None = None, all_labels: np.ndarray | None = None,
+                  hints=None):
     """The countertops of the given mask: a _Counter each.
 
     A counter's support is the pixels of its region that lie on its own plane
@@ -983,6 +1173,7 @@ def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, 
     surface ends on the seam.
     """
     counters = []
+    allowed = _counter_allowed(all_labels, hints)
     count, comp, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     pix = _PixelPoints(geo, mask.shape)
     down = floor.normal if floor is not None else np.array([0.0, 1.0, 0.0])
@@ -995,6 +1186,10 @@ def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, 
         if fit is None:
             continue
         top, edge = fit
+        grown = _grow_on_plane(region, top, geo, all_labels, hints, pix)
+        if grown.sum() > region.sum():
+            region = grown
+            pts = sample_points(geo.points, geo.valid, geo.stride, region, erode=False).astype(np.float64)
         sup = pix.assign(region, [top])
         if not sup[0].any():
             continue
@@ -1008,41 +1203,96 @@ def _fit_counters(mask: np.ndarray, geo: RoomGeometry, floor: _Fit | None, rng, 
             K = intrinsics(f, region.shape[1], region.shape[0])
             cx, cy = K[0, 2], K[1, 2]
             top_own = np.zeros(region.shape, bool)
+            top_strips = np.zeros(region.shape, bool)
             spill = np.zeros(region.shape, bool)
             for face, cols in faces:
                 rows = _seam_row(top, face, f, cx, cy, region.shape[1])
                 band = _seam_band(top, face, cols, region.shape, f, cx, cy, down, SLAB_BAND_MM)
-                ext, over = _front_extent(sup[0], rows, cols)
+                if allowed is not None:
+                    band &= allowed
+                ext, over = _front_extent(sup[0], rows, cols, allowed)
                 edges.append(face)
                 supports.append(band)
                 own.append(band)
                 columns.append(np.asarray(cols, int))
                 top_own |= ext
                 spill |= over
-            supports.insert(0, sup[0] & ~spill)
+                if (all_labels is not None
+                        and float(np.median(sup[0][:, np.asarray(cols, int)].sum(axis=0)))
+                        < COUNTER_TOP_DETECTED_MIN_PX):
+                    strip = _edge_top_strips(all_labels, top, face, cols, region.shape,
+                                            f, cx, cy)
+                    missing = strip & ~sup[0]
+                    # Keep broad horizontal components only. A narrow vertical
+                    # component is an end/side face, not the horizontal top.
+                    count, component_labels, stats, _ = cv2.connectedComponentsWithStats(
+                        missing.astype(np.uint8), 8)
+                    horizontal = np.zeros(region.shape, bool)
+                    for component in range(1, count):
+                        x, y, width, height, _ = stats[component]
+                        if (width >= COUNTER_TOP_MIN_NEW_COLS
+                                and height <= COUNTER_TOP_MAX_HEIGHT_RATIO * width):
+                            horizontal |= component_labels == component
+                    new_cols = int(horizontal.any(axis=0).sum())
+                    new_height = (float(np.median(horizontal.sum(axis=0)[horizontal.any(axis=0)]))
+                                 if new_cols else 0.0)
+                    if (new_cols >= COUNTER_TOP_MIN_NEW_COLS
+                            and new_height >= COUNTER_TOP_MIN_NEW_HEIGHT_PX):
+                        top_strips |= horizontal
+            top_own |= top_strips
+            supports.insert(0, (sup[0] & ~spill) | top_strips)
             own.insert(0, top_own)
         else:
-            # no front edge found: the depth-fitted edge (if any) as before
-            edges = [edge] if edge is not None else []
-            supports = [sup[0]] + ([sup[1]] if edge is not None else [])
-            own = [np.zeros(region.shape, bool) for _ in supports]
-            columns = [np.empty(0, int)] * len(edges)
+            # No front edge found: the top alone. (A face fitted to the depth alone
+            # has no arm - no columns - so it would compete for the whole worktop;
+            # and this branch indexed a support the top's assignment never made,
+            # failing the room's scan whenever it was reached.)
+            edges, supports, columns = [], [sup[0]], []
+            own = [np.zeros(region.shape, bool)]
         xs = np.nonzero(supports[0])[1]
         counters.append(_Counter(top, edges, supports, own,
                                  float(xs.mean()) if len(xs) else 0.0, columns))
     return counters
 
 
-def _merge_counters(counters):
+def _connected(a: np.ndarray, b: np.ndarray, through: np.ndarray | None) -> bool:
+    """Whether two pieces are joined by pixels of `through` (or touch)."""
+    if through is None:
+        return True
+    _, comp = cv2.connectedComponents((through | a | b).astype(np.uint8), connectivity=8)
+    shared = np.intersect1d(np.unique(comp[a]), np.unique(comp[b]))
+    return bool((shared > 0).any())
+
+
+def _gap_mm(a: np.ndarray, b: np.ndarray, geo: RoomGeometry | None) -> float:
+    """The smallest 3D distance between two pieces' points (0 without points)."""
+    if geo is None:
+        return 0.0
+    pa = sample_points(geo.points, geo.valid, geo.stride, a, erode=False).astype(np.float64)
+    pb = sample_points(geo.points, geo.valid, geo.stride, b, erode=False).astype(np.float64)
+    if not len(pa) or not len(pb):
+        return 0.0
+    pa = pa[:: max(len(pa) // 600, 1)]
+    pb = pb[:: max(len(pb) // 600, 1)]
+    return float(np.sqrt(((pa[:, None, :] - pb[None, :, :]) ** 2).sum(-1)).min())
+
+
+def _merge_counters(counters, labels: np.ndarray | None = None, geo: RoomGeometry | None = None):
     """Counters on the same plane are one surface.
 
     A worktop the labeller split (a sink in the middle of it cuts the region in two)
     is one plane: as two surfaces it gets two tile grids, and the pattern jumps
-    where they meet. The bigger plane wins; the supports are joined."""
+    where they meet. The bigger plane wins; the supports are joined.
+
+    Only pieces that belong together: joined through the worktop and the objects
+    on or in it (not across the wall or the floor - a basin and a toilet top at
+    the same height merged into one "countertop") and within MERGE_MAX_GAP_MM."""
+    through = None if labels is None else np.isin(labels, [COUNTERTOP, OBJECT])
     merged: list[_Counter] = []
     for c in sorted(counters, key=lambda c: -int(c.support[0].sum())):
         for m in merged:
-            if _same_plane(c.top, m.top):
+            if (_same_plane(c.top, m.top) and _connected(c.support[0], m.support[0], through)
+                    and _gap_mm(c.support[0], m.support[0], geo) <= MERGE_MAX_GAP_MM):
                 m.support[0] |= c.support[0]
                 m.own[0] |= c.own[0]
                 for j, (edge, sup, own) in enumerate(zip(c.edges, c.support[1:], c.own[1:])):
@@ -1068,15 +1318,67 @@ def _merge_counters(counters):
     return merged
 
 
+def _shape_arms(c: _Counter, f: float, shape, floor: _Fit | None) -> None:
+    """A worktop's arms, each running exactly along its own face.
+
+    The straight runs of the front edge are RANSAC inliers: their columns can
+    have strays (pieces of the boundary on the same line elsewhere), can stop
+    short of where the arm really ends (the lens bends the edge near the
+    picture's border), and two arms' runs overlap at their corner. So each arm's
+    columns are cleaned, grown along its own seam while the surface's boundary
+    follows it, and clipped where its face meets the next arm's (the corner is
+    where the top's plane and both faces' planes meet). The face's band is
+    computed again for the columns it ends up with.
+    """
+    if not c.edges:
+        return
+    h, w = shape
+    K = intrinsics(f, w, h)
+    cx, cy = K[0, 2], K[1, 2]
+    down = floor.normal if floor is not None else np.array([0.0, 1.0, 0.0])
+    top_sup = c.support[0] | c.own[0]
+    present = top_sup.any(axis=0)
+    boundary = np.full(w, np.nan)
+    boundary[present] = h - 1 - np.argmax(top_sup[::-1][:, present], axis=0)
+    cols = [slab_edge.clean_columns(x) for x in c.columns]
+    seams = [_seam_row(c.top, e, f, cx, cy, w) for e in c.edges]
+    for k in range(len(cols)):
+        taken = np.zeros(w, bool)
+        for j, other in enumerate(cols):
+            if j != k and len(other):
+                taken[other] = True
+        cols[k] = slab_edge.grow_columns(cols[k], seams[k], boundary, taken, ARM_GROW_PX)
+    for i in range(len(cols)):
+        for j in range(i + 1, len(cols)):
+            X = slab_edge.corner_point(c.top.normal, c.top.distance,
+                                       (c.edges[i].normal, c.edges[i].distance),
+                                       (c.edges[j].normal, c.edges[j].distance))
+            if X is None:
+                continue
+            x = f * X[0] / X[2] + cx
+            a, b = slab_edge.clip_at_corner(cols[i], x), slab_edge.clip_at_corner(cols[j], x)
+            if a is not None and b is not None:  # the faces meet there
+                cols[i], cols[j] = a, b
+    for k, e in enumerate(c.edges):
+        if np.array_equal(cols[k], np.unique(np.asarray(c.columns[k], int))):
+            continue
+        c.columns[k] = cols[k]
+        band = _seam_band(c.top, e, cols[k], shape, f, cx, cy, down, SLAB_BAND_MM) if len(cols[k])             else np.zeros(shape, bool)
+        c.support[1 + k] = band
+        c.own[1 + k] = band
+
+
 def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
                     promoted_out: np.ndarray | None = None,
-                    image_bgr: np.ndarray | None = None) -> list[ScanPlane]:
+                    image_bgr: np.ndarray | None = None, hints=None) -> list[ScanPlane]:
     """Planes of the floor, ceiling, walls and countertops in a labelled room photo.
 
     `labels`: (h, w) uint8 codes of `labels.py`; `geo`: MoGe points of the same photo.
     `promoted_out`: if given, receives the mask of the countertop pixels the
     labeller called something else (the object refinement must not swallow them).
     `image_bgr`: the photo, used to find the worktops the labeller missed.
+    `hints`: the label model's classes (`labels.ClassHints`): which objects a
+    worktop can be mistaken for, and which are fixtures (never a worktop).
     """
     rng = np.random.default_rng(0)
     pix = _PixelPoints(geo, labels.shape)
@@ -1106,12 +1408,13 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
 
     # The counters the labeller saw, then the other worktops of the same kitchen
     # (it calls those "cabinet"), which are counters of their own.
-    counters = _fit_counters(labels == COUNTERTOP, geo, floor, rng, geo.focal_px, image_bgr)
+    counters = _fit_counters(labels == COUNTERTOP, geo, floor, rng, geo.focal_px, image_bgr,
+                             labels, hints)
     if counters and floor is not None and PROMOTE_COUNTER_TOPS:
         heights = [floor.distance - c.top.distance for c in counters]
         promoted = _promote_counter_tops(labels, geo, floor, heights, image_bgr, rng)
         if promoted.any():
-            extra = _fit_counters(promoted, geo, floor, rng, geo.focal_px, image_bgr)
+            extra = _fit_counters(promoted, geo, floor, rng, geo.focal_px, image_bgr, labels, hints)
             if extra:  # only relabel what really became a counter
                 labels = labels.copy()
                 labels[promoted] = COUNTERTOP
@@ -1121,17 +1424,19 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
     # The worktops the labeller did not name at all (it calls a concrete worktop
     # on open shelving a "shelf"): they are looked for in the room.
     if floor is not None and WORKTOP_FIND:
-        found = _worktop_planes(labels, geo, floor, rng)
+        found = _worktop_planes(labels, geo, floor, rng, hints)
         if found:
             worktop = np.zeros(labels.shape, bool)
             for _, support, _ in found:
                 worktop |= support
-            extra = _fit_counters(worktop, geo, floor, rng, geo.focal_px, image_bgr)
+            extra = _fit_counters(worktop, geo, floor, rng, geo.focal_px, image_bgr, labels, hints)
             if extra:
+                # (only what became a counter is relabelled, below: a found piece
+                # no counter kept - a shower mixer - stays an object)
                 counters += extra
-                if promoted_out is not None:
-                    promoted_out[...] |= worktop
-    counters = _merge_counters(counters)
+    counters = _merge_counters(counters, labels, geo)
+    for c in counters:
+        _shape_arms(c, geo.focal_px, labels.shape, floor)
     for k, c in enumerate(sorted(counters, key=lambda c: c.mean_x), 1):
         add(f"counter-{k}", "countertop", c.top, c.support[0], own=c.own[0])
         for j, edge in enumerate(c.edges):

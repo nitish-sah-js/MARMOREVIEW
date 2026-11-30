@@ -111,6 +111,34 @@ def test_rug_stays_on_top():
     assert (alphas["floor"][ring & ~near] == 1).all()
 
 
+def test_a_countertop_face_does_not_swallow_the_top_behind_it():
+    """A vertical face fitted edge-on can intersect a ray behind the top.
+
+    Its geometric band owns only the face. The rest of the labelled region stays
+    with the top, so the far arm of an L-shaped worktop is not lost.
+    """
+    shape = (200, 400)
+    labels = np.full(shape, COUNTERTOP, np.uint8)
+    support = np.ones(shape, bool)
+    band = np.zeros(shape, bool)
+    band[100:120] = True
+    top_owned = np.zeros(shape, bool)
+    top_owned[:100] = True
+    planes = [
+        ScanPlane("counter-1", "countertop", np.array([0.0, 1.0, 0.0]), 1000.0, support,
+                  own=top_owned),
+        ScanPlane("counter-1-edge", "counter_edge", np.array([0.0, 0.0, 1.0]), 2000.0,
+                  support, own=band),
+    ]
+
+    alphas = coverage.surface_alphas(np.zeros((*shape, 3), np.uint8), labels, planes, f=500.0)
+
+    assert alphas["counter-1"][50, 200] == 1.0
+    assert alphas["counter-1-edge"][50, 200] == 0.0
+    assert alphas["counter-1"][110, 200] == 0.0
+    assert alphas["counter-1-edge"][110, 200] == 1.0
+
+
 def test_alphas_partition():
     counter = (-1500.0, 1500.0, 2600.0, 3200.0, 500.0)
     s = Scene(pitch_deg=5, yaw_deg=30, side_wall_x=-2000.0, ceiling_y=-1300.0, counter=counter)

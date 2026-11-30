@@ -8,3 +8,5 @@ frontend/dist/
 
 # Personal Claude Code settings
 .claude/settings.local.json
+.env.local
+.env

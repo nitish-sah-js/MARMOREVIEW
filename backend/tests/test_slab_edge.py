@@ -31,7 +31,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
     monkeypatch.setenv("MARBLE_LABELER", "off")
     monkeypatch.setenv("MARBLE_INTRINSIC", "off")
-    monkeypatch.delenv("MARBLE_SHOP_KEY", raising=False)
+    monkeypatch.setenv("MARBLE_PBKDF2_ROUNDS", "10000")
     from app import models, storage
     from app.pipeline import depth, intrinsic, labels, segment
 
@@ -50,6 +50,15 @@ def client(tmp_path, monkeypatch):
 
     _texture.cache_clear()
     return TestClient(app)
+
+
+@pytest.fixture()
+def seller_client(client):
+    """A signed-in seller: a client of its own, on the same database."""
+    from app.main import app
+    from tests.people import seller
+
+    return seller(app, "seller@example.com")
 
 
 @pytest.fixture(scope="module")
@@ -94,6 +103,31 @@ def test_the_seam_is_a_straight_line(kitchen):
         assert np.median(last - first + 1) >= 2
 
 
+def test_the_band_is_anti_aliased_without_changing_its_footprint(kitchen):
+    """The rendered face has fractional coverage, but the same seam and thickness."""
+    from app.pipeline import slab_edge
+
+    s, result = kitchen
+    edge = next(x for x in result.surfaces if x.kind == "counter_edge")
+    g = edge.edge
+    cols = slab_edge.columns_from_ranges(g["col_ranges"])
+    args = (np.array(g["top_normal"]), g["top_distance"], np.array(g["face_normal"]),
+            g["face_distance"], cols, s.image.shape[:2], g["focal_px"],
+            s.image.shape[1] / 2, s.image.shape[0] / 2, np.array(g["down"]))
+    mask = slab_edge.band_mask(*args, 20.0)
+    alpha = slab_edge.band_alpha(*args, 20.0)
+    assert np.array_equal(mask, alpha >= 0.5)
+    assert ((alpha > 0.0) & (alpha < 1.0)).any(), "the slab face has hard, jagged edges"
+    assert alpha.min() >= 0.0 and alpha.max() <= 1.0
+
+    # The first column of an arm must not smear the whole face: only its top
+    # and bottom boundaries may have fractional coverage there.
+    wide = slab_edge.band_alpha(*args, 60.0)
+    first = int(cols.min())
+    fractional = ((wide[:, first] > 0.0) & (wide[:, first] < 1.0)).sum()
+    assert fractional <= 3, "the anti-aliased transition was widened at the arm's end"
+
+
 def test_the_band_is_the_slab_thickness(kitchen):
     """The band is the slab's thickness (40 mm in the scene), not the cabinet."""
     s, result = kitchen
@@ -106,16 +140,18 @@ def test_the_band_is_the_slab_thickness(kitchen):
         assert mask.sum() < (s.labels == COUNTERTOP).sum()
 
 
-def test_the_edge_is_switched_off_by_default(monkeypatch):
+def test_the_edge_is_switched_on_by_default(monkeypatch):
     monkeypatch.delenv("MARBLE_SLAB_EDGE", raising=False)
+    assert config.slab_edge_enabled() is True
+    monkeypatch.setenv("MARBLE_SLAB_EDGE", "off")
     assert config.slab_edge_enabled() is False
     monkeypatch.setenv("MARBLE_SLAB_EDGE", "on")
     assert config.slab_edge_enabled() is True
 
 
 def test_the_flag_off_leaves_the_render_alone(monkeypatch):
-    """With the flag off, the render is exactly what it was."""
-    monkeypatch.delenv("MARBLE_SLAB_EDGE", raising=False)
+    """With the flag off, the slab-edge lighting does nothing."""
+    monkeypatch.setenv("MARBLE_SLAB_EDGE", "off")
     off, _ = render_case("kitchen")
     monkeypatch.setenv("MARBLE_SLAB_EDGE", "on")
     on, _ = render_case("kitchen")
@@ -163,9 +199,9 @@ def test_the_band_is_lit_at_the_top_s_level(monkeypatch):
     edge = next(x for x in result.surfaces if x.kind == "counter_edge")
     tm, bm = top.alpha >= 0.5, _rendered_band(edge, result.labels, s.image) >= 0.5
     monkeypatch.setenv("MARBLE_SLAB_EDGE", "on")
-    on, _ = render_case("kitchen")
+    on, _ = render_case("kitchen", edge_profile="eased")
     monkeypatch.setenv("MARBLE_SLAB_EDGE", "off")
-    off, _ = render_case("kitchen")
+    off, _ = render_case("kitchen", edge_profile="eased")
     gray_on = cv2.cvtColor(on, cv2.COLOR_BGR2GRAY).astype(np.float32)
     gray_off = cv2.cvtColor(off, cv2.COLOR_BGR2GRAY).astype(np.float32)
     # the band is lit at the top's level (its own tone in the photo does not
@@ -186,7 +222,7 @@ def test_the_corner_catches_the_light_and_the_slab_casts_a_shadow(monkeypatch):
     edge = next(x for x in result.surfaces if x.kind == "counter_edge")
     alpha = _straightened_band(edge, result.labels, s.image)
     monkeypatch.setenv("MARBLE_SLAB_EDGE", "on")
-    rendered, _ = render_case("kitchen")
+    rendered, _ = render_case("kitchen", edge_profile="eased")
     gray = cv2.cvtColor(rendered, cv2.COLOR_BGR2GRAY).astype(np.float32)
     mask = _rendered_band(edge, result.labels, s.image) >= 0.5
     cols, first, last = _band_edges(mask)
@@ -305,6 +341,27 @@ def test_the_overhang_deepens_the_shadow():
     assert deep[105, 150] == shallow[105, 150]
 
 
+def test_the_profile_is_in_the_slabs_light():
+    """The profile is a cross-section (`slab_edge.slab_face`): its light reaches
+    the render as the tone map. The profile's name alone paints nothing (the old
+    one-pixel highlight was cancelled by the face's own tone and never showed)."""
+    from app.pipeline import render
+
+    band = np.zeros((200, 300), bool)
+    band[100:112, 40:260] = True
+    img = np.full((200, 300, 3), 180, np.uint8)
+    mm_per_px = np.full((200, 300), 3.0, np.float32)
+    square = render.edge_lighting(img, band, mm_per_px, profile="square")
+    named = render.edge_lighting(img, band, mm_per_px, profile="half_bullnose")
+    assert np.array_equal(square, named)
+    tone = np.ones((200, 300), np.float32)
+    tone[100:104, 40:260] = 1.3  # a rounded corner catching the light
+    lit = cv2.cvtColor(render.edge_lighting(img, band, mm_per_px, tone=tone), cv2.COLOR_BGR2GRAY).astype(float)
+    flat = cv2.cvtColor(square, cv2.COLOR_BGR2GRAY).astype(float)
+    assert lit[101, 150] > flat[101, 150] + 30
+    assert lit[106, 150] == flat[106, 150]
+
+
 def test_the_corner_is_drawn_once_and_dark():
     """An inside corner gets a crease, an outside one a lit corner.
 
@@ -332,7 +389,7 @@ def test_the_corner_is_drawn_once_and_dark():
     gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).astype(float)
     assert abs(gray[104, 150] - 180) < 1
 
-def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, monkeypatch):
+def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, seller_client, monkeypatch):
     """A countertop the customer selected by hand gets its slab's face too.
 
     The automatic scan gives it; the manual editor must as well, or the same
@@ -376,9 +433,9 @@ def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, monkeypatch):
     top = next(x for x in room_scan.surfaces if x.kind == "countertop")
 
     # a marble for the countertop
-    r = client.post("/api/marbles", files={"image": ("m.png", cv2.imencode(".png", np.full((60, 90, 3), 210, np.uint8))[1].tobytes(), "image/png")},
-                    data={"name": "Slab", "width_mm": "600", "height_mm": "600",
-                          "surfaces": "countertop", "thickness_mm": "20"})
+    r = seller_client.post("/api/marbles", files={"image": ("m.png", cv2.imencode(".png", np.full((60, 90, 3), 210, np.uint8))[1].tobytes(), "image/png")},
+                           data={"name": "Slab", "width_mm": "600", "height_mm": "600",
+                                 "surfaces": "countertop", "thickness_mm": "20"})
     assert r.status_code == 200, r.text
     marble_id = r.json()["id"]
 
@@ -391,7 +448,7 @@ def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, monkeypatch):
             "rotation_deg": 0.0, "surface": "countertop"}
 
     def render():
-        r = client.post("/api/render", json=body)
+        r = seller_client.post("/api/render", json=body)
         assert r.status_code == 200, r.text
         name = r.json()["image_url"].rsplit("/", 1)[1]
         return cv2.imdecode(np.fromfile(str(storage.root() / "renders" / name), np.uint8),
@@ -409,3 +466,9 @@ def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, monkeypatch):
     out = render()
     band = np.abs(out.astype(int) - plain.astype(int)).max(axis=2) > 8
     assert (band & slab).sum() > 0.3 * slab.sum(), "the slab's face was not tiled"
+
+    # the manual render uses the selected product's profile too
+    r = seller_client.put(f"/api/marbles/{marble_id}", json={"edge_profile": "eased"})
+    assert r.status_code == 200, r.text
+    eased = render()
+    assert not np.array_equal(out, eased), "the manual render ignored the product's edge profile"

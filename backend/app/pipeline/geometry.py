@@ -68,14 +68,14 @@ def order_quad(pts: np.ndarray) -> np.ndarray:
 
 
 MIN_QUAD_EDGE_PX = 8.0
-MIN_QUAD_CORNER_SIN = np.sin(np.radians(15))  # corner angles 15..165 degrees
 # A countertop's edge is a slab 40 mm thick seen from the side: a few pixels wide in
 # the photo, and a legitimate rectangle. It gets its own minimum edge length.
 MIN_EDGE_QUAD_PX = 3.0
 # A worktop seen at a grazing angle is a legitimate rectangle with shallow
 # corners (a 52 x 47 px quad can be a 3 m counter seen nearly edge-on). The
 # corner test must reject a *folded* quad, not a shallow one; only a corner that
-# is nearly straight is degenerate.
+# is nearly straight is degenerate. This is the only corner threshold, and
+# `frontend/src/homography.ts` mirrors it (the parity fixture exports it).
 MIN_QUAD_CORNER_SIN_SHALLOW = np.sin(np.radians(4))
 
 
@@ -535,17 +535,46 @@ def _quad_from_homography(H: np.ndarray, mask: np.ndarray, lo: float, hi: float,
     v0, v1 = np.percentile(uv[:, 1], [lo, hi])
     full_u = np.percentile(uv[:, 0], [2, 98])
     h, w = mask.shape
-    for _ in range(20):
+
+    def project(u0, u1, v0, v1):
         rect = np.array([[u0, v0, 1], [u1, v0, 1], [u1, v1, 1], [u0, v1, 1]])
         q = rect @ H.T
-        quad = q[:, :2] / q[:, 2:]
+        return q[:, :2] / q[:, 2:]
+
+    def on_screen(quad):
+        return (quad >= 0).all() and (quad[:, 0] <= w).all() and (quad[:, 1] <= h).all()
+
+    shrinks = grows = 0
+    while True:
+        quad = project(u0, u1, v0, v1)
         # Corners must stay on screen (or the user cannot drag them) and the
         # quad must pass the render validation; a smaller area is less extreme.
-        on_screen = (quad >= 0).all() and (quad[:, 0] <= w).all() and (quad[:, 1] <= h).all()
-        if on_screen and quad_is_valid(quad, min_edge_px):
+        if on_screen(quad) and quad_is_valid(quad, min_edge_px):
             break
+        if on_screen(quad) and quad_is_valid(quad, 0.0) and grows < 20:
+            # Only too short: a surface seen nearly edge-on in a small photo (a
+            # worktop a few pixels tall). Shrinking can never fix that, so the
+            # short sides grow around the centre. The quad only places the tile
+            # grid on the plane (the alpha decides where the tile goes), so it may
+            # reach beyond the strip.
+            sides = np.linalg.norm(np.roll(quad, -1, 0) - quad, axis=1)  # u, v, u, v
+            cu, cv = (u0 + u1) / 2, (v0 + v1) / 2
+            hu, hv = max(u1 - u0, 1e-3) / 2, max(v1 - v0, 1e-3) / 2
+            if min(sides[0], sides[2]) < min_edge_px:
+                hu *= 1.5
+            if min(sides[1], sides[3]) < min_edge_px:
+                hv *= 1.5
+            grown = (cu - hu, cu + hu, cv - hv, cv + hv)
+            if not on_screen(project(*grown)):
+                break  # no room to grow: unusable, as before
+            u0, u1, v0, v1 = grown
+            grows += 1
+            continue
         cu, cv, k = (u0 + u1) / 2, (v0 + v1) / 2, 0.9 / 2
         u0, u1, v0, v1 = cu - (u1 - u0) * k, cu + (u1 - u0) * k, cv - (v1 - v0) * k, cv + (v1 - v0) * k
+        shrinks += 1
+        if shrinks == 20:
+            break
     return quad, float(u1 - u0), float(v1 - v0), float(full_u[1] - full_u[0])
 
 
@@ -576,7 +605,7 @@ def plane_from_points(
 def plane_from_fit(
     image_bgr: np.ndarray, mask: np.ndarray, surface: str, f: float, normal: np.ndarray, distance: float,
     down: np.ndarray | None = None, grid_dir: np.ndarray | None = None,
-    min_edge_px: float = MIN_QUAD_EDGE_PX,
+    min_edge_px: float = MIN_QUAD_EDGE_PX, plausible: bool = True,
 ) -> Plane | None:
     """Editable quad for a known plane {X : normal @ X == distance} (mm, camera frame,
     distance > 0) under the mask, or None if implausible for `surface`.
@@ -584,19 +613,21 @@ def plane_from_fit(
     `down` (gravity, used by walls) and `grid_dir` (direction the tile rows run away
     from, used by horizontal surfaces) default to the vanishing-point estimate.
     `min_edge_px`: how short an edge of the quad may be (a countertop's edge is
-    only a few pixels wide)."""
+    only a few pixels wide). `plausible=False` skips the checks that the plane is a
+    room's wall or floor (a face of a box the customer clads: its top can be a hand's
+    width below the camera, its side seen steeply)."""
     normal = np.asarray(normal, np.float64)
     h, w = mask.shape
     K = intrinsics(f, w, h)
     if surface == "wall":
-        if abs(normal[1]) > np.sin(np.radians(35)):  # a wall must be roughly vertical
+        if plausible and abs(normal[1]) > np.sin(np.radians(35)):  # a wall must be roughly vertical
             return None
         if down is None:
             down = estimate_camera(image_bgr, mask, surface, f, focal_known=True).down
         grid = None
     else:
         tilt = np.degrees(np.arccos(np.clip(normal[1], -1, 1)))
-        if tilt > 75 or not (CAMERA_HEIGHT_RANGE_MM[0] <= distance <= CAMERA_HEIGHT_RANGE_MM[1]):
+        if plausible and (tilt > 75 or not (CAMERA_HEIGHT_RANGE_MM[0] <= distance <= CAMERA_HEIGHT_RANGE_MM[1])):
             return None
         down = normal
         grid = grid_dir if grid_dir is not None else estimate_camera(image_bgr, mask, surface, f, True).grid_dir

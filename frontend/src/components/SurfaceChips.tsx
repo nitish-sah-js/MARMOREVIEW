@@ -1,10 +1,9 @@
-import type { ScanSurface } from "../api";
-
 interface Props {
   /** "All walls" / "All countertops" */
   allLabel: string;
-  surfaces: ScanSurface[];
-  /** "all" or one surface id */
+  /** one chip each: a surface, or a clad object (`surfaceGroups.ts`) */
+  surfaces: { id: string; label: string }[];
+  /** "all" or one chip's id */
   value: string;
   onChange: (target: string) => void;
 }

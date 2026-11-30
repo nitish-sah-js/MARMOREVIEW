@@ -46,6 +46,9 @@ BAND_FRAC = 0.014  # refinement band, fraction of the short side (labels' error 
 MIN_BAND_PX = 10
 SNAP_FRAC, MIN_SNAP_PX = 0.004, 3  # GrabCut band around a SAM outline
 MIN_IOU = 0.5  # a refined outline must overlap the label this much
+MIN_INSIDE = 0.9  # ...or lie this much within the label (a thin object under a fat label has a low IoU)
+MIN_KEPT = 0.3  # ...and keep this much of the label: a third is a thin object under a label three times
+# its width; a corner of it is some other thing
 MIN_REFINE_PX = 64  # smaller regions keep the (grown) label
 MAX_REFINED = 32  # the largest regions are refined, the rest keep the (grown) label
 COARSE_GROW_PX = 2  # a label that could not be refined is grown this far
@@ -234,6 +237,21 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
     return np.count_nonzero(a & b) / union if union else 0.0
 
 
+def _agrees(refined: np.ndarray | None, label: np.ndarray) -> bool:
+    """A refined outline agrees with the label when it overlaps it (IoU >= MIN_IOU), or when
+    it lies inside it (MIN_INSIDE) and keeps MIN_KEPT of it: the thin object the label was
+    drawn fat around. False for None or an empty mask."""
+    if refined is None:
+        return False
+    n = np.count_nonzero(refined)
+    if n == 0:
+        return False
+    if _iou(refined, label) >= MIN_IOU:
+        return True
+    both = np.count_nonzero(refined & label)
+    return both >= MIN_INSIDE * n and both >= MIN_KEPT * np.count_nonzero(label)
+
+
 def _regions(labels: np.ndarray, band: int) -> tuple[list[Region], np.ndarray]:
     """The OBJECT components to refine (largest first), and a mask of the others."""
     h, w = labels.shape
@@ -260,7 +278,7 @@ def _regions(labels: np.ndarray, band: int) -> tuple[list[Region], np.ndarray]:
 def _accept(region: Region, refined: np.ndarray | None, band: int) -> np.ndarray | None:
     """The refined outline limited to `band` px from the label's, with the label's
     interior kept; None if it does not overlap the label enough."""
-    if refined is None or _iou(refined, region.label) < MIN_IOU:
+    if not _agrees(refined, region.label):
         return None
     lab = region.label.astype(np.uint8)
     k = _disk(band)
@@ -325,7 +343,8 @@ def _edge_steps(crop: np.ndarray, label: np.ndarray, cut: np.ndarray, wide: np.n
 
 def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
                    geo: RoomGeometry | None = None, planes=None,
-                   protect: np.ndarray | None = None) -> np.ndarray:
+                   protect: np.ndarray | None = None,
+                   trace: list[dict] | None = None) -> np.ndarray:
     """Labels with every OBJECT region next to a tileable surface redrawn at full
     resolution (a copy). `refiner`: `SamRefiner` / `ClassicRefiner` (default); the
     classical one also redoes whatever SAM gets wrong. `geo` + `planes` (the room's
@@ -333,7 +352,10 @@ def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
     FREE_REMOVE_PX; without them only that outer ring can be dropped.
     `protect`: pixels the refinement must not touch - a countertop's top that the
     labeller called "cabinet" and the geometry promoted must not be swallowed by
-    the cabinet's outline again."""
+    the cabinet's outline again.
+    `trace`: a list gets one dict per refined region, in region order (`roi`, `label_px`,
+    `via`, `proposed_px`, `cut_px`, `dropped_px`, `released_px`, `blocked_px`, `added_px`):
+    what the refinement did to that object. It changes nothing in the result."""
     t0 = time.perf_counter()
     classic = ClassicRefiner()
     refiner = refiner or classic
@@ -354,7 +376,7 @@ def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
     tiled = 0
     if hasattr(refiner, "refine_tiled"):  # SAM wrong on a whole region: try it in tiles
         for i, (r, m) in enumerate(zip(regions, first)):
-            if m is None or _iou(m, r.label) < MIN_IOU:
+            if not _agrees(m, r.label):
                 try:
                     first[i] = refiner.refine_tiled(image_bgr, r, band)
                     tiled += first[i] is not None
@@ -363,7 +385,7 @@ def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
     if not isinstance(refiner, ClassicRefiner):  # snap the model's outlines to the photo
         snap = snap_px(labels.shape)
         for i, (r, m) in enumerate(zip(regions, first)):
-            if m is not None and m.any() and _iou(m, r.label) >= MIN_IOU:
+            if _agrees(m, r.label):
                 snapped = snap_outline(image_bgr, r, m, snap, band)
                 first[i] = m if snapped is None else snapped
     accepted = [_accept(r, m, band) for r, m in zip(regions, first)]
@@ -379,10 +401,14 @@ def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
     on_planes = _on_planes(geo, planes, (h, w))
     narrow_r = max(2, -(-geo.stride // 2)) if geo is not None else 2  # parts < ~a stride wide
     added, removed = np.zeros((h, w), bool), np.zeros((h, w), bool)
-    for r, a in zip(regions, accepted):
+    for r, a, v in zip(regions, accepted, via):
         x0, y0, x1, y1 = r.roi
         if a is None:
             rest[y0:y1, x0:x1] |= r.label
+            if trace is not None:
+                trace.append(dict(roi=(x0, y0, x1, y1), label_px=int(r.label.sum()), via=None,
+                                  proposed_px=0, cut_px=0, dropped_px=0, released_px=0,
+                                  blocked_px=0, added_px=0))
             continue
         added[y0:y1, x0:x1] |= a & ~r.label
         depth = cv2.distanceTransform(r.label.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
@@ -401,6 +427,12 @@ def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
         droppable |= _edge_steps(image_bgr[y0:y1, x0:x1], r.label, cut, wide, droppable, seeds,
                                  others, geo.stride if geo is not None else 0)
         removed[y0:y1, x0:x1] |= droppable
+        if trace is not None:
+            n_cut, n_dropped = int(cut.sum()), int(droppable.sum())
+            trace.append(dict(roi=(x0, y0, x1, y1), label_px=int(r.label.sum()), via=v,
+                              proposed_px=int(a.sum()), cut_px=n_cut, dropped_px=n_dropped,
+                              released_px=0, blocked_px=n_cut - n_dropped,
+                              added_px=int((a & ~r.label).sum())))
     if rest.any():
         added |= cv2.dilate(rest.astype(np.uint8), _disk(COARSE_GROW_PX)).astype(bool) & ~obj
     removed &= ~added

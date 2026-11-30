@@ -94,3 +94,41 @@ def test_quad_validation():
     assert not geometry.quad_is_valid([[0, 0], [100, 0], [100, 100], [99, 98]])  # sliver corner
     assert not geometry.quad_is_valid([[0, 0], [100, 0], [100, 100], [96, 100]])  # tiny edge
     assert geometry.quad_is_valid([[300, 100], [700, 160], [900, 700], [100, 690]])  # strong perspective
+
+
+def test_a_thin_edge_on_worktop_gets_a_usable_quad():
+    """A worktop seen nearly edge-on in a small photo is a strip a few pixels tall.
+
+    The quad is only where the tile grid is placed (the alpha decides where the tile
+    goes), so it may reach beyond the strip; it used to shrink until it was a 28 x 2 px
+    sliver that `quad_is_valid` rejected, and the scan dropped the countertop."""
+    h = w = 554
+    mask = np.zeros((h, w), bool)
+    mask[320:326, 40:460] = True  # 6 px tall, on a level plane 362 mm below the camera
+    plane = geometry.plane_from_fit(np.zeros((h, w, 3), np.uint8), mask, "countertop", 500.0,
+                                    np.array([0.0, 1.0, 0.0]), 362.0, grid_dir=np.array([0.0, 0.0, 1.0]))
+    assert plane is not None
+    q = plane.quad
+    assert geometry.quad_is_valid(q)
+    assert (q >= 0).all() and (q[:, 0] <= w).all() and (q[:, 1] <= h).all()
+    # the tile grid still sits on the strip
+    assert q[:, 0].min() < 250 < q[:, 0].max() and q[:, 1].min() <= 326 and q[:, 1].max() >= 320
+
+
+def test_a_box_top_near_the_camera_gets_a_quad_when_asked():
+    """The top of a box the customer clads can be a hand's width below the camera, and
+    its side steeper than any wall: `plausible=False` places the grid anyway."""
+    h = w = 554
+    mask = np.zeros((h, w), bool)
+    mask[320:360, 140:420] = True
+    args = (np.zeros((h, w, 3), np.uint8), mask, "countertop", 500.0, np.array([0.0, 1.0, 0.0]), 150.0)
+    kw = {"grid_dir": np.array([0.0, 0.0, 1.0])}
+    assert geometry.plane_from_fit(*args, **kw) is None  # 150 mm below: not a room's floor
+    plane = geometry.plane_from_fit(*args, plausible=False, **kw)
+    assert plane is not None and geometry.quad_is_valid(plane.quad)
+    steep = np.array([0.0, -0.7, 0.714])
+    steep /= np.linalg.norm(steep)
+    wall_args = (np.zeros((h, w, 3), np.uint8), mask, "wall", 500.0, steep, 900.0)
+    down = np.array([0.0, 1.0, 0.0])
+    assert geometry.plane_from_fit(*wall_args, down=down) is None
+    assert geometry.plane_from_fit(*wall_args, down=down, plausible=False) is not None

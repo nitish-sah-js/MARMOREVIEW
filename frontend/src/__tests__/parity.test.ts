@@ -18,6 +18,8 @@ import { describe, expect, it } from "vitest";
 import { apply, invert, quadIsValid, rectangleAspect, rectToQuad, MIN_QUAD_EDGE_PX, MIN_QUAD_CORNER_SIN } from "../homography";
 import { keyAt, partMap, type SplitLine } from "../partition";
 import { gridSegments } from "../homography";
+import { EDGE_PROFILES, profileShape } from "../edgeProfiles";
+import type { EdgeProfile } from "../api";
 
 interface Parity {
   constants: { MIN_QUAD_EDGE_PX: number; MIN_QUAD_CORNER_SIN: number };
@@ -34,6 +36,7 @@ interface Parity {
     vertical_row1_mm: number[];
     horizontal_mm: number[];
   }[];
+  edgeProfiles: { profile: EdgeProfile; thickness_mm: number; top: "arc" | "chamfer" | null; size: number; bottom: number }[];
 }
 
 const parity: Parity = JSON.parse(
@@ -173,5 +176,22 @@ describe("parity with the texture the backend builds", () => {
       rotationDeg: 0,
     });
     expect(segs).toEqual([]);
+  });
+});
+
+
+describe("parity with backend/app/pipeline/slab_edge.py (the edge profiles)", () => {
+  it("offers exactly the profiles the render draws", () => {
+    const backend = [...new Set(parity.edgeProfiles.map((p) => p.profile))];
+    expect(EDGE_PROFILES.map((p) => p.value)).toEqual(backend);
+  });
+
+  it("draws the same cross-section as the render", () => {
+    for (const p of parity.edgeProfiles) {
+      const got = profileShape(p.profile, p.thickness_mm);
+      expect(got.top).toBe(p.top);
+      expect(got.size).toBeCloseTo(p.size, 9);
+      expect(got.bottom).toBeCloseTo(p.bottom, 9);
+    }
   });
 });

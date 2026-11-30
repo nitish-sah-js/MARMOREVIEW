@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
   ApiError,
-  setShopKey,
   type EdgeProfile,
   type Finish,
   type Kind,
@@ -12,13 +11,42 @@ import {
   type Surface,
   type TileDetails,
 } from "../api";
+import { useAuth } from "../auth";
+import { EdgeProfilePreview, edgeSummary } from "../components/EdgeProfilePreview";
+import { ProfilePanel } from "../components/ProfilePanel";
 import { tileLink } from "../restore";
+import { EDGE_PROFILES, isEdgeProfile } from "../edgeProfiles";
+import { DeleteCross } from "../components/DeleteCross";
 
 const SURFACES: Surface[] = ["floor", "wall", "countertop"];
 
-/** The slab's edge: the thicknesses and the overhangs the shop offers. */
-const THICKNESSES = [20, 30, 40, 60];
-const OVERHANGS = [0, 10, 20, 30];
+/** The common overhangs the shop offers. */
+const OVERHANG_PRESETS = [0, 10, 20, 30, 40];
+
+/** The thickness and overhang limits accepted by the API. */
+const MIN_THICKNESS_MM = 12;
+const MAX_THICKNESS_MM = 100;
+const DEFAULT_THICKNESS_MM = 20;
+const MIN_OVERHANG_MM = 0;
+const MAX_OVERHANG_MM = 40;
+const DEFAULT_OVERHANG_MM = 20;
+/** Direct entry keeps fractional-millimetre precision; the +/- buttons move 1 mm. */
+const MM_INPUT_STEP = "any";
+/** The thicknesses the shop sells most of. */
+const THICKNESS_PRESETS = [12, 20, 30, 40, 60];
+
+/** A millimetre value the control can hold. Fractional product values survive. */
+function clampMm(mm: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(mm)) return fallback;
+  return Math.min(max, Math.max(min, mm));
+}
+
+/** The corner a product keeps: its own (any profile the render knows), square
+ *  only when it has none. (Anything but "eased" used to become square, so editing
+ *  a bullnose product would have saved it as square.) */
+function edgeProfileOf(profile: EdgeProfile | undefined): EdgeProfile {
+  return isEdgeProfile(profile) ? profile : "square";
+}
 
 /** The sections the shop can filter by ("all" = every section). */
 const FILTERS: { key: Kind | "all"; label: string }[] = [
@@ -37,23 +65,25 @@ interface Props {
  *  or a product in the catalogue being changed. */
 type Mode = "add" | "edit" | "publish" | "product";
 
-/** Shopkeeper side (at #shop): add marble slabs to the catalog with their real size,
- *  and keep tiles in the shop's own library to use another time. */
-export function ShopUpload({ onChange }: Props) {
+/** Seller side (at #seller): the seller's own catalogue and their own tile library.
+ *  Nobody else sees them - not another seller, not a visitor. */
+export function SellerConsole({ onChange }: Props) {
+  const { logout } = useAuth();
   const [marbles, setMarbles] = useState<Marble[]>([]);
   const [tiles, setTiles] = useState<SavedTile[]>([]);
-  // The server wants the shop key: null = not asked, else the key form (with a message).
-  const [keyPrompt, setKeyPrompt] = useState<string | null>(null);
-  const [keyInput, setKeyInput] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
   const [width, setWidth] = useState(1200);
   const [height, setHeight] = useState(600);
   const [finish, setFinish] = useState<Finish>("polished");
   const [surfaces, setSurfaces] = useState<Surface[]>(["floor", "wall"]);
-  const [thickness, setThickness] = useState(20);
-  const [overhang, setOverhang] = useState(20);
-  const [profile, setProfile] = useState<EdgeProfile>("eased");
+  // The thickness is kept twice: as the number that is sent, and as the text the
+  // field shows (so it can be emptied and typed over).
+  const [thickness, setThickness] = useState(DEFAULT_THICKNESS_MM);
+  const [thicknessText, setThicknessText] = useState(String(DEFAULT_THICKNESS_MM));
+  const [overhang, setOverhang] = useState(DEFAULT_OVERHANG_MM);
+  const [overhangText, setOverhangText] = useState(String(DEFAULT_OVERHANG_MM));
+  const [profile, setProfile] = useState<EdgeProfile>("square");
   const [mode, setMode] = useState<Mode>("add");
   const [target, setTarget] = useState<SavedTile | Marble | null>(null);
   const [filter, setFilter] = useState<Kind | "all">("all");
@@ -66,39 +96,99 @@ export function ShopUpload({ onChange }: Props) {
     if (preview) URL.revokeObjectURL(preview);
   }, [preview]);
 
-  /** Runs a shop request; a 403 asks for the shop key instead of failing. */
+  /** Runs a request; a 401 means the session is gone (the page asks to sign in). */
   const guarded = useCallback(async <T,>(run: () => Promise<T>): Promise<T | undefined> => {
     try {
-      const out = await run();
-      setKeyPrompt(null);
-      return out;
+      return await run();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 403) {
-        setKeyPrompt((p) => (p === null ? "" : "That key was not accepted."));
+      if (e instanceof ApiError && e.status === 401) {
+        setError("Your session has ended. Sign in again.");
+        await logout();
         return undefined;
       }
       throw e;
     }
-  }, []);
+  }, [logout]);
 
   const load = useCallback(async () => {
     try {
-      const [all, mine] = await Promise.all([guarded(api.listAllMarbles), guarded(api.listSavedTiles)]);
+      const [all, mine] = await Promise.all([guarded(api.listMarbles), guarded(api.listSavedTiles)]);
       if (all) setMarbles(all);
       if (mine) setTiles(mine);
     } catch (e) {
-      setError(`Cannot load the catalog: ${(e as Error).message}`);
+      setError(`Cannot load the catalogue: ${(e as Error).message}`);
     }
   }, [guarded]);
   useEffect(() => {
     load();
   }, [load]);
 
-  function saveKey(e: React.FormEvent) {
-    e.preventDefault();
-    setShopKey(keyInput.trim());
-    setKeyInput("");
-    load();
+  /** Sets the thickness (and what the field shows). */
+  function setThicknessMm(mm: number, fallback: number = thickness) {
+    const v = clampMm(mm, MIN_THICKNESS_MM, MAX_THICKNESS_MM, fallback);
+    setThickness(v);
+    setThicknessText(String(v));
+  }
+
+  /** The thickness the field shows, as a number (the last good one if the text is empty). */
+  function thicknessInField(): number {
+    const text = thicknessText.trim();
+    const n = Number(text);
+    return text !== "" && Number.isFinite(n) ? n : thickness;
+  }
+
+  /** The thickness as it is used: the field's value, held inside the control's range. */
+  function thicknessMm(): number {
+    return clampMm(thicknessInField(), MIN_THICKNESS_MM, MAX_THICKNESS_MM, thickness);
+  }
+
+  /** One millimetre thinner or thicker. */
+  function stepThickness(delta: number) {
+    setThicknessMm(Number((thicknessInField() + delta).toFixed(2)));
+  }
+
+  /** What the field shows when it is left: a thickness the control can hold. */
+  function commitThickness() {
+    const text = thicknessText.trim();
+    if (text === "") {
+      setThicknessText(String(thickness));
+      return;
+    }
+    setThicknessMm(Number(text));
+  }
+
+  /** Sets the overhang (and what the field shows). */
+  function setOverhangMm(mm: number, fallback: number = overhang) {
+    const v = clampMm(mm, MIN_OVERHANG_MM, MAX_OVERHANG_MM, fallback);
+    setOverhang(v);
+    setOverhangText(String(v));
+  }
+
+  /** The overhang the field shows, as a number (the last good one if empty). */
+  function overhangInField(): number {
+    const text = overhangText.trim();
+    const n = Number(text);
+    return text !== "" && Number.isFinite(n) ? n : overhang;
+  }
+
+  /** The overhang as used: the field's value, held inside the API's range. */
+  function overhangMm(): number {
+    return clampMm(overhangInField(), MIN_OVERHANG_MM, MAX_OVERHANG_MM, overhang);
+  }
+
+  /** One millimetre less or more overhang. */
+  function stepOverhang(delta: number) {
+    setOverhangMm(Number((overhangInField() + delta).toFixed(2)));
+  }
+
+  /** Commit the overhang when its field is left. */
+  function commitOverhang() {
+    const text = overhangText.trim();
+    if (text === "") {
+      setOverhangText(String(overhang));
+      return;
+    }
+    setOverhangMm(Number(text));
   }
 
   /** The form's details, as the API takes them. */
@@ -108,8 +198,8 @@ export function ShopUpload({ onChange }: Props) {
     height_mm: height,
     finish,
     surfaces: surfaces.join(","),
-    thickness_mm: thickness,
-    overhang_mm: overhang,
+    thickness_mm: thicknessMm(),
+    overhang_mm: overhangMm(),
     edge_profile: profile,
   });
 
@@ -136,9 +226,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(600);
     setFinish("polished");
     setSurfaces(["floor", "wall"]);
-    setThickness(20);
-    setOverhang(20);
-    setProfile("eased");
+    setThicknessMm(DEFAULT_THICKNESS_MM);
+    setOverhangMm(DEFAULT_OVERHANG_MM);
+    setProfile("square");
     setMode("add");
     setTarget(null);
   }
@@ -155,7 +245,7 @@ export function ShopUpload({ onChange }: Props) {
     setBusy(true);
     setError(null);
     try {
-      if (await guarded(() => api.createShopMarble(tileForm()))) {
+      if (await guarded(() => api.createMarble(tileForm()))) {
         resetForm();
         load();
         onChange();
@@ -234,9 +324,9 @@ export function ShopUpload({ onChange }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const updated = await guarded(() => api.updateShopMarble((target as Marble).id, details()));
+      const updated = await guarded(() => api.updateMarble((target as Marble).id, details()));
       if (updated && file) {
-        const withPhoto = await guarded(() => api.replaceShopMarblePhoto((target as Marble).id, file));
+        const withPhoto = await guarded(() => api.replaceMarblePhoto((target as Marble).id, file));
         if (withPhoto) setMarbles((ms) => ms.map((m) => (m.id === withPhoto.id ? withPhoto : m)));
       } else if (updated) {
         setMarbles((ms) => ms.map((m) => (m.id === updated.id ? updated : m)));
@@ -259,9 +349,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(t.height_mm);
     setFinish(t.finish);
     setSurfaces(t.surfaces);
-    setThickness(t.thickness_mm);
-    setOverhang(t.overhang_mm);
-    setProfile(t.edge_profile);
+    setThicknessMm(t.thickness_mm, DEFAULT_THICKNESS_MM);
+    setOverhangMm(t.overhang_mm, DEFAULT_OVERHANG_MM);
+    setProfile(edgeProfileOf(t.edge_profile));
     setTarget(t);
     setMode("edit");
     setError(null);
@@ -275,9 +365,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(t.height_mm);
     setFinish(t.finish);
     setSurfaces(t.surfaces);
-    setThickness(t.thickness_mm);
-    setOverhang(t.overhang_mm);
-    setProfile(t.edge_profile);
+    setThicknessMm(t.thickness_mm, DEFAULT_THICKNESS_MM);
+    setOverhangMm(t.overhang_mm, DEFAULT_OVERHANG_MM);
+    setProfile(edgeProfileOf(t.edge_profile));
     setTarget(t);
     setMode("publish");
     setError(null);
@@ -291,9 +381,9 @@ export function ShopUpload({ onChange }: Props) {
     setHeight(m.height_mm);
     setFinish(m.finish);
     setSurfaces(m.surfaces);
-    setThickness(m.thickness_mm);
-    setOverhang(m.overhang_mm);
-    setProfile(m.edge_profile);
+    setThicknessMm(m.thickness_mm, DEFAULT_THICKNESS_MM);
+    setOverhangMm(m.overhang_mm, DEFAULT_OVERHANG_MM);
+    setProfile(edgeProfileOf(m.edge_profile));
     setTarget(m);
     setMode("product");
     setError(null);
@@ -305,8 +395,17 @@ export function ShopUpload({ onChange }: Props) {
     setShowHistory(next);
     if (!next) return;
     try {
-      const h = await guarded(api.listShopHistory);
+      const h = await guarded(api.listSellerHistory);
       if (h) setHistory(h);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function removeHistory(h: ShopEvent) {
+    if (!window.confirm(`Delete this line of the history ("${h.what}")? Only the line goes, not the photo.`)) return;
+    try {
+      if (await guarded(() => api.deleteHistory(h.id))) setHistory((all) => all.filter((x) => x.id !== h.id));
     } catch (err) {
       setError((err as Error).message);
     }
@@ -325,7 +424,7 @@ export function ShopUpload({ onChange }: Props) {
   }
 
   async function remove(m: Marble) {
-    if (!window.confirm(`Delete "${m.name}" from the catalog?`)) return;
+    if (!window.confirm(`Delete "${m.name}" from the catalog? This cannot be undone.`)) return;
     try {
       if (await guarded(() => api.deleteMarble(m.id))) {
         if (target?.id === m.id) resetForm();
@@ -335,23 +434,6 @@ export function ShopUpload({ onChange }: Props) {
     } catch (err) {
       setError((err as Error).message);
     }
-  }
-
-  if (keyPrompt !== null) {
-    return (
-      <form className="panel shop-key" onSubmit={saveKey}>
-        <h2>Shop key</h2>
-        <p className="hint">This page is for the shop. Enter the shop key to manage the catalog.</p>
-        <label>
-          Key
-          <input type="password" autoComplete="current-password" value={keyInput} onChange={(e) => setKeyInput(e.target.value)} autoFocus />
-        </label>
-        {keyPrompt && <p className="error">{keyPrompt}</p>}
-        <button className="primary" disabled={!keyInput.trim()}>
-          Continue
-        </button>
-      </form>
-    );
   }
 
   const editing = mode !== "add";
@@ -443,43 +525,114 @@ export function ShopUpload({ onChange }: Props) {
         {surfaces.includes("countertop") && (
           <div className="edge-fields">
             <span className="hint">The slab's edge (how it reads in a room)</span>
-            <label>
-              Thickness
-              <div className="seg-buttons">
-                {THICKNESSES.map((t) => (
+            <div className="edge-measure-field">
+              <label htmlFor="slab-thickness">Thickness (mm)</label>
+              <div className="stepper">
+                <button
+                  type="button"
+                  onClick={() => stepThickness(-1)}
+                  disabled={thicknessMm() <= MIN_THICKNESS_MM}
+                  aria-label="Decrease thickness"
+                  title="One millimetre thinner"
+                >
+                  -1 mm
+                </button>
+                <input
+                  id="slab-thickness"
+                  type="number"
+                  min={MIN_THICKNESS_MM}
+                  max={MAX_THICKNESS_MM}
+                  step={MM_INPUT_STEP}
+                  value={thicknessText}
+                  onChange={(e) => setThicknessText(e.target.value)}
+                  onBlur={commitThickness}
+                />
+                <button
+                  type="button"
+                  onClick={() => stepThickness(1)}
+                  disabled={thicknessMm() >= MAX_THICKNESS_MM}
+                  aria-label="Increase thickness"
+                  title="One millimetre thicker"
+                >
+                  +1 mm
+                </button>
+              </div>
+              <div className="presets measure-presets" role="group" aria-label="Common thicknesses">
+                {THICKNESS_PRESETS.map((t) => (
                   <button
                     type="button"
                     key={t}
-                    className={thickness === t ? "active" : ""}
-                    onClick={() => setThickness(t)}
+                    className={"small" + (thicknessMm() === t ? " active" : "")}
+                    aria-pressed={thicknessMm() === t}
+                    onClick={() => setThicknessMm(t)}
                   >
                     {t} mm
                   </button>
                 ))}
               </div>
-            </label>
-            <label>
-              Overhang (how far it reaches over its base)
-              <div className="seg-buttons">
-                {OVERHANGS.map((o) => (
+              <small className="hint">
+                Between {MIN_THICKNESS_MM} and {MAX_THICKNESS_MM} mm. The buttons move 1 mm;
+                direct entry keeps fractional-millimetre precision.
+              </small>
+            </div>
+            <div className="edge-measure-field">
+              <label htmlFor="slab-overhang">Overhang (mm)</label>
+              <div className="stepper">
+                <button
+                  type="button"
+                  onClick={() => stepOverhang(-1)}
+                  disabled={overhangMm() <= MIN_OVERHANG_MM}
+                  aria-label="Decrease overhang"
+                  title="One millimetre less overhang"
+                >
+                  -1 mm
+                </button>
+                <input
+                  id="slab-overhang"
+                  type="number"
+                  min={MIN_OVERHANG_MM}
+                  max={MAX_OVERHANG_MM}
+                  step={MM_INPUT_STEP}
+                  value={overhangText}
+                  onChange={(e) => setOverhangText(e.target.value)}
+                  onBlur={commitOverhang}
+                />
+                <button
+                  type="button"
+                  onClick={() => stepOverhang(1)}
+                  disabled={overhangMm() >= MAX_OVERHANG_MM}
+                  aria-label="Increase overhang"
+                  title="One millimetre more overhang"
+                >
+                  +1 mm
+                </button>
+              </div>
+              <div className="presets measure-presets" role="group" aria-label="Common overhangs">
+                {OVERHANG_PRESETS.map((o) => (
                   <button
                     type="button"
                     key={o}
-                    className={overhang === o ? "active" : ""}
-                    onClick={() => setOverhang(o)}
+                    className={"small" + (overhangMm() === o ? " active" : "")}
+                    aria-pressed={overhangMm() === o}
+                    onClick={() => setOverhangMm(o)}
                   >
                     {o} mm
                   </button>
                 ))}
               </div>
-            </label>
+              <small className="hint">
+                How far the slab reaches over its base, from {MIN_OVERHANG_MM} to {MAX_OVERHANG_MM} mm.
+              </small>
+            </div>
             <label>
               Edge
               <select value={profile} onChange={(e) => setProfile(e.target.value as EdgeProfile)}>
-                <option value="eased">Eased (a rounded, lit corner)</option>
-                <option value="square">Square (a crisp corner)</option>
+                {EDGE_PROFILES.map((p) => (
+                  <option key={p.value} value={p.value}>{p.label}</option>
+                ))}
               </select>
             </label>
+            <EdgeProfilePreview thicknessMm={thicknessMm()} overhangMm={overhangMm()} profile={profile} />
           </div>
         )}
         {error && <p className="error">{error}</p>}
@@ -505,6 +658,13 @@ export function ShopUpload({ onChange }: Props) {
       </form>
 
       <div className="shop-side">
+        <section className="panel">
+          <div className="section-head">
+            <h2>Your account</h2>
+          </div>
+          <ProfilePanel />
+        </section>
+
         <section className="panel">
           <div className="section-head">
             <h2>Section</h2>
@@ -542,6 +702,7 @@ export function ShopUpload({ onChange }: Props) {
                       <strong>{h.what}</strong>
                       <span className="hint">{new Date(h.at).toLocaleString()}</span>
                     </div>
+                    <DeleteCross label={`Delete the history line: ${h.what}`} onClick={() => void removeHistory(h)} />
                   </li>
                 ))}
               </ul>
@@ -554,29 +715,31 @@ export function ShopUpload({ onChange }: Props) {
           <p className="hint">Kept here for the shop: publish one to the catalog when you want the customers to see it.</p>
           {shownTiles.length === 0 && <p className="hint">No saved tiles here.</p>}
           <div className="catalog">
-            {shownTiles.map((t) => (
-              <figure key={t.id} className="card">
-                <img src={t.image_url} alt={t.name} />
-                <figcaption>
-                  <strong>{t.name}</strong>
-                  <span>
-                    {t.width_mm}×{t.height_mm} mm · {t.finish}
-                  </span>
-                  <span className="tags">{t.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
-                </figcaption>
-                <div className="card-actions">
-                  <button className="small" aria-label={`Add ${t.name} to the catalog`} onClick={() => startPublish(t)}>
-                    Add to catalog…
-                  </button>
-                  <button className="ghost small" aria-label={`Edit ${t.name}`} onClick={() => startEdit(t)}>
-                    Edit
-                  </button>
-                  <button className="ghost small" aria-label={`Forget ${t.name}`} onClick={() => removeTile(t)}>
-                    Forget
-                  </button>
-                </div>
-              </figure>
-            ))}
+            {shownTiles.map((t) => {
+              const edge = edgeSummary(t);
+              return (
+                <figure key={t.id} className="card">
+                  <DeleteCross label={`Forget ${t.name}`} onClick={() => void removeTile(t)} />
+                  <img src={t.image_url} alt={t.name} />
+                  <figcaption>
+                    <strong>{t.name}</strong>
+                    <span>
+                      {t.width_mm}×{t.height_mm} mm · {t.finish}
+                    </span>
+                    {edge && <span className="edge-note">{edge}</span>}
+                    <span className="tags">{t.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
+                  </figcaption>
+                  <div className="card-actions">
+                    <button className="small" aria-label={`Add ${t.name} to the catalog`} onClick={() => startPublish(t)}>
+                      Add to catalog…
+                    </button>
+                    <button className="ghost small" aria-label={`Edit ${t.name}`} onClick={() => startEdit(t)}>
+                      Edit
+                    </button>
+                  </div>
+                </figure>
+              );
+            })}
           </div>
         </section>
 
@@ -584,33 +747,35 @@ export function ShopUpload({ onChange }: Props) {
           <h2>Catalog ({filter === "all" ? marbles.length : `${shownMarbles.length} of ${marbles.length}`})</h2>
           {shownMarbles.length === 0 && <p className="hint">No marbles here.</p>}
           <div className="catalog">
-            {shownMarbles.map((m) => (
-              <figure key={m.id} className="card">
-                <img src={m.image_url} alt={m.name} />
-                <figcaption>
-                  <strong>{m.name}</strong>
-                  <span>
-                    {m.width_mm}×{m.height_mm} mm · {m.finish}
-                  </span>
-                  <span className="tags">{m.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
-                  {m.source === "customer" && <span className="badge">Customer upload</span>}
-                </figcaption>
-                <div className="card-actions">
-                  {m.source === "shop" && (
-                    <button className="small" aria-label={`Edit ${m.name}`} onClick={() => startEditProduct(m)}>
-                      Edit
-                    </button>
-                  )}
-                  <a className="button small" href={tileLink(m.id)} aria-label={`See ${m.name} in a room`}
-                     title="See this tile in a room photo">
-                    See it in a room
-                  </a>
-                  <button className="ghost small" aria-label={`Delete ${m.name}`} onClick={() => remove(m)}>
-                    Delete
-                  </button>
-                </div>
-              </figure>
-            ))}
+            {shownMarbles.map((m) => {
+              const edge = edgeSummary(m);
+              return (
+                <figure key={m.id} className="card">
+                  <DeleteCross label={`Delete ${m.name}`} onClick={() => void remove(m)} />
+                  <img src={m.image_url} alt={m.name} />
+                  <figcaption>
+                    <strong>{m.name}</strong>
+                    <span>
+                      {m.width_mm}×{m.height_mm} mm · {m.finish}
+                    </span>
+                    {edge && <span className="edge-note">{edge}</span>}
+                    <span className="tags">{m.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
+                    {m.source === "customer" && <span className="badge">Customer upload</span>}
+                  </figcaption>
+                  <div className="card-actions">
+                    {m.source === "seller" && (
+                      <button className="small" aria-label={`Edit ${m.name}`} onClick={() => startEditProduct(m)}>
+                        Edit
+                      </button>
+                    )}
+                    <a className="button small" href={tileLink(m.id)} aria-label={`See ${m.name} in a room`}
+                       title="See this tile in a room photo">
+                      See it in a room
+                    </a>
+                  </div>
+                </figure>
+              );
+            })}
           </div>
         </section>
       </div>

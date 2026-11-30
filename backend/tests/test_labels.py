@@ -361,3 +361,40 @@ def test_top1_folding_of_a_per_pixel_model():
     codes = labels.code_scores(probs, lut, "top1")
     assert codes.shape == (1, 6, 1, 2)
     assert labels.upsampled_argmax(codes, 1, 2).tolist() == [[labels.WALL, labels.OBJECT]]
+
+
+def test_label_full_gives_the_same_codes_and_each_pixels_class():
+    """`label_full` is `label` plus the class of every pixel: the class among its
+    code's classes (a "sink" pixel is an object, and a fixture; a "shelf" pixel is
+    an object a worktop may hide behind)."""
+    torch = pytest.importorskip("torch")
+    # query 0 "floor" on the bottom half, query 1 "wall" on top, query 2 "sink" and
+    # query 3 "shelf" on two blocks; class ids 0 wall, 1 floor, 2 sink, 3 shelf
+    cls = torch.full((1, 4, 5), -10.0)
+    cls[0, 0, 1] = cls[0, 1, 0] = cls[0, 2, 2] = cls[0, 3, 3] = 10.0
+
+    def masks(h, w):
+        m = torch.full((1, 4, h, w), -10.0)
+        m[0, 0, h // 2:] = 10.0
+        m[0, 1, :h // 2] = 10.0
+        m[0, 2, h // 4:, 3 * w // 4:] = 20.0
+        m[0, 3, h // 4:, : w // 4] = 20.0
+        return m
+
+    id2label = {0: "wall", 1: "floor", 2: "sink", 3: "shelf"}
+    lab = _query_labeler(torch, _QueryModel(torch, cls, masks), id2label)
+    lab.model.config = types.SimpleNamespace(id2label={str(k): v for k, v in id2label.items()})
+    plain = lab.label(np.zeros((480, 640, 3), np.uint8))
+    codes, hints = lab.label_full(np.zeros((480, 640, 3), np.uint8))
+    assert np.array_equal(codes, plain)
+    assert hints.classes.shape == (480, 640)
+    assert (hints.classes[200:, 520:] == 2).all() and hints.fixtures[200:, 520:].all()
+    assert (hints.classes[200:, :120] == 3).all() and hints.worktop_like[200:, :120].all()
+    assert not hints.fixtures[200:, :120].any() and not hints.worktop_like[:100].any()
+
+
+def test_class_names_match_any_synonym():
+    """ADE20K's trash can is "ashcan, trash can, ...": its first name alone misses it."""
+    ids = labels.class_ids({7: "ashcan, trash can, garbage can", 8: "sofa, couch", 9: "sink"},
+                           labels.FIXTURE_NAMES)
+    assert list(ids) == [7, 9]

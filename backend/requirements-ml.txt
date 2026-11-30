@@ -3,9 +3,8 @@
 transformers>=4.45
 sam2>=1.1
 huggingface_hub>=0.25
+# Marigold IID Lighting (intrinsic.MarigoldDecomposer; CreativeML Open RAIL++-M): the room lighting model,
+# on by default (MARBLE_INTRINSIC=off turns it off). Weights (~2 GB) download on the first upload.
+diffusers>=0.33
+accelerate
 # Metric geometry (MoGe-2), not on PyPI: uv pip install "git+https://github.com/microsoft/MoGe.git"
-# Intrinsic shading (compphoto/Intrinsic; ACADEMIC USE ONLY, may be patented - not cleared for commercial use;
-# MARBLE_INTRINSIC=off restores the blurred-photo shading). Not on PyPI; its git deps pull opencv-python, which
-# clashes with opencv-python-headless, so install its deps first and the three git packages with --no-deps:
-#   uv pip install "timm==1.0.30" antialiased_cnns kornia scikit-image imageio beautifulsoup4 gdown matplotlib tqdm requests scipy
-#   uv pip install --no-deps "intrinsic @ git+https://github.com/compphoto/Intrinsic@1a93aaf" "altered_midas @ git+https://github.com/CCareaga/MiDaS@fb51e3a" "chrislib @ git+https://github.com/CCareaga/chrislib@9a4c63f"

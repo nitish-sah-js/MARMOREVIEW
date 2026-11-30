@@ -17,11 +17,12 @@ Results are cached per room under `storage/scans/{room_id}/`.
 from __future__ import annotations
 
 import json
+import re
 import logging
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -60,6 +61,13 @@ class ScanSurface:
     # computed again for another slab thickness. None for the other surfaces,
     # and for the scans made before this was kept (they keep their band's alpha).
     edge: dict | None = None
+    # Who made it: "scan" (the automatic scan) or "hand" (the customer, in the
+    # editor). A rescan must never overwrite what the customer drew.
+    source: str = "scan"
+    # The object it is a face of ("box-1"), when the customer clad an object: its
+    # faces are saved as one surface each (`faces.py`), drawn after the plain walls,
+    # lit from one reference and stored already straightened. None for the rest.
+    group: str | None = None
 
 
 @dataclass
@@ -67,6 +75,21 @@ class RoomScan:
     status: str  # "ok" | "unavailable"
     surfaces: list[ScanSurface] = field(default_factory=list)
     labels: np.ndarray | None = None  # uint8 label map the scan was made from
+    # What made the scan (`SCAN_VERSION` for a new one): it is the scan's, so a
+    # save keeps it. 1: the scans from before it was kept.
+    version: int = 1
+    # The label model's class id per pixel (uint8, `labels.ClassHints.classes`):
+    # what an "object" was (a sink, a cabinet). None without it.
+    classes: np.ndarray | None = None
+
+
+# The scan's version. 2: a countertop's front face keeps the geometry of its band
+# (so the band follows the product's thickness). 3: every face of an L-shaped
+# worktop is grouped with its top and keeps to its own arm (the second arm's top
+# was lost), the arms end at their corner, and each face's tile grid starts on
+# its own seam.
+SCAN_VERSION = 3
+_EDGE_ID = re.compile(r"^(.*)-edge\d*$")
 
 
 # ---------------------------------------------------------------- plane coordinates
@@ -100,6 +123,25 @@ def _meet(*planes: ScanPlane) -> np.ndarray:
     A = np.array([p.normal for p in planes], np.float64)
     b = np.array([p.distance for p in planes], np.float64)
     return np.linalg.lstsq(A, b, rcond=None)[0]
+
+
+def _arm_origin(top: ScanPlane, face: ScanPlane, others: list[ScanPlane], K: np.ndarray) -> np.ndarray:
+    """Where a face's tile grid starts: the corner where it meets another arm's
+    face (the one meeting it nearest one of its ends), on its own seam. A face
+    parallel to another (an arm's end and the next arm's front) never meets it;
+    without a corner, the point of its seam nearest the camera."""
+    cols = np.asarray(face.columns if face.columns is not None else [], float)
+    best, best_d = None, np.inf
+    for o in others:
+        X = slab_edge.corner_point(top.normal, top.distance, (face.normal, face.distance),
+                                   (o.normal, o.distance))
+        if X is None:
+            continue
+        x = K[0, 0] * X[0] / X[2] + K[0, 2]
+        d = min(abs(x - cols.min()), abs(x - cols.max())) if len(cols) else 0.0
+        if d < best_d:
+            best, best_d = X, d
+    return best if best is not None else _meet(top, face)
 
 
 def _touch(a: np.ndarray, b: np.ndarray) -> bool:
@@ -203,12 +245,12 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
     n = 0
     for top in (p for p in shown if p.kind == "countertop"):
         # a worktop can have more than one front face (an L-shaped one has one per arm)
-        edges = [p for p in shown if p.id.startswith(f"{top.id}-edge")]
-        edge = edges[0] if edges else None
-        # the edge is a slab 40 mm thick seen from the side: a few pixels wide
-        edge_plane = fit(edge, "wall", down=down, min_edge_px=MIN_EDGE_QUAD_PX) if edge is not None else None
-        if edge_plane is None:
-            edge, edges = None, []
+        edges = [p for p in shown if (m := _EDGE_ID.match(p.id)) and m.group(1) == top.id]
+        # The first face whose quad fits is the tile grid's reference (the edge is a
+        # slab 40 mm thick seen from the side: a few pixels wide, and a quad can
+        # fail); one face's failed quad must not take the others with it.
+        edge = next((e for e in edges
+                     if fit(e, "wall", down=down, min_edge_px=MIN_EDGE_QUAD_PX) is not None), None)
         grid = edge.normal if edge is not None else (largest[0].normal if largest is not None else None)
         plane = fit(top, "countertop", grid_dir=grid)
         if plane is None:
@@ -219,11 +261,13 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
             v = _plane_coords(plane, _meet(top, edge), K)[1]
             offset = (float(_mask_coords(plane, masks[top.id])[:, 0].min()), float(v))
         add(f"counter-{n}", "countertop", f"Countertop {n}", top, plane, offset)
-        for j, e in enumerate(edges):
-            eid = f"counter-{n}-edge" + ("" if j == 0 else str(j + 1))
+        j = 0
+        for e in edges:
             ep = fit(e, "wall", down=down, min_edge_px=MIN_EDGE_QUAD_PX)
             if ep is None:
                 continue
+            eid = f"counter-{n}-edge" + ("" if j == 0 else str(j + 1))
+            j += 1
             # the band's geometry, so the band can be computed again for another
             # slab thickness (the thickness is the product's, not the room's)
             geom = {
@@ -237,22 +281,38 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
                 # the room's focal may be the photo's, and the two do not mix)
                 "focal_px": float(f),
             }
+            if e is edge:
+                # the top's grid origin lies on this face's seam: the same grid
+                face_offset = _transfer(plane, offset, ep)
+            else:
+                # another arm: its grid starts on its own seam, at the corner where
+                # it meets the reference face (carrying the top's origin over
+                # would put it kilometres away: that point is not on this face)
+                X = _arm_origin(top, e, [o for o in edges if o is not e], K)
+                face_offset = _plane_coords(ep, X, K) if np.all(np.isfinite(X)) else (0.0, 0.0)
             out.append(ScanSurface(eid, "counter_edge", f"Countertop {n} edge", ep,
-                                   _transfer(plane, offset, ep), alphas[e.id], edge=geom))
+                                   (float(face_offset[0]), float(face_offset[1])), alphas[e.id],
+                                   edge=geom))
     return out
 
 
 def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometry | None,
-              focal_px: float, refiner=None) -> RoomScan:
+              focal_px: float, refiner=None, hints=None,
+              trace: list[dict] | None = None) -> RoomScan:
     """All tileable surfaces of the photo; "unavailable" without labels or geometry.
 
     `focal_px` must be the focal length the points were measured with (MoGe's own).
-    `refiner` redraws object outlines (`objects.get_refiner`; None = classical)."""
+    `refiner` redraws object outlines (`objects.get_refiner`; None = classical).
+    `hints`: the label model's classes (`labels.ClassHints`, from `label_full`):
+    a fixture (a basin, a toilet, a stove) is never relabelled a countertop.
+    `trace`: a list that `refine_objects` fills with what it did per object."""
     if labels is None or geo is None:
         return RoomScan("unavailable")
     t0 = time.perf_counter()
     promoted = np.zeros(labels.shape, bool)
-    planes = fit_room_planes(labels, geo, promoted, image_bgr)
+    planes = fit_room_planes(labels, geo, promoted, image_bgr, hints)
+    if hints is not None:
+        promoted &= ~hints.fixtures  # a basin inside a worktop stays an object: its hole
     if promoted.any():
         # The surfaces the labeller called something else (a worktop it called a
         # "shelf") are surfaces, not objects: they are labelled as such, so the
@@ -263,7 +323,7 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
     labels, planes = absorb_floor_specks(image_bgr, labels, planes, geo)
     labels, planes = drop_furniture_walls(labels, planes, geo)  # cabinets labelled wall
     t1 = time.perf_counter()
-    labels = refine_objects(image_bgr, labels, refiner, geo, planes, protect=promoted)
+    labels = refine_objects(image_bgr, labels, refiner, geo, planes, protect=promoted, trace=trace)
     t2 = time.perf_counter()
     alphas = surface_alphas(image_bgr, labels, planes, focal_px, geo)  # gated by the points
     t3 = time.perf_counter()
@@ -271,7 +331,8 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
     t4 = time.perf_counter()
     log.info("scan: planes %.2fs (%d), objects %.2fs, alphas %.2fs, quads %.2fs (%d surfaces: %s)",
              t1 - t0, len(planes), t2 - t1, t3 - t2, t4 - t3, len(surfaces), ", ".join(s.id for s in surfaces))
-    return RoomScan("ok", surfaces, labels)
+    return RoomScan("ok", surfaces, labels, version=SCAN_VERSION,
+                    classes=hints.classes if hints is not None else None)
 
 
 # ---------------------------------------------------------------- cache
@@ -308,25 +369,26 @@ def save_scan(room_id: str, scan: RoomScan) -> None:
     with room_lock(room_id):
         if scan.labels is not None:
             png("labels.png", scan.labels)
+        if scan.classes is not None:
+            png("classes.png", scan.classes)
         for s in scan.surfaces:
             png(f"{s.id}.png", np.clip(np.rint(s.alpha * 255), 0, 255).astype(np.uint8))
         meta = {
             "status": scan.status,
-            # 2: a countertop's front face keeps the geometry of its band, so the
-            # band can be computed again for another slab thickness. 1 (or none):
-            # the scans made before that, which keep the band they were made with.
-            "scan_version": 2,
+            # the scan's own version (SCAN_VERSION when it was made; 1 or none:
+            # the scans from before it was kept), unchanged by a re-save
+            "scan_version": scan.version,
             "surfaces": [
                 {"id": s.id, "kind": s.kind, "label": s.label, "quad": s.plane.quad.tolist(),
                  "width_mm": s.plane.width_mm, "height_mm": s.plane.height_mm, "source": s.plane.source,
                  "focal_px": s.plane.focal_px, "offset_mm": list(s.offset_mm),
                  "splits": [list(map(float, ln)) for ln in s.splits], "parts": dict(s.parts),
-                 "edge": s.edge}
+                 "edge": s.edge, "made_by": s.source, "group": s.group}
                 for s in scan.surfaces
             ],
         }
         _write_atomic(d / "scan.json", json.dumps(meta).encode("utf-8"))  # last: marks the scan complete
-        keep = {f"{s.id}.png" for s in scan.surfaces} | {"labels.png"}
+        keep = {f"{s.id}.png" for s in scan.surfaces} | {"labels.png", "classes.png"}
         for old in d.glob("*.png"):  # alphas of surfaces removed since the last save
             if old.name not in keep:
                 old.unlink()
@@ -348,9 +410,41 @@ def load_scan(room_id: str) -> RoomScan | None:
             plane = Plane(np.array(m["quad"], np.float64), m["width_mm"], m["height_mm"], m["source"], m["focal_px"])
             alpha = png(f"{m['id']}.png").astype(np.float32) / 255
             surfaces.append(ScanSurface(m["id"], m["kind"], m["label"], plane, tuple(m["offset_mm"]), alpha,
-                                        m.get("splits", []), m.get("parts", {}), m.get("edge")))
+                                        m.get("splits", []), m.get("parts", {}), m.get("edge"),
+                                        m.get("made_by", "scan"), m.get("group")))
+        surfaces = _one_wall_per_refixed_object(surfaces)
         labels = png("labels.png") if (d / "labels.png").exists() else None
-    return RoomScan(meta["status"], surfaces, labels)
+        classes = png("classes.png") if (d / "classes.png").exists() else None
+    return RoomScan(meta["status"], surfaces, labels, int(meta.get("scan_version", 1)), classes)
+
+
+_NAMES = {"floor": "Floor", "wall": "Wall", "countertop": "Countertop"}
+
+
+def plain_label(surf: ScanSurface) -> str:
+    """The name of a surface that is no longer a face of a clad object: "Wall 3" for wall-3."""
+    name = _NAMES.get(surf.kind, surf.kind.title())
+    number = surf.id.rsplit("-", 1)[-1]
+    return f"{name} {number}" if number.isdigit() else name
+
+
+def _one_wall_per_refixed_object(surfaces: list[ScanSurface]) -> list[ScanSurface]:
+    """A clad object whose face was saved again as a plain surface, by a version that
+    replaced only that face: it carries the editor's own quad (`plane.source` "quad" -
+    a face the split made has its plane from the room's points) and covers the object,
+    with the other faces still under it. Read as what the customer made of it: that one
+    wall. (Such a save now removes the other faces itself.)"""
+    remade = {s.group: s.id for s in surfaces if s.group and s.plane.source == "quad"}
+    if not remade:
+        return surfaces
+    out = []
+    for s in surfaces:
+        if s.group in remade:
+            if s.id != remade[s.group]:
+                continue
+            s = replace(s, group=None, label=plain_label(s))
+        out.append(s)
+    return out
 
 
 def load_labels(room_id: str) -> np.ndarray | None:
@@ -372,7 +466,8 @@ def scan_block(scan: RoomScan | None) -> dict:
             {"id": s.id, "kind": s.kind, "label": s.label, "quad": s.plane.quad.round(2).tolist(),
              "width_mm": round(s.plane.width_mm, 1), "height_mm": round(s.plane.height_mm, 1),
              "offset_mm": [round(s.offset_mm[0], 1), round(s.offset_mm[1], 1)],
-             "splits": [[round(v, 1) for v in ln] for ln in s.splits], "parts": dict(s.parts)}
+             "splits": [[round(v, 1) for v in ln] for ln in s.splits], "parts": dict(s.parts),
+             "group": s.group}
             for s in scan.surfaces
         ],
     }

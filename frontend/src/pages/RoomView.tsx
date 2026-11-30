@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type ComposeLayer, type Kind, type Look, type Marble, type Room, type Scan, type ScanSurface } from "../api";
+import { api, type ComposeLayer, type EdgeSettings, type Kind, type Look, type Marble, type Room, type Scan, type ScanSurface } from "../api";
+import { useAuth } from "../auth";
 import { AdjustPanel } from "../components/AdjustPanel";
+import { BenchmarkButton } from "../components/BenchmarkButton";
 import { BeforeAfter } from "../components/BeforeAfter";
+import { DeleteCross } from "../components/DeleteCross";
 import { SplitEditor, type SplitTool } from "../components/SplitEditor";
 import { SurfaceChips } from "../components/SurfaceChips";
+import { undoRedoKey } from "../keys";
+import { isGroupTarget, surfaceTargets, targetIds, type SurfaceTarget } from "../surfaceGroups";
 import { MAX_LINES, partsAfterAdd, partsAfterRemove, snapLine, type PartInfo, type SplitLine } from "../partition";
 import { preloadImage } from "../image";
 import { restoreLayers, roomLink, type StoredLayer } from "../restore";
@@ -17,6 +22,8 @@ interface Layer {
   look: Look;
   /** "all" surfaces of the kind, or one surface id */
   target: "all" | string;
+  /** Countertop-only room preview override; the product keeps its own defaults. */
+  edge?: EdgeSettings;
 }
 type Layers = Partial<Record<Kind, Layer>>;
 
@@ -54,8 +61,18 @@ function defaultLook(kind: Kind): Look {
   };
 }
 
+/** A countertop layer starts with the product's physical edge values. */
+function productEdge(product: Marble): EdgeSettings {
+  return {
+    thickness_mm: product.thickness_mm,
+    overhang_mm: product.overhang_mm,
+    edge_profile: product.edge_profile,
+  };
+}
+
 /** Customer result screen: one room photo, the picked tiles laid automatically. */
 export function RoomView({ products, initial, onFix, scanPatch, restore }: Props) {
+  const { user } = useAuth();
   const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
   const [room, setRoom] = useState<Room | null>(restore?.room ?? null);
   const [scanning, setScanning] = useState(false);
@@ -66,11 +83,23 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
       const out: Layers = {};
       for (const [k, l] of Object.entries(restoreLayers(products, restore.layers))) {
         const kind = k as Kind;
-        out[kind] = { product: l.product, look: l.look ?? defaultLook(kind), target: l.target };
+        out[kind] = {
+          product: l.product,
+          look: l.look ?? defaultLook(kind),
+          target: l.target,
+          edge: l.edge ?? (kind === "countertop" ? productEdge(l.product) : undefined),
+        };
       }
       if (Object.keys(out).length) return out;
     }
-    return { [initial.kind]: { product: initial.product, look: defaultLook(initial.kind), target: "all" } };
+    return {
+      [initial.kind]: {
+        product: initial.product,
+        look: defaultLook(initial.kind),
+        target: "all",
+        edge: initial.kind === "countertop" ? productEdge(initial.product) : undefined,
+      },
+    };
   });
   const [kind, setKind] = useState<Kind>(initial.kind);
   const [result, setResult] = useState<string | null>(null);
@@ -78,6 +107,9 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   const [error, setError] = useState<string | null>(null); // photo / scan problems
   const [composeError, setComposeError] = useState<string | null>(null);
   const [choosingFix, setChoosingFix] = useState(false); // "Which wall is wrong?"
+  const [removing, setRemoving] = useState(false); // a surface is being taken out of the scan
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [cladNote, setCladNote] = useState<string | null>(null); // why a box was saved as one surface
   // Split mode: one surface cut by straight lines into parts, each with its own tile.
   const [splitting, setSplitting] = useState(false);
   const [splitTool, setSplitTool] = useState<SplitTool>("draw");
@@ -100,20 +132,46 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
     }
     setLayers((ls) => ({
       ...ls,
-      [initial.kind]: { product: initial.product, look: ls[initial.kind]?.look ?? defaultLook(initial.kind), target: "all" },
+      [initial.kind]: {
+        product: initial.product,
+        look: ls[initial.kind]?.look ?? defaultLook(initial.kind),
+        target: "all",
+        edge: initial.kind === "countertop" ? productEdge(initial.product) : undefined,
+      },
     }));
     setKind(initial.kind);
   }, [initial]);
+
+  // The catalogue was read again (a product edited on the seller's page, somebody
+  // signed in): the layers keep a copy of their product, so give them the fresh one.
+  useEffect(() => {
+    setLayers((ls) => {
+      let changed = false;
+      const out: Layers = {};
+      for (const k of Object.keys(ls) as Kind[]) {
+        const l = ls[k]!;
+        const fresh = products.find((p) => p.id === l.product.id);
+        out[k] = fresh && fresh !== l.product ? { ...l, product: fresh } : l;
+        changed = changed || out[k] !== l;
+      }
+      return changed ? out : ls;
+    });
+  }, [products]);
 
   // The manual editor saved a surface into the scan.
   useEffect(() => {
     if (!scanPatch) return;
     setRoom((r) => (r && r.id === scanPatch.roomId ? { ...r, scan: scanPatch.scan } : r));
     setKind(scanPatch.kind);
+    // Asked to tile every side of an object, but it was saved as one surface: say why.
+    const reason = scanPatch.scan.clad?.reason;
+    setCladNote(reason === "one_plane" ? "No separate sides were found here, so it was saved as one surface."
+      : reason === "no_depth" ? "This photo has no depth to find the sides, so it was saved as one surface."
+      : null);
   }, [scanPatch]);
 
   useEffect(() => () => {
-    if (photo) URL.revokeObjectURL(photo);
+    if (photo?.startsWith("blob:")) URL.revokeObjectURL(photo); // a reopened room's photo is the server's
   }, [photo]);
 
   // The room's link in the address bar: a reload (or sending the link) reopens the room.
@@ -122,10 +180,13 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
     if (room) {
       const stored: StoredLayer[] = ORDER.flatMap((k) => {
         const l = layers[k];
-        return l ? [{ k, p: l.product.id, t: l.target, l: l.look }] : [];
+        return l ? [{ k, p: l.product.id, t: l.target, l: l.look, e: l.edge }] : [];
       });
       const link = roomLink(room.id, kind, stored);
-      if (here !== link && !here.startsWith("#shop")) window.history.replaceState(null, "", link);
+      // The seller's own page and the admin's are separate: do not steal their hash.
+      if (here !== link && !here.startsWith("#seller") && !here.startsWith("#admin")) {
+        window.history.replaceState(null, "", link);
+      }
     } else if (here.startsWith("#room=")) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
@@ -142,11 +203,16 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
       const layer = layers[k];
       const found = room.scan.surfaces.filter((s) => s.kind === k);
       if (!layer || found.length === 0) continue;
-      const one = found.find((s) => s.id === layer.target);
-      // A layer that named one surface must not quietly become all of them:
-      // the surface it named is gone, so the layer is left out.
-      if (layer.target !== "all" && !one) continue;
-      out.push({ surface_ids: one ? [one.id] : found.map((s) => s.id), marble_id: layer.product.id, ...layer.look });
+      // A layer that named one surface (or one clad object) must not quietly become all
+      // of them: what it named is gone, so the layer is left out.
+      const ids = targetIds(found, layer.target);
+      if (ids.length === 0) continue;
+      out.push({
+        surface_ids: ids,
+        marble_id: layer.product.id,
+        ...layer.look,
+        ...(k === "countertop" && layer.edge ? layer.edge : {}),
+      });
     }
     return out;
   }, [room, layers]);
@@ -209,7 +275,15 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   }
 
   function pickProduct(p: Marble) {
-    setLayers((ls) => ({ ...ls, [kind]: { product: p, look: ls[kind]?.look ?? defaultLook(kind), target: ls[kind]?.target ?? "all" } }));
+    setLayers((ls) => ({
+      ...ls,
+      [kind]: {
+        product: p,
+        look: ls[kind]?.look ?? defaultLook(kind),
+        target: ls[kind]?.target ?? "all",
+        edge: kind === "countertop" ? productEdge(p) : undefined,
+      },
+    }));
   }
 
   function updateLayer(k: Kind, patch: Partial<Layer>) {
@@ -232,13 +306,25 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   // The tray shows the category's products; the picked one even if the list is stale.
   const tray = products.filter((p) => p.surfaces.includes(kind));
   if (active && !tray.some((p) => p.id === active.product.id)) tray.unshift(active.product);
-  // "Fix a surface" replaces the surface being looked at: the only one of its kind, or
-  // the one picked in the chips; with several and "All" picked, the customer chooses.
-  const pickedSurface = active ? kindSurfaces.find((s) => s.id === active.target) : undefined;
-  const fixTarget = kindSurfaces.length === 1 ? kindSurfaces[0] : pickedSurface;
-  const mustChooseFix = kindSurfaces.length > 1 && !fixTarget;
-  useEffect(() => setChoosingFix(false), [kind, room]);
-  const splitTarget = fixTarget; // the surface being split: the only one of its kind, or the picked one
+  // The surface being looked at: the only one of its kind, or the one picked in the chips.
+  // A clad object's faces are one chip (`surfaceGroups.ts`); fixing it fixes the whole object.
+  // "Fix a surface" goes straight to the floor (there is only ever one). For walls and
+  // countertops it always asks: fix one, add a missing one, or remove one. With a single
+  // wall it used to replace that wall without asking, so a second wall could never be
+  // added, and a wall found wrongly (two walls as one) could not be taken out.
+  const targets = surfaceTargets(kindSurfaces);
+  const firstOf = (ids: string[] | undefined) => kindSurfaces.find((s) => s.id === ids?.[0]);
+  const pickedTarget = active ? targets.find((t) => t.id === active.target) : undefined;
+  const fixTarget = targets.length === 1 ? firstOf(targets[0].surfaceIds) : firstOf(pickedTarget?.surfaceIds);
+  const mustChooseFix = kind !== "floor" && targets.length > 0;
+  useEffect(() => {
+    setChoosingFix(false);
+    setRemoveError(null);
+  }, [kind, room]);
+  // The surface being split: the only one of its kind, or the picked one; never a clad
+  // object (one chip, several surfaces).
+  const splitTarget = fixTarget && !fixTarget.group ? fixTarget : undefined;
+  const pickedBox = !!fixTarget?.group || (!!active && isGroupTarget(active.target));
   useEffect(() => {
     if (splitting && !splitTarget) setSplitting(false);
   }, [splitting, splitTarget]);
@@ -289,6 +375,29 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
     }
   }
 
+  /** Takes a surface (or a clad object, all its faces) out of the scan, after asking:
+   * it cannot be undone, only drawn again. */
+  async function removeTarget(target: SurfaceTarget) {
+    if (!room || removing) return;
+    const noun = TEXT[kind].noun;
+    if (!window.confirm(`Remove ${target.label}? You can draw it again with "Add a missing ${noun}".`)) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      const scan = await api.removeSurface(room.id, target.surfaceIds[0]);
+      setRoom((r) => (r && r.id === room.id ? { ...r, scan } : r));
+      // A tile placed on just that surface goes to the ones that are left.
+      setLayers((ls) => {
+        const layer = ls[kind];
+        return layer && layer.target === target.id ? { ...ls, [kind]: { ...layer, target: "all" } } : ls;
+      });
+    } catch (e) {
+      setRemoveError((e as Error).message);
+    } finally {
+      setRemoving(false);
+    }
+  }
+
   function undoSplit() {
     const prev = splitHistory.undo[splitHistory.undo.length - 1];
     if (!prev) return;
@@ -309,13 +418,10 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   useEffect(() => {
     if (!splitting) return;
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (key === "z" && !e.shiftKey) splitKeys.current.undoSplit();
-      else if (key === "y" || (key === "z" && e.shiftKey)) splitKeys.current.redoSplit();
-      else return;
+      const what = undoRedoKey(e);
+      if (!what) return;
+      if (what === "undo") splitKeys.current.undoSplit();
+      else splitKeys.current.redoSplit();
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
@@ -509,11 +615,12 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
           ))}
         </nav>
 
-        {active && kind !== "floor" && kindSurfaces.length > 1 && (
+        {cladNote && <p className="hint">{cladNote}</p>}
+        {active && kind !== "floor" && targets.length > 1 && (
           <SurfaceChips
             allLabel={TEXT[kind].all}
-            surfaces={kindSurfaces}
-            value={kindSurfaces.some((s) => s.id === active.target) ? active.target : "all"}
+            surfaces={targets}
+            value={targets.some((t) => t.id === active.target) ? active.target : "all"}
             onChange={(target) => updateLayer(kind, { target })}
           />
         )}
@@ -522,7 +629,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
           <button
             className="ghost small"
             disabled={!splitTarget}
-            title={splitTarget ? "" : `Pick one ${TEXT[kind].noun} above first`}
+            title={splitTarget ? "" : pickedBox ? "A box's sides cannot be split into parts" : `Pick one ${TEXT[kind].noun} above first`}
             onClick={() => {
               setSplitting(true);
               setSplitTool(splitTarget && splitTarget.splits.length ? "pick" : "draw");
@@ -533,7 +640,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
               : `Split ${splitTarget ? splitTarget.label.toLowerCase() : "a " + TEXT[kind].noun} into parts`}
           </button>
         )}
-        {active && !splitTarget && kindSurfaces.length > 1 && !splitting && (
+        {active && !splitTarget && !pickedBox && targets.length > 1 && !splitting && (
           <p className="hint">To split a {TEXT[kind].noun} into parts, pick it above.</p>
         )}
         {splitting && splitTarget && (
@@ -648,6 +755,8 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
             subject={TEXT[kind].subject}
             look={active.look}
             onChange={(look) => updateLayer(kind, { look })}
+            edge={kind === "countertop" ? active.edge ?? productEdge(active.product) : undefined}
+            onEdgeChange={(edge) => updateLayer(kind, { edge })}
           />
         )}
 
@@ -663,20 +772,27 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
           )}
           {choosingFix && room && (
             <div className="fix-chooser" role="group" aria-label={`Which ${TEXT[kind].noun} is wrong?`}>
-              <span className="hint">Which {TEXT[kind].noun} is wrong?</span>
+              <span className="hint">
+                Which {TEXT[kind].noun} is wrong? Pick it to redraw it, or × to remove it (two {TEXT[kind].noun}s
+                found as one: remove it, then add each on its own).
+              </span>
               <div className="chips">
-                {kindSurfaces.map((s) => (
-                  <button key={s.id} className="chip" onClick={() => onFix(room, s, kind)}>
-                    {s.label}
-                  </button>
+                {targets.map((t) => (
+                  <span key={t.id} className="chip-pair">
+                    <button className="chip" disabled={removing} onClick={() => onFix(room, firstOf(t.surfaceIds), kind)}>
+                      {t.label}
+                    </button>
+                    <DeleteCross label={`Remove ${t.label}`} disabled={removing} onClick={() => removeTarget(t)} />
+                  </span>
                 ))}
-                <button className="chip" onClick={() => onFix(room, undefined, kind)}>
+                <button className="chip" disabled={removing} onClick={() => onFix(room, undefined, kind)}>
                   Add a missing {TEXT[kind].noun}
                 </button>
                 <button className="chip ghost" onClick={() => setChoosingFix(false)}>
                   Cancel
                 </button>
               </div>
+              {removeError && <p className="error" role="alert">{removeError}</p>}
             </div>
           )}
           <div className="row">
@@ -700,6 +816,8 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
               New photo
             </label>
           </div>
+          {/* The admin marks a fully corrected room as ground truth (the benchmark). */}
+          {user?.role === "admin" && room && !scanning && <BenchmarkButton roomId={room.id} scan={room.scan} />}
         </div>
       </aside>
     </div>

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import base64
-import hmac
 import io
 import json
 import logging
 import os
+import shutil
+import threading
 import time
 from dataclasses import dataclass
 from datetime import timezone
@@ -15,539 +16,85 @@ from typing import Literal
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 from sqlmodel import select
 from starlette.concurrency import run_in_threadpool
 
-from . import storage, training
-from .models import Event, Marble, Room, SavedTile, session
-from .pipeline import config, coverage, depth, geometry, intrinsic, labels, lasso, objects, partition, scan, slab_edge, straighten
+from . import accounts, auth, benchmark, catalogue, storage, training
+# The product's fields and its limits live with the endpoints that manage them.
+from .catalogue import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
+                        EdgeProfile, Finish, MIN_SOURCE_PX_PER_MM, OVERHANG_MM, Surface,
+                        THICKNESS_MM, _texture)
+from .models import Marble, Room, SavedTile, User, session
+from .pipeline import (band, config, countertop, coverage, depth, faces, geometry, intrinsic, labels, lasso,
+                       layout, level, objects, partition, roomscale, scan, slab_edge, straighten)
 # (the render module is not imported as `render`: the /api/render endpoint below is named that)
-from .pipeline.render import apply_edge_lighting, edge_light_params, edge_lighting, local_scale, render_surface
+from .pipeline.render import SRGB_GAMMA, render_surface
 from .pipeline.segment import get_segmenter
 from .pipeline.texture import build_texture
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("marble")
 
-app = FastAPI(title="Marble Visualizer")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-Finish = Literal["polished", "honed", "matte"]
-Surface = Literal["floor", "wall", "countertop"]
-Layout = Literal["straight", "staggered", "continuous"]
-EdgeProfile = Literal["square", "eased"]
+def _allowed_origins() -> list[str]:
+    """The origins the API answers to.
 
-# The slab's edge: how thick a slab is, how far it reaches over its base, and how
-# its corner is finished. The thickness is what the render draws the front face
-# with; the overhang how deep the contact shadow goes.
-THICKNESS_MM = (12.0, 100.0)
-OVERHANG_MM = (0.0, 40.0)
-DEFAULT_THICKNESS_MM = 20.0
-DEFAULT_OVERHANG_MM = 20.0
-DEFAULT_EDGE_PROFILE = "eased"
-# Below this the photo has fewer pixels than millimetres: the tile cannot show
-# its pattern, and the shop is told so.
-MIN_SOURCE_PX_PER_MM = 1.0
-
-
-# ------------------------------------------------------------------ marbles
-
-# The shop's catalogue tools (every product incl. customers' uploads, shop uploads,
-# deletes) need this key in the X-Shop-Key header; unset = open (development).
-if not os.environ.get("MARBLE_SHOP_KEY"):
-    log.warning("MARBLE_SHOP_KEY is not set: the shop endpoints are open to everyone")
-
-
-def _require_shop(key: str | None) -> None:
-    expected = os.environ.get("MARBLE_SHOP_KEY")
-    if expected and not (key and hmac.compare_digest(key.encode(), expected.encode())):
-        raise HTTPException(403, "shop key required")
-
-
-@app.post("/api/marbles")
-async def create_marble(
-    image: UploadFile = File(...),
-    name: str = Form(...),
-    width_mm: float = Form(..., gt=0, le=5000),
-    height_mm: float = Form(..., gt=0, le=5000),
-    finish: Finish = Form("polished"),
-    surfaces: str = Form("floor,wall,countertop"),
-    source: str = Form("shop"),
-    session_id: str | None = Form(None),
-    thickness_mm: float | None = Form(None),
-    overhang_mm: float | None = Form(None),
-    edge_profile: str | None = Form(None),
-    x_shop_key: str | None = Header(None),
-):
-    surface_list = _parse_surfaces(surfaces)
-    if source not in ("shop", "customer"):
-        raise HTTPException(400, "source must be 'shop' or 'customer'")
-    if source == "shop":
-        _require_shop(x_shop_key)
-    session_id = (session_id or "").strip() or None
-    if source == "customer" and not session_id:
-        raise HTTPException(400, "session_id is required for customer uploads")
-    thickness, overhang, profile = _edge_details(thickness_mm, overhang_mm, edge_profile)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    mid = storage.new_id()
-    fname = f"{mid}.jpg"
-    storage.save_image("marbles", fname, img, quality=95)
-    marble = Marble(id=mid, name=name.strip() or "Marble", width_mm=width_mm,
-                    height_mm=height_mm, finish=finish, image=fname,
-                    surfaces=",".join(surface_list), source=source,
-                    session_id=session_id if source == "customer" else None,
-                    thickness_mm=thickness, overhang_mm=overhang, edge_profile=profile,
-                    source_px_per_mm=_source_px_per_mm(img, width_mm, height_mm))
-    with session() as s:
-        s.add(marble)
-        s.commit()
-        s.refresh(marble)
-    if marble.source_px_per_mm is not None and marble.source_px_per_mm < MIN_SOURCE_PX_PER_MM:
-        log.info("marble %s: the photo has only %.2f px per mm (%dx%d for %gx%g mm)",
-                 marble.id, marble.source_px_per_mm, img.shape[1], img.shape[0],
-                 marble.width_mm, marble.height_mm)
-    return _marble_out(marble)
-
-
-@app.get("/api/marbles")
-def list_marbles(all: bool = False, session_id: str | None = None, x_shop_key: str | None = Header(None)):
-    """Shop products by default; `session_id` adds that session's uploads; `all` is
-    everything (shop only)."""
-    if all:
-        _require_shop(x_shop_key)
-    q = select(Marble).order_by(Marble.created_at.desc())
-    if not all:
-        cond = Marble.source == "shop"
-        if session_id:
-            cond = cond | ((Marble.source == "customer") & (Marble.session_id == session_id))
-        q = q.where(cond)
-    with session() as s:
-        rows = s.exec(q).all()
-    return [_marble_out(m) for m in rows]
-
-
-@app.get("/api/marbles/{marble_id}")
-def get_marble(marble_id: str):
-    """One product, by its id (the ids are random: the same way a photo's URL works)."""
-    with session() as s:
-        m = s.get(Marble, marble_id)
-    if not m:
-        raise HTTPException(404, "marble not found")
-    return _marble_out(m)
-
-
-class MarbleIn(BaseModel):
-    """What may be changed about a product in the catalogue."""
-
-    name: str | None = None
-    width_mm: float | None = Field(default=None, gt=0, le=5000)
-    height_mm: float | None = Field(default=None, gt=0, le=5000)
-    finish: Finish | None = None
-    surfaces: str | None = None
-    thickness_mm: float | None = None
-    overhang_mm: float | None = None
-    edge_profile: EdgeProfile | None = None
-
-
-@app.put("/api/marbles/{marble_id}")
-def update_marble(marble_id: str, body: MarbleIn, x_shop_key: str | None = Header(None)):
-    """Change a product in the catalogue (the shop's own products only)."""
-    _require_shop(x_shop_key)
-    with session() as s:
-        m = s.get(Marble, marble_id)
-        if not m:
-            raise HTTPException(404, "marble not found")
-        if m.source != "shop":
-            raise HTTPException(400, "only the shop's own products can be changed")
-        changed = []
-        if body.name is not None and body.name.strip() and body.name.strip() != m.name:
-            m.name = body.name.strip()
-            changed.append("name")
-        if body.width_mm is not None and body.width_mm != m.width_mm:
-            m.width_mm = body.width_mm
-            changed.append("width")
-        if body.height_mm is not None and body.height_mm != m.height_mm:
-            m.height_mm = body.height_mm
-            changed.append("height")
-        if body.finish is not None and body.finish != m.finish:
-            m.finish = body.finish
-            changed.append("finish")
-        if body.surfaces is not None:
-            surfaces = ",".join(_parse_surfaces(body.surfaces))
-            if surfaces != m.surfaces:
-                m.surfaces = surfaces
-                changed.append("surfaces")
-        if body.thickness_mm is not None or body.overhang_mm is not None or body.edge_profile is not None:
-            thickness, overhang, profile = _edge_details(
-                body.thickness_mm if body.thickness_mm is not None else m.thickness_mm,
-                body.overhang_mm if body.overhang_mm is not None else m.overhang_mm,
-                body.edge_profile if body.edge_profile is not None else m.edge_profile)
-            if thickness != m.thickness_mm:
-                m.thickness_mm = thickness
-                changed.append("thickness")
-            if overhang != m.overhang_mm:
-                m.overhang_mm = overhang
-                changed.append("overhang")
-            if profile != m.edge_profile:
-                m.edge_profile = profile
-                changed.append("edge")
-        s.add(m)
-        s.commit()
-        s.refresh(m)
-    _texture.cache_clear()  # the tile's look changed
-    if changed:
-        _log_event("product_edited", f'Changed "{m.name}" in the catalog',
-                   image_url=storage.url("marbles", m.image), details={"changed": changed})
-    return _marble_out(m)
-
-
-@app.post("/api/marbles/{marble_id}/photo")
-async def replace_marble_photo(marble_id: str, image: UploadFile = File(...),
-                                x_shop_key: str | None = Header(None)):
-    """A better photo for a product in the catalogue (the old one goes)."""
-    _require_shop(x_shop_key)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    with session() as s:
-        m = s.get(Marble, marble_id)
-        if not m:
-            raise HTTPException(404, "marble not found")
-        if m.source != "shop":
-            raise HTTPException(400, "only the shop's own products can be changed")
-        old = m.image
-        fname = f"{storage.new_id()}.jpg"
-        storage.save_image("marbles", fname, img, quality=95)
-        m.image = fname
-        s.add(m)
-        s.commit()
-        s.refresh(m)
-    storage.path("marbles", old).unlink(missing_ok=True)
-    _texture.cache_clear()
-    _log_event("product_photo", f'New photo for "{m.name}" in the catalog',
-               image_url=storage.url("marbles", m.image))
-    return _marble_out(m)
-
-
-@app.delete("/api/marbles/{marble_id}")
-def delete_marble(marble_id: str, x_shop_key: str | None = Header(None)):
-    _require_shop(x_shop_key)
-    with session() as s:
-        m = s.get(Marble, marble_id)
-        if not m:
-            raise HTTPException(404, "marble not found")
-        s.delete(m)
-        s.commit()
-    storage.path("marbles", m.image).unlink(missing_ok=True)
-    _texture.cache_clear()
-    _log_event("product_deleted", f'Deleted "{m.name}" from the catalog')
-    return {"ok": True}
-
-
-_SURFACES = ("floor", "wall", "countertop")
-
-
-def _parse_surfaces(raw: str) -> list[str]:
-    """Comma list -> deduplicated surfaces in canonical order; 400 if empty or unknown."""
-    parts = {p.strip() for p in raw.split(",") if p.strip()}
-    if not parts or not parts <= set(_SURFACES):
-        raise HTTPException(400, "surfaces must be a non-empty comma list of floor, wall, countertop")
-    return [s for s in _SURFACES if s in parts]
-
-
-def _edge_details(thickness_mm: float | None, overhang_mm: float | None,
-                  edge_profile: str | None) -> tuple[float, float, str]:
-    """The slab's edge, with the defaults and the limits checked."""
-    thickness = DEFAULT_THICKNESS_MM if thickness_mm is None else thickness_mm
-    overhang = DEFAULT_OVERHANG_MM if overhang_mm is None else overhang_mm
-    profile = DEFAULT_EDGE_PROFILE if edge_profile is None else edge_profile
-    if not THICKNESS_MM[0] <= thickness <= THICKNESS_MM[1]:
-        raise HTTPException(422, f"thickness_mm must be between {THICKNESS_MM[0]:g} and {THICKNESS_MM[1]:g}")
-    if not OVERHANG_MM[0] <= overhang <= OVERHANG_MM[1]:
-        raise HTTPException(422, f"overhang_mm must be between {OVERHANG_MM[0]:g} and {OVERHANG_MM[1]:g}")
-    if profile not in ("square", "eased"):
-        raise HTTPException(422, "edge_profile must be 'square' or 'eased'")
-    return thickness, overhang, profile
-
-
-def _source_px_per_mm(image: np.ndarray, width_mm: float, height_mm: float) -> float:
-    """The photo's own resolution in pixels per millimetre.
-
-    The texture is cropped to the slab's proportions first, so this is the
-    resolution the renderer really works with.
+    The app and its API are one origin, so no CORS is needed at all; a frontend
+    served from somewhere else lists its origin in MARBLE_ALLOWED_ORIGINS. A
+    wildcard is not possible: the browser refuses credentials with one, and the
+    session travels in a cookie.
     """
-    from .pipeline.texture import crop_to_aspect
-
-    cropped = crop_to_aspect(image, width_mm / max(height_mm, 1e-6))
-    return float(cropped.shape[1] / max(width_mm, 1e-6))
+    raw = os.environ.get("MARBLE_ALLOWED_ORIGINS", "")
+    return [o.strip() for o in raw.split(",") if o.strip()]
 
 
-def _marble_out(m: Marble) -> dict:
-    return {
-        "surfaces": [s for s in m.surfaces.split(",") if s], "source": m.source,
-        "id": m.id, "name": m.name, "width_mm": m.width_mm, "height_mm": m.height_mm,
-        "finish": m.finish, "image_url": storage.url("marbles", m.image),
-        "thickness_mm": m.thickness_mm, "overhang_mm": m.overhang_mm,
-        "edge_profile": m.edge_profile, "source_px_per_mm": m.source_px_per_mm,
-    }
+app = FastAPI(title="Marble Visualizer")
+
+# The models an upload uses, in the order it uses them (so the GPU fills the same way).
+_MODELS = (("geometry", depth.get_estimator), ("labels", labels.get_labeler),
+           ("segmenter", get_segmenter), ("lighting", intrinsic.get_decomposer))
 
 
-# ------------------------------------------------------------------ the shop's tile library
-#
-# The shop keeps its tiles here: the photo and the details, ready to be published
-# to the catalogue the customers see (or to be offered in another size). The
-# customers never see this list - only the shop does.
-
-
-@app.get("/api/shop/tiles")
-def list_saved_tiles(x_shop_key: str | None = Header(None)):
-    """The shop's own tiles (not published to the customers)."""
-    _require_shop(x_shop_key)
-    with session() as s:
-        rows = s.exec(select(SavedTile).order_by(SavedTile.created_at.desc())).all()
-    return [_saved_tile_out(t) for t in rows]
-
-
-@app.post("/api/shop/tiles")
-async def create_saved_tile(
-    image: UploadFile = File(...),
-    name: str = Form(...),
-    width_mm: float = Form(..., gt=0, le=5000),
-    height_mm: float = Form(..., gt=0, le=5000),
-    finish: Finish = Form("polished"),
-    surfaces: str = Form("floor,wall,countertop"),
-    thickness_mm: float | None = Form(None),
-    overhang_mm: float | None = Form(None),
-    edge_profile: str | None = Form(None),
-    x_shop_key: str | None = Header(None),
-):
-    """Keep a tile in the shop's library: its photo and its details, to be published later."""
-    _require_shop(x_shop_key)
-    surface_list = _parse_surfaces(surfaces)
-    thickness, overhang, profile = _edge_details(thickness_mm, overhang_mm, edge_profile)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    tid = storage.new_id()
-    fname = f"{tid}.jpg"
-    storage.save_image("tiles", fname, img, quality=95)
-    tile = SavedTile(id=tid, name=name.strip() or "Marble", width_mm=width_mm, height_mm=height_mm,
-                     finish=finish, image=fname, surfaces=",".join(surface_list),
-                     thickness_mm=thickness, overhang_mm=overhang, edge_profile=profile)
-    with session() as s:
-        s.add(tile)
-        s.commit()
-        s.refresh(tile)
-    _log_event("tile_saved", f'Saved the tile "{tile.name}"', tile_id=tile.id,
-               image_url=storage.url("tiles", tile.image))
-    return _saved_tile_out(tile)
-
-
-class SavedTileIn(BaseModel):
-    """What may be changed about a saved tile (its photo stays)."""
-
-    name: str | None = None
-    width_mm: float | None = Field(default=None, gt=0, le=5000)
-    height_mm: float | None = Field(default=None, gt=0, le=5000)
-    finish: Finish | None = None
-    surfaces: str | None = None
-    thickness_mm: float | None = None
-    overhang_mm: float | None = None
-    edge_profile: EdgeProfile | None = None
-
-
-@app.put("/api/shop/tiles/{tile_id}")
-def update_saved_tile(tile_id: str, body: SavedTileIn, x_shop_key: str | None = Header(None)):
-    """Change a saved tile's name, size, finish or surfaces."""
-    _require_shop(x_shop_key)
-    with session() as s:
-        tile = s.get(SavedTile, tile_id)
-        if tile is None:
-            raise HTTPException(404, "tile not found")
-        changed = []
-        if body.name is not None and body.name.strip() and body.name.strip() != tile.name:
-            tile.name = body.name.strip()
-            changed.append("name")
-        if body.width_mm is not None and body.width_mm != tile.width_mm:
-            tile.width_mm = body.width_mm
-            changed.append("width")
-        if body.height_mm is not None and body.height_mm != tile.height_mm:
-            tile.height_mm = body.height_mm
-            changed.append("height")
-        if body.finish is not None and body.finish != tile.finish:
-            tile.finish = body.finish
-            changed.append("finish")
-        if body.surfaces is not None:
-            surfaces = ",".join(_parse_surfaces(body.surfaces))
-            if surfaces != tile.surfaces:
-                tile.surfaces = surfaces
-                changed.append("surfaces")
-        if body.thickness_mm is not None or body.overhang_mm is not None or body.edge_profile is not None:
-            thickness, overhang, profile = _edge_details(
-                body.thickness_mm if body.thickness_mm is not None else tile.thickness_mm,
-                body.overhang_mm if body.overhang_mm is not None else tile.overhang_mm,
-                body.edge_profile if body.edge_profile is not None else tile.edge_profile)
-            if thickness != tile.thickness_mm:
-                tile.thickness_mm = thickness
-                changed.append("thickness")
-            if overhang != tile.overhang_mm:
-                tile.overhang_mm = overhang
-                changed.append("overhang")
-            if profile != tile.edge_profile:
-                tile.edge_profile = profile
-                changed.append("edge")
-        s.add(tile)
-        s.commit()
-        s.refresh(tile)
-    if changed:
-        _log_event("tile_edited", f'Changed the tile "{tile.name}" ({", ".join(changed)})',
-                   tile_id=tile.id, image_url=storage.url("tiles", tile.image),
-                   details={"changed": changed})
-    return _saved_tile_out(tile)
-
-
-@app.post("/api/shop/tiles/{tile_id}/photo")
-async def replace_saved_tile_photo(tile_id: str, image: UploadFile = File(...),
-                                   x_shop_key: str | None = Header(None)):
-    """A better photo for a saved tile (the old one goes)."""
-    _require_shop(x_shop_key)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    with session() as s:
-        tile = s.get(SavedTile, tile_id)
-        if tile is None:
-            raise HTTPException(404, "tile not found")
-        old = tile.image
-        fname = f"{storage.new_id()}.jpg"
-        storage.save_image("tiles", fname, img, quality=95)
-        tile.image = fname
-        s.add(tile)
-        s.commit()
-        s.refresh(tile)
-    storage.path("tiles", old).unlink(missing_ok=True)
-    _log_event("tile_photo", f'New photo for the tile "{tile.name}"', tile_id=tile.id,
-               image_url=storage.url("tiles", tile.image))
-    return _saved_tile_out(tile)
-
-
-@app.delete("/api/shop/tiles/{tile_id}")
-def delete_saved_tile(tile_id: str, x_shop_key: str | None = Header(None)):
-    """Forget a saved tile (its photo goes with it)."""
-    _require_shop(x_shop_key)
-    with session() as s:
-        tile = s.get(SavedTile, tile_id)
-        if tile is None:
-            raise HTTPException(404, "tile not found")
-        s.delete(tile)
-        s.commit()
-    storage.path("tiles", tile.image).unlink(missing_ok=True)
-    _log_event("tile_forgotten", f'Forgot the tile "{tile.name}"', tile_id=tile.id)
-    return {"ok": True}
-
-
-@app.post("/api/shop/tiles/{tile_id}/publish")
-def publish_saved_tile(tile_id: str, body: SavedTileIn | None = None,
-                       x_shop_key: str | None = Header(None)):
-    """Put a saved tile into the catalogue the customers see.
-
-    The photo is copied, so the catalogue entry and the saved tile stay apart:
-    deleting one keeps the other. What the catalogue entry gets may differ from
-    the saved tile (the same slab in another size)."""
-    _require_shop(x_shop_key)
-    body = body or SavedTileIn()
-    with session() as s:
-        tile = s.get(SavedTile, tile_id)
-        if tile is None:
-            raise HTTPException(404, "tile not found")
-        src = storage.path("tiles", tile.image)
-        if not src.exists():
-            raise HTTPException(410, "the tile's photo is gone")
-        mid = storage.new_id()
-        fname = f"{mid}.jpg"
-        storage.path("marbles", fname).write_bytes(src.read_bytes())
-        marble = Marble(
-            id=mid,
-            name=(body.name if body.name is not None else tile.name).strip() or "Marble",
-            width_mm=body.width_mm if body.width_mm is not None else tile.width_mm,
-            height_mm=body.height_mm if body.height_mm is not None else tile.height_mm,
-            finish=body.finish or tile.finish,
-            image=fname,
-            surfaces=",".join(_parse_surfaces(body.surfaces)) if body.surfaces else tile.surfaces,
-            source="shop",
-            thickness_mm=body.thickness_mm if body.thickness_mm is not None else tile.thickness_mm,
-            overhang_mm=body.overhang_mm if body.overhang_mm is not None else tile.overhang_mm,
-            edge_profile=body.edge_profile or tile.edge_profile,
-            source_px_per_mm=_source_px_per_mm(
-                storage.load_image("tiles", tile.image),
-                body.width_mm if body.width_mm is not None else tile.width_mm,
-                body.height_mm if body.height_mm is not None else tile.height_mm),
-        )
-        s.add(marble)
-        s.commit()
-        s.refresh(marble)
-    log.info("shop: saved tile %s published as %s", tile_id, marble.id)
-    _log_event("tile_published", f'Published "{marble.name}" to the catalog', tile_id=tile_id,
-               image_url=storage.url("marbles", marble.image),
-               details={"marble_id": marble.id, "width_mm": marble.width_mm,
-                        "height_mm": marble.height_mm})
-    return _marble_out(marble)
-
-
-def _saved_tile_out(t: SavedTile) -> dict:
-    return {
-        "id": t.id, "name": t.name, "width_mm": t.width_mm, "height_mm": t.height_mm,
-        "finish": t.finish, "surfaces": [s for s in t.surfaces.split(",") if s],
-        "image_url": storage.url("tiles", t.image),
-        "thickness_mm": t.thickness_mm, "overhang_mm": t.overhang_mm,
-        "edge_profile": t.edge_profile,
-    }
-
-
-# ------------------------------------------------------------------ the shop's history
-
-
-def _log_event(kind: str, what: str, *, tile_id: str | None = None,
-               image_url: str | None = None, details: dict | None = None) -> None:
-    """A line of the shop's history. It never fails the request it belongs to."""
-    try:
-        with session() as s:
-            s.add(Event(id=storage.new_id(), kind=kind, what=what, tile_id=tile_id,
-                        image_url=image_url, details=json.dumps(details or {})))
-            s.commit()
-    except Exception:
-        log.exception("could not write the history entry")
-
-
-@app.get("/api/shop/history")
-def shop_history(limit: int = 100, x_shop_key: str | None = Header(None)):
-    """What the shop changed: its tiles, newest first (the shop's own history)."""
-    _require_shop(x_shop_key)
-    with session() as s:
-        rows = s.exec(select(Event).order_by(Event.at.desc(), Event.id.desc())
-                      .limit(max(1, min(limit, 500)))).all()
-    out = []
-    for r in rows:
+def _load_models() -> None:
+    t = time.perf_counter()
+    for name, get in _MODELS:
         try:
-            details = json.loads(r.details or "{}")
-        except ValueError:
-            details = {}
-        # SQLite keeps no time zone: the times are UTC.
-        at = r.at if r.at.tzinfo else r.at.replace(tzinfo=timezone.utc)
-        out.append({"id": r.id, "at": at.isoformat(), "kind": r.kind, "what": r.what,
-                    "tile_id": r.tile_id, "image_url": r.image_url, "details": details})
-    return out
+            get()  # each getter loads once, under its own lock, and keeps the model
+        except Exception:
+            log.exception("preloading the %s model failed", name)
+    log.info("models preloaded in %.1fs", time.perf_counter() - t)
+
+
+@app.on_event("startup")
+def _preload_models() -> threading.Thread | None:
+    """Load the models when the server starts, in the background: the first upload
+    then does not wait 1-2 minutes for them (an upload during the warm-up waits for
+    the same model, behind its getter's lock). `MARBLE_PRELOAD=off` turns it off."""
+    if not config.preload_enabled():
+        return None
+    thread = threading.Thread(target=_load_models, name="preload-models", daemon=True)
+    thread.start()
+    return thread
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins(),
+    allow_methods=["*"],
+    allow_headers=["*"],
+    allow_credentials=True,
+)
+
+# The accounts (signup, login, the profile) and the catalogues (the sellers'
+# products, their libraries, the admin's views).
+app.include_router(accounts.router)
+app.include_router(catalogue.router)
+
+Layout = Literal["straight", "staggered", "continuous"]
 
 
 # ------------------------------------------------------------------ rooms
@@ -634,12 +181,19 @@ def _scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None) ->
         return scan.RoomScan("unavailable")
     t = time.perf_counter()
     try:
-        label_map = labeler.label(img)
+        # The model's classes too, when it gives them: they tell a worktop the
+        # labeller called "shelf" from a basin's rim at the same height.
+        label_full = getattr(labeler, "label_full", None)
+        if label_full is not None:
+            label_map, hints = label_full(img)
+        else:
+            label_map, hints = labeler.label(img), None
         log.info("labels %s via %s in %.2fs", room_id, labeler.name, time.perf_counter() - t)
         # MoGe points are only consistent with MoGe's own focal length.
         # SAM embeds this in-memory photo; later clicks on the room (read back from the
         # saved JPEG) reuse that embedding, as clicks always did for their first image.
-        result = scan.scan_room(img, label_map, geo, geo.focal_px, objects.get_refiner(room_id))
+        result = scan.scan_room(img, label_map, geo, geo.focal_px, objects.get_refiner(room_id),
+                                hints=hints)
         scan.save_scan(room_id, result)
         training.save_auto(room_id)
     except Exception:
@@ -669,6 +223,86 @@ def _load_geometry(room_id: str) -> depth.RoomGeometry | None:
     return depth.RoomGeometry.load(p) if p.exists() else None
 
 
+@lru_cache(maxsize=4)
+def _cached_geometry(room_id: str, mtime_ns: int) -> depth.RoomGeometry | None:
+    return _load_geometry(room_id)
+
+
+def _room_geometry(room_id: str) -> depth.RoomGeometry | None:
+    """The room's points for the compose (which objects stand in front of a slab),
+    cached while the file is unchanged."""
+    p = storage.path("geometry", f"{room_id}.npz")
+    try:
+        return _cached_geometry(room_id, p.stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _room_scale(room: Room) -> float:
+    """The room's scale: real mm per mm of the depth model (`pipeline/roomscale.py`)."""
+    return float(room.scale or 1.0)
+
+
+def _measure(room: Room, kind: str, mask: np.ndarray, quad) -> float | None:
+    """What the depth model takes a quad's width for on the surface under `mask` (its
+    own mm), None when the room cannot measure it (`roomscale.measure`)."""
+    geo = _room_geometry(room.id)
+    if geo is None:
+        return None
+    down, floor = _room_down(room.id, geo) if kind in ("wall", "floor") else (None, None)
+    return roomscale.measure(kind, mask, quad, geo, down, floor)
+
+
+def _in_room_scale(room: Room, kind: str, mask: np.ndarray, quad, width_mm: float,
+                   width_set: bool) -> tuple[float, float]:
+    """A saved selection in the room's one scale: (its width in the model's mm, the
+    room's scale after the save).
+
+    The room measures the yellow area itself. A width the customer typed (or measured:
+    `width_set`) is then a statement about the whole room - its scale becomes what was
+    typed over what the model measured - and a width nobody typed (the field's own
+    estimate, rounded to 10 cm) is not used at all. Only where the room cannot measure
+    (no depth points, or not one plane under the selection) is the width the surface's
+    own, stored so that it is drawn as typed."""
+    k = _room_scale(room)
+    model = _measure(room, kind, mask, quad)
+    if model is None:
+        return width_mm / k, k
+    if not width_set:
+        return model, k
+    new = width_mm / model
+    if not roomscale.MIN_SCALE <= new <= roomscale.MAX_SCALE:
+        raise HTTPException(400, f"{width_mm / 1000:g} m would make the room {new:.2g} times the size the photo "
+                                 "shows. Check the number: it is the width of the yellow area, in metres.")
+    return model, (k if abs(new / k - 1.0) <= roomscale.SAME else new)
+
+
+def _set_room_scale(room_id: str, k: float, room_scan: scan.RoomScan) -> None:
+    """Make `k` the room's scale (call under the room's lock, before the scan is saved).
+
+    The surfaces made by hand before the room had one scale carry a width of their own
+    (a floor drawn with it, a wall never): where the room can measure them, they join
+    its scale now - the customer has just said how large the room is."""
+    with session() as s:
+        r = s.get(Room, room_id)
+        r.scale = float(k)
+        s.add(r)
+        s.commit()
+    geo = _room_geometry(room_id)
+    if geo is None:
+        return
+    down, floor = _room_down(room_id, geo)
+    for x in room_scan.surfaces:
+        if x.source != "hand" or x.group or x.kind not in _SURFACE_NAMES or x.plane.source != "quad":
+            continue
+        model = roomscale.measure(x.kind, x.alpha >= scan.ALPHA_ON, x.plane.quad, geo, down, floor)
+        if model is not None and abs(x.plane.width_mm / model - 1.0) > roomscale.OFF:
+            ratio = model / x.plane.width_mm
+            x.plane = roomscale.resized(x.plane, model)
+            x.offset_mm = (x.offset_mm[0] * ratio, x.offset_mm[1] * ratio)
+    log.info("room %s: scale %.3f (the customer's measurement)", room_id, k)
+
+
 def _get_room(room_id: str) -> Room:
     with session() as s:
         room = s.get(Room, room_id)
@@ -690,6 +324,121 @@ def get_room(room_id: str):
 def get_scan(room_id: str):
     _get_room(room_id)
     return scan.scan_block(scan.load_scan(room_id))
+
+
+# ------------------------------------------------------------------ the benchmark (admin)
+
+def _benchmark_block(room_id: str) -> dict:
+    meta = benchmark.status(room_id)
+    return {"in_benchmark": meta is not None, "frozen_at": meta and meta["frozen_at"],
+            "hand_surfaces": meta and meta["hand_surfaces"], "rooms": benchmark.count(),
+            # fixed again after it was saved: the saved copy is the older correction
+            "changed_since": benchmark.changed_since(room_id, meta)}
+
+
+def _scan_summary(room_id: str) -> dict:
+    """What the room's scan holds, from its scan.json alone (the alphas are not read)."""
+    p = scan._dir(room_id) / "scan.json"
+    try:
+        meta = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"scan_status": "none", "surfaces": 0, "hand_surfaces": 0}
+    surfaces = meta.get("surfaces", [])
+    return {"scan_status": meta.get("status", "none"), "surfaces": len(surfaces),
+            "hand_surfaces": sum(s.get("made_by") == "hand" for s in surfaces)}
+
+
+@app.get("/api/admin/rooms")
+def admin_rooms(limit: int = 200, admin: User = Depends(auth.require_admin)):
+    """Every room, newest first: what was fixed by hand, and whether it is in the benchmark,
+    so the admin can open the rooms someone corrected and save them as ground truth."""
+    limit = max(1, min(limit, 1000))
+    with session() as s:
+        total = len(s.exec(select(Room.id)).all())
+        rooms = s.exec(select(Room).order_by(Room.created_at.desc()).limit(limit)).all()
+    out = []
+    for room in rooms:
+        meta = benchmark.status(room.id)
+        fixes = storage.root() / "training" / room.id / "fixes"
+        out.append({
+            "id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
+            "height": room.height, "created_at": room.created_at.replace(tzinfo=timezone.utc).isoformat()
+            if room.created_at.tzinfo is None else room.created_at.isoformat(),
+            **_scan_summary(room.id),
+            "fixes": sum(1 for f in fixes.glob("*/meta.json")) if fixes.exists() else 0,
+            "in_benchmark": meta is not None,
+            "changed_since": benchmark.changed_since(room.id, meta),
+        })
+    return {"rooms": out, "total": total, "benchmark_rooms": benchmark.count()}
+
+
+@app.delete("/api/admin/rooms/{room_id}")
+def delete_room(room_id: str, admin: User = Depends(auth.require_admin)):
+    """Remove a room and what was made from it: its photo, its depth points, its scan,
+    the selections drawn on it and its fine-tuning log. For the admin only (the rooms
+    are customers' photos).
+
+    The benchmark keeps its own frozen copy of a room it holds (`app/benchmark.py`):
+    removing the room here does not take it out of the benchmark. The renders are not
+    kept per room and stay until the storage is cleaned."""
+    room = _get_room(room_id)
+    with scan.room_lock(room_id):
+        with session() as s:
+            row = s.get(Room, room_id)
+            if row is not None:
+                s.delete(row)
+                s.commit()
+        storage.delete_file("rooms", room.image)
+        storage.delete_file("geometry", f"{room_id}.npz")
+        for d in (scan._dir(room_id), storage.root() / "training" / room_id):
+            shutil.rmtree(d, ignore_errors=True)
+        masks = storage.root() / "masks"
+        for record in masks.glob("*.json") if masks.is_dir() else []:
+            try:
+                if json.loads(record.read_text(encoding="utf-8")).get("room_id") != room_id:
+                    continue
+            except (OSError, ValueError):
+                continue
+            record.with_suffix(".png").unlink(missing_ok=True)
+            record.unlink(missing_ok=True)
+    _cached_geometry.cache_clear()
+    log.info("room %s deleted by the admin", room_id)
+    return {"ok": True, "in_benchmark": benchmark.status(room_id) is not None}
+
+
+@app.get("/api/admin/benchmark/{room_id}")
+def benchmark_status(room_id: str, admin: User = Depends(auth.require_admin)):
+    """Whether the room is in the real-room benchmark (`app/benchmark.py`)."""
+    _get_room(room_id)
+    return _benchmark_block(room_id)
+
+
+@app.post("/api/admin/benchmark/{room_id}")
+def benchmark_add(room_id: str, admin: User = Depends(auth.require_admin)):
+    """"This room is correct": freeze the room's surfaces, as they are now, as ground truth
+    (again, if it is already in: the newer correction replaces the older)."""
+    room = _get_room(room_id)
+    geo = storage.path("geometry", f"{room_id}.npz")
+    if not geo.exists():
+        raise HTTPException(409, "this room has no depth data: it cannot be scanned again")
+    with scan.room_lock(room_id):
+        room_scan = scan.load_scan(room_id)
+        if room_scan is None or room_scan.status != "ok" or not room_scan.surfaces:
+            raise HTTPException(409, "this room has no surfaces to save")
+        benchmark.freeze(room_id, room_scan, storage.load_image("rooms", room.image), geo,
+                         by=admin.id, fingerprint=benchmark.scan_fingerprint(room_id))
+    log.info("benchmark: room %s saved by %s", room_id, admin.id)
+    return _benchmark_block(room_id)
+
+
+@app.delete("/api/admin/benchmark/{room_id}")
+def benchmark_remove(room_id: str, admin: User = Depends(auth.require_admin)):
+    """Take the room out of the benchmark (saved by mistake)."""
+    try:
+        benchmark.remove(room_id)
+    except ValueError:
+        raise HTTPException(404, "room not found")
+    return _benchmark_block(room_id)
 
 
 class SegmentIn(BaseModel):
@@ -744,11 +493,14 @@ def _selection(room: Room, img: np.ndarray, mask: np.ndarray, surface: str, segm
             s.add(r)
             s.commit()
     log.info("plane %s via %s (f=%.0f)", room.id, plane.source, plane.focal_px or room.focal_px)
-    return _selection_block(mask_id, mask, segmenter, plane, room.focal_px)
+    return _selection_block(mask_id, mask, segmenter, plane, room.focal_px, _room_scale(room))
 
 
 def _selection_block(mask_id: str, mask: np.ndarray, segmenter: str, plane: geometry.Plane,
-                     focal_px: float) -> dict:
+                     focal_px: float, scale: float = 1.0) -> dict:
+    """A selection as the editor gets it. `plane` is in the model's mm; the sizes the
+    customer reads are in the room's scale (`scale`)."""
+    plane = roomscale.scaled_plane(plane, scale)
     source = plane.source if plane.source in ("points", "vanishing", "fallback") else "manual"
     return {
         "mask_id": mask_id,
@@ -837,10 +589,22 @@ def surface_selection(room_id: str, surface_id: str):
     if surf.kind not in _SURFACE_NAMES:
         raise HTTPException(400, f"{surf.label} cannot be edited on its own")
     mask = surf.alpha >= scan.ALPHA_ON
+    if surf.group:  # a face of a clad object: the object is fixed as a whole
+        for x in room_scan.surfaces:
+            if x.group == surf.group:
+                mask |= x.alpha >= scan.ALPHA_ON
     if not mask.any():
         raise HTTPException(422, f"{surf.label} has no visible area")
     mask_id = _save_mask(room_id, mask, {"origin": "scan", "surface_id": surface_id, "surface": surf.kind})
-    return _selection_block(mask_id, mask, get_segmenter().name, surf.plane, room.focal_px)
+    plane = surf.plane
+    if surf.source == "hand" and not surf.group and plane.source == "quad":
+        # A surface made by hand: the size the room gives its yellow area is the one it
+        # is saved with again (and, for a wall, the one it is drawn with) - not a width
+        # of its own from before the room had one scale.
+        model = _measure(room, surf.kind, mask, plane.quad)
+        if model is not None:
+            plane = roomscale.resized(plane, model)
+    return _selection_block(mask_id, mask, get_segmenter().name, plane, room.focal_px, _room_scale(room))
 
 
 def _overlay_png(mask: np.ndarray) -> str:
@@ -869,17 +633,9 @@ class RenderIn(BaseModel):
     # the surface that was drawn: a countertop gets its slab's face below the
     # front edge, as the automatic scan gives it
     surface: Surface = "floor"
-
-
-@lru_cache(maxsize=16)
-def _texture(marble_id: str, layout: str, grout_mm: float, grout_color: str):
-    with session() as s:
-        m = s.get(Marble, marble_id)
-    if not m:
-        raise HTTPException(404, "marble not found")
-    img = storage.load_image("marbles", m.image)
-    rgb = tuple(int(grout_color[i : i + 2], 16) for i in (1, 3, 5))
-    return build_texture(img, m.width_mm, m.height_mm, layout, grout_mm, rgb[::-1]), m.finish
+    # The customer typed or measured the width (see `ScanSurfaceIn.width_set`): the
+    # preview is then the room as a save would leave it.
+    width_set: bool = False
 
 
 def _load_mask(room: Room, mask_id: str) -> np.ndarray:
@@ -914,6 +670,10 @@ class _Edits:
     loops: list[dict]  # [{mode, polygon}], oldest first
     added: np.ndarray  # pixels add loops put into the selection (and still in it)
     cut: np.ndarray  # pixels cut loops took out (and still out)
+    # What the user saw selected and kept, so the save must not cut it by the labels:
+    # what add loops put in, what they were drawn over (already selected or not), and
+    # the surface's own outline the fix started from (it passed the cut when it was made).
+    kept: np.ndarray
 
 
 def _edits(room: Room, mask_id: str, final: np.ndarray) -> _Edits:
@@ -927,7 +687,7 @@ def _edits(room: Room, mask_id: str, final: np.ndarray) -> _Edits:
         chain.append((mask_id, record))
         mask_id = record.get("parent") if record.get("origin") == "loop" else None
     chain.reverse()
-    added, cut = np.zeros_like(final), np.zeros_like(final)
+    added, cut, drawn = np.zeros_like(final), np.zeros_like(final), np.zeros_like(final)
     loops, prev = [], None
     for mid, record in chain:
         try:
@@ -944,6 +704,9 @@ def _edits(room: Room, mask_id: str, final: np.ndarray) -> _Edits:
                 before = prev if prev is not None else np.zeros_like(m)
                 if mode == "add" or (mode == "redraw" and exact):  # the user's own outline
                     added |= m & ~before
+                    polygon = record.get("polygon") or []
+                    if len(polygon) >= 3:  # drawn over pixels already in: they are meant too
+                        drawn |= m & lasso.loop_mask(m.shape, lasso.snap_to_border(polygon, m.shape))
                 elif mode == "cut":
                     cut |= before & ~m
                 elif mode == "edge":  # a drawn straight edge: both what it filled and trimmed
@@ -957,7 +720,8 @@ def _edits(room: Room, mask_id: str, final: np.ndarray) -> _Edits:
             start = storage.load_image("masks", f"{chain[0][0]}.png", cv2.IMREAD_GRAYSCALE) > 127
         except FileNotFoundError:
             start = None
-    return _Edits(root.get("origin", "unknown"), start, loops, added & final, cut & ~final)
+    kept = (added | drawn | (start if start is not None and start.shape == final.shape else False)) & final
+    return _Edits(root.get("origin", "unknown"), start, loops, added & final, cut & ~final, kept)
 
 
 def _mask_and_plane(room: Room, mask_id: str, quad, width_mm: float,
@@ -992,55 +756,20 @@ def _not_this_surface(label_map: np.ndarray | None, kind: str) -> np.ndarray | N
     return cv2.dilate(np.isin(label_map, codes).astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
 
 
-def _corners(room_scan, shape) -> dict[str, list[dict]]:
-    """Where two arms of the same worktop meet, per worktop.
-
-    An inside corner (the material wraps around it) gets a dark crease, an
-    outside corner a lit one. The two faces' planes and the top's meet in one
-    point; the corner is only a corner if it falls on the arms themselves.
-    """
-    h, w = shape
-    cx, cy = w / 2, h / 2
+def _corners(room_scan, shape, shift_mm: float = 0.0) -> dict[str, list[dict]]:
+    """Where two arms of the same worktop meet, per worktop (`countertop.corners_of`)."""
     arms: dict[str, list] = {}
     for s in room_scan.surfaces:
-        if s.kind == "counter_edge" and s.edge:
-            arms.setdefault(s.id.rsplit("-edge", 1)[0], []).append(s)
+        top_id = countertop.top_id_of(s.id) if s.kind == "counter_edge" else None
+        if top_id and countertop.has_geometry(s):
+            arms.setdefault(top_id, []).append(s)
     out: dict[str, list[dict]] = {}
     for top_id, group in arms.items():
         top = next((s for s in room_scan.surfaces if s.id == top_id), None)
-        top_alpha = top.alpha >= 0.5 if top is not None else None
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                a, b = group[i], group[j]
-                corner = slab_edge.corner_between(
-                    (a.edge["face_normal"], a.edge["face_distance"]),
-                    (b.edge["face_normal"], b.edge["face_distance"]),
-                    a.edge["top_normal"], a.edge["top_distance"],
-                    a.edge["focal_px"], cx, cy, top_alpha)
-                if corner is None:
-                    continue
-                x = corner["point"][0]
-                # it must fall at the end of both arms, or the faces do not meet
-                if not all(_at_the_end(ranges, x) for ranges in
-                           (a.edge.get("col_ranges") or [], b.edge.get("col_ranges") or [])):
-                    continue
-                out.setdefault(top_id, []).append(corner)
+        found = countertop.corners_of(top.alpha >= 0.5 if top is not None else None, group, shape, shift_mm)
+        if found:
+            out[top_id] = found
     return out
-
-
-def _at_the_end(ranges, x: float, slack: float = 40.0) -> bool:
-    """Whether an image column is at one of the ends of a run of columns.
-
-    Two arms of a worktop meet where one of them ends: the corner is at the end
-    of the first arm and at the start (or the end) of the second. The slack
-    covers the faces' planes being fitted a few pixels off.
-    """
-    if not len(ranges):
-        return False
-    for lo, hi in ranges:
-        if min(abs(x - lo), abs(x - hi)) <= slack:
-            return True
-    return False
 
 
 def _covered(label_map: np.ndarray | None, shape) -> np.ndarray | None:
@@ -1052,40 +781,41 @@ def _covered(label_map: np.ndarray | None, shape) -> np.ndarray | None:
 
 
 def _band_alpha(surf: scan.ScanSurface, thickness_mm: float, photo: np.ndarray,
-                label_map: np.ndarray | None) -> np.ndarray | None:
-    """A countertop's front face for a slab of this thickness.
+                label_map: np.ndarray | None, geo: depth.RoomGeometry | None = None,
+                overhang_mm: float = DEFAULT_OVERHANG_MM,
+                profile: str = DEFAULT_EDGE_PROFILE) -> np.ndarray | None:
+    """A countertop's front face for a slab of this thickness (`countertop.build_slab`).
 
     The thickness is the product's, not the room's, so the band is computed when
     the room is composed: the scan keeps the geometry of the seam (the top's
     plane, the face's plane, the gravity and the arm's columns) and the band
-    follows from it.
+    follows from it. With the room's points (`geo`) only what stands in front of
+    the face cuts it.
 
     None for the scans made before the geometry was kept: they keep the band
     they were made with.
     """
-    g = surf.edge
-    if not g:
-        return None
-    cols = slab_edge.columns_from_ranges(g.get("col_ranges") or [])
-    if not len(cols):
-        return None
-    h, w = photo.shape[:2]
-    band = slab_edge.band_mask(np.array(g["top_normal"], np.float64), g["top_distance"],
-                               np.array(g["face_normal"], np.float64), g["face_distance"],
-                               cols, (h, w), g["focal_px"], w / 2, h / 2,
-                               np.array(g["down"], np.float64), thickness_mm)
-    if not band.any():
-        return None
-    band = band.astype(np.float32)
-    if label_map is not None:
-        # the objects in front of the worktop keep their own pixels
-        band *= 1.0 - coverage.object_alpha(photo, label_map, {labels.OBJECT})
-    return band
+    slab = countertop.build_slab(surf, countertop.SlabSpec(thickness_mm, overhang_mm, profile),
+                                 photo, geo, label_map)
+    return None if slab is None else slab["band"]
 
 
-def _hand_band(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geometry.Plane,
-               thickness_mm: float, f: float) -> list[tuple[np.ndarray, geometry.Plane]]:
-    """The slab's face below a countertop the customer drew by hand.
+@dataclass
+class _HandFace:
+    """A front face of a countertop drawn by hand: what the slab is built from
+    (the same geometry a scanned face keeps), and the plane its texture lies on."""
+
+    id: str
+    edge: dict
+    plane: geometry.Plane
+    offset_mm: tuple[float, float]
+    kind: str = "counter_edge"
+    alpha: np.ndarray | None = None
+
+
+def _hand_faces(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geometry.Plane,
+                thickness_mm: float, f: float) -> list[_HandFace]:
+    """The slab's faces below a countertop the customer drew by hand.
 
     The selection's front edge (its lowest row per column) is split into
     straight runs - one per arm of an L - and each run gives a vertical face
@@ -1093,7 +823,8 @@ def _hand_band(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geometr
     conditioned) and a vertical plane is fitted through it. The depth is no
     help here: a face seen edge-on scatters over centimetres.
 
-    Returns the band's alpha and its plane (for the texture), one per arm.
+    Each face carries the geometry a scanned face keeps (`ScanSurface.edge`), so
+    the slab - its thickness, overhang and profile - is built the same way.
     """
     geo = _load_geometry(room.id)
     if geo is None:
@@ -1123,28 +854,45 @@ def _hand_band(room: Room, img: np.ndarray, mask: np.ndarray, top_plane: geometr
         if face is None:
             continue
         normal, distance = face
-        band = slab_edge.band_mask(top_normal, top_distance, normal, distance, run_cols,
-                                   (h, w), f, cx, cy, down, thickness_mm)
+        band = slab_edge.band_alpha(top_normal, top_distance, normal, distance, run_cols,
+                                    (h, w), f, cx, cy, down, thickness_mm)
         if not band.any():
             continue
-        band = band.astype(np.float32)
-        # the objects in front of the worktop keep their own pixels
-        labels_map = scan.load_labels(room.id)
-        if labels_map is not None:
-            band *= 1.0 - coverage.object_alpha(img, labels_map, {labels.OBJECT})
         plane = geometry.plane_from_fit(img, band >= 0.5, "wall", f, normal, distance,
                                         down=down, min_edge_px=geometry.MIN_EDGE_QUAD_PX)
         if plane is None:
             continue
-        out.append((band, plane))
+        edge = {"top_normal": [float(v) for v in top_normal], "top_distance": float(top_distance),
+                "face_normal": [float(v) for v in normal], "face_distance": float(distance),
+                "down": [float(v) for v in down], "focal_px": float(f),
+                "col_ranges": slab_edge.column_ranges(run_cols)}
+        # the face's grid starts on its own seam (the top's grid origin, a corner of
+        # its quad, is not on this face: carried over, it landed kilometres away)
+        A = np.array([top_normal, normal], np.float64)
+        seam_point = np.linalg.lstsq(A, np.array([top_distance, distance]), rcond=None)[0]
+        q = np.linalg.inv(plane.homography()) @ (geometry.intrinsics(f, w, h) @ seam_point)
+        offset = (float(q[0] / q[2]), float(q[1] / q[2]))
+        out.append(_HandFace(f"hand-edge{len(out) + 1}", edge, plane, offset))
     return out
 
 
 @app.post("/api/render")
-def render(body: RenderIn):
+def render(body: RenderIn, request: Request,
+           user: User | None = Depends(auth.current_user)):
     room = _get_room(body.room_id)
+    # the caller may only lay a product they may see: their own, or the admin's
+    auth.owned_marble(user, body.marble_id, auth.customer_session_id(request))
     img = storage.load_image("rooms", room.image)
     mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
+    # The surface as the room would be drawn after a save (`_in_room_scale`): in the
+    # scale the typed width gives the room, or - nothing typed - at the room's own
+    # size for the yellow area, not the rounded number the field holds.
+    k = _room_scale(room)
+    model = _measure(room, body.surface, mask, body.quad)
+    if model is not None:
+        if body.width_set:
+            k = body.quad_width_mm / model
+        plane = roomscale.resized(plane, model * k)
     texture, marble_finish = _texture(body.marble_id, body.layout, body.grout_mm, body.grout_color.lower())
 
     t = time.perf_counter()
@@ -1152,30 +900,35 @@ def render(body: RenderIn):
     room_labels = scan.load_labels(body.room_id)
     alpha = straighten.straighten_alpha(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.8), img,
                                         _photo_lines(room.image), _not_this_surface(room_labels, "floor"))
-    out = render_surface(img, alpha, plane, texture, body.finish or marble_finish, body.rotation_deg,
-                         shading=intrinsic.load_shading(body.room_id), grout_mm=body.grout_mm,
-                         shading_key=intrinsic.shading_key(body.room_id),
-                         covered=_covered(room_labels, mask.shape))
-    # A countertop drawn by hand gets its slab's face too, as the automatic scan
-    # gives it: the front edge, the face below it and the light on it.
+    shading, shading_key = intrinsic.load_shading(body.room_id), intrinsic.shading_key(body.room_id)
+    covered = _covered(room_labels, mask.shape)
+    finish = body.finish or marble_finish
+
+    def draw(img_, surf, alpha_, gain, cov):
+        return render_surface(img_, alpha_, surf.plane, texture, finish, body.rotation_deg,
+                              surf.offset_mm, shading=shading, grout_mm=body.grout_mm,
+                              shading_key=shading_key, covered=cov, shading_gain=gain,
+                              object_is_surface=surf.kind != "counter_edge")
+
+    top = _HandFace("hand", {}, plane, (0.0, 0.0), kind="countertop", alpha=alpha)
+    # A countertop drawn by hand gets its slab too, as the automatic scan gives it:
+    # the front edge, the face below it and the light on it - the same slab model.
     if body.surface == "countertop" and config.slab_edge_enabled():
         with session() as s:
             marble = s.get(Marble, body.marble_id)
-        thickness = marble.thickness_mm if marble is not None else DEFAULT_THICKNESS_MM
-        geo = _load_geometry(room.id)
+        spec = countertop.SlabSpec(marble.thickness_mm if marble is not None else DEFAULT_THICKNESS_MM,
+                                   marble.overhang_mm if marble is not None else DEFAULT_OVERHANG_MM,
+                                   marble.edge_profile if marble is not None else DEFAULT_EDGE_PROFILE)
+        geo = _room_geometry(room.id)
         focal = geo.focal_px if geo is not None else room.focal_px
-        for band, band_plane in _hand_band(room, img, mask, plane, thickness, focal):
-            offset = slab_edge.transfer(plane, (0.0, 0.0), band_plane)
-            out = render_surface(out, band, band_plane, texture, body.finish or marble_finish,
-                                 body.rotation_deg, offset,
-                                 shading=intrinsic.load_shading(body.room_id), grout_mm=body.grout_mm,
-                                 shading_key=intrinsic.shading_key(body.room_id),
-                                 covered=_covered(room_labels, mask.shape),
-                                 shading_gain=config.EDGE_BAND_TONE)
-            scale = local_scale(band_plane)
-            out = edge_lighting(out, band, np.full(band.shape, scale, np.float32),
-                                profile=config.EDGE_PROFILE, shadow_allowed=None,
-                                overhang_mm=marble.overhang_mm if marble is not None else DEFAULT_OVERHANG_MM)
+        # the faces are fitted in the model's mm, the slab is the product's: real mm
+        faces = [roomscale.scaled_surface(f, k)
+                 for f in _hand_faces(room, img, mask, plane, spec.thickness_mm / k, focal)]
+        out = countertop.render_worktop(img, img, top, faces, spec, draw, label_map=room_labels,
+                                        geo=roomscale.scaled_geometry(geo, k), covered=covered,
+                                        straighten_top=False)
+    else:
+        out = draw(img, top, alpha, 1.0, covered)
     log.info("render %s in %.2fs", body.room_id, time.perf_counter() - t)
     name = f"{storage.new_id()}.jpg"
     storage.save_image("renders", name, out)
@@ -1197,6 +950,11 @@ class ComposeLayer(BaseModel):
     grout_color: str = Field(default="#d8d4cc", pattern=r"^#[0-9a-fA-F]{6}$")
     rotation_deg: float = Field(default=0.0, ge=-180, le=180)
     finish: Finish | None = None  # defaults to the marble's finish
+    # Optional room-preview overrides for a countertop slab. The product's own
+    # values remain the default and are used when these are absent.
+    thickness_mm: float | None = Field(default=None, ge=12, le=100)
+    overhang_mm: float | None = Field(default=None, ge=0, le=40)
+    edge_profile: EdgeProfile | None = None
 
 
 class ComposeIn(BaseModel):
@@ -1211,24 +969,32 @@ def _ok_scan(room_id: str) -> scan.RoomScan:
 
 
 @app.post("/api/rooms/{room_id}/compose")
-def compose(room_id: str, body: ComposeIn):
+def compose(room_id: str, body: ComposeIn, request: Request,
+            user: User | None = Depends(auth.current_user)):
     """Render several scanned surfaces (each layer: one product and look) into one image."""
     room = _get_room(room_id)
-    room_scan = _ok_scan(room_id)
+    # The room is drawn in its one scale (`pipeline/roomscale.py`): from here on every
+    # surface's plane, grid origin and seam geometry is in real mm, like the products.
+    # This is the only place the scale enters the room view, so no kind of surface
+    # can be left out of it.
+    k = _room_scale(room)
+    model_scan = _ok_scan(room_id)
+    room_scan = roomscale.scaled_scan(model_scan, k)
     by_id = {s.id: s for s in room_scan.surfaces}
+    customer_sid = auth.customer_session_id(request)
 
     jobs = []  # (layer index, surface)
     seen: set[str] = set()
     thickness = {}  # layer index: the slab's thickness in mm
     overhang = {}  # layer index: how far the slab reaches over its base, in mm
+    profiles = {}  # layer index: the product's square/eased edge profile
     for i, layer in enumerate(body.layers):
-        with session() as s:
-            m = s.get(Marble, layer.marble_id)
-        if not m:
-            raise HTTPException(404, "marble not found")
+        # the caller may only lay a product they may see: their own, or the admin's
+        m = auth.owned_marble(user, layer.marble_id, customer_sid)
         allowed = set(m.surfaces.split(","))
-        thickness[i] = m.thickness_mm
-        overhang[i] = m.overhang_mm
+        thickness[i] = layer.thickness_mm if layer.thickness_mm is not None else m.thickness_mm
+        overhang[i] = layer.overhang_mm if layer.overhang_mm is not None else m.overhang_mm
+        profiles[i] = layer.edge_profile if layer.edge_profile is not None else m.edge_profile
         for sid in layer.surface_ids:
             if sid not in by_id:
                 raise HTTPException(400, f"unknown surface {sid}")
@@ -1246,48 +1012,103 @@ def compose(room_id: str, body: ComposeIn):
                     continue  # an edge listed both directly and with its top
                 seen.add(x)
                 jobs.append((i, surf))
-    jobs.sort(key=lambda job: _RENDER_ORDER[job[1].kind])  # stable: floor, walls, countertops
+    jobs.sort(key=lambda job: _render_key(job[1]))  # stable: floor, walls, clad objects, countertops
 
     out = storage.load_image("rooms", room.image)
     photo = out.copy()
     lines = _photo_lines(room.image)
     shading, shading_key = intrinsic.load_shading(room_id), intrinsic.shading_key(room_id)
     covered = _covered(room_scan.labels, out.shape[:2])
+    geo = _room_geometry(room_id)
     t0 = time.perf_counter()
     spent = [0.0] * len(body.layers)
     tiled = np.zeros(out.shape[:2], bool)  # where a surface is already laid
-    corners = _corners(room_scan, out.shape[:2]) if config.slab_edge_enabled() else {}
-    for i, surf in jobs:
+    # A worktop is drawn with all its front faces, as one slab, with its top's
+    # layer (an edge listed on its own follows its top when the top is laid too).
+    layer_of = {surf.id: i for i, surf in jobs}
+    done: set[str] = set()
+    group_light = _group_light(room_scan, covered, shading)
+    # One frame for the walls: the room's scale and gravity, and the floor line as the
+    # datum, so the joints of two walls run at one height and their tiles are one size.
+    frames, wall_planes = _wall_frames(room_id, model_scan, geo, photo)  # fitted in the model's mm
+    frames = roomscale.scaled_frames(frames, k)
+    geo_real = roomscale.scaled_geometry(geo, k)  # what stands in front of a slab's face, in real mm
+    # The plain walls' outlines, straightened, the crack of photo between two neighbours
+    # closed (`level.join_walls`) and their seam put on their corner
+    # (`level.corner_seams`), before any of them is drawn.
+    wall_alpha = {surf.id: straighten.straighten_alpha(surf.alpha, photo, lines,
+                                                       _not_this_surface(room_scan.labels, surf.kind))
+                  for _, surf in jobs if surf.kind == "wall" and not surf.group}
+    hand_walls = {x.id for x in room_scan.surfaces if x.id in wall_alpha and x.source == "hand"}
+    if len(wall_alpha) > 1 and hand_walls:
+        # not an object's (with the margin the scan keeps around it), nor another surface's
+        blocked = (coverage.object_alpha(photo, room_scan.labels, {labels.OBJECT, labels.COUNTERTOP}) > 0
+                   if room_scan.labels is not None else np.zeros(out.shape[:2], bool))
+        for x in room_scan.surfaces:
+            if x.id not in wall_alpha:
+                blocked |= x.alpha >= 0.5
+        wall_alpha = level.join_walls(wall_alpha, hand_walls, blocked)
+    if len(wall_alpha) > 1 and wall_planes:
+        # ... and the seam of two walls that form a corner drawn on the corner of their
+        # planes: only there do their joints coincide
+        wall_alpha = level.corner_seams(wall_alpha, wall_planes, geo, out.shape[:2])
+
+    def draw_with(i: int):
         layer = body.layers[i]
+
+        def draw(img, surf, alpha, gain, cov):
+            light = group_light.get(getattr(surf, "group", None), (None, 1.0))
+            plane, origin = frames.get(surf.id, (surf.plane, surf.offset_mm))
+            for marble_id, part in _parts(surf, alpha, layer.marble_id):
+                texture, marble_finish = _texture(marble_id, layer.layout, layer.grout_mm,
+                                                  layer.grout_color.lower())
+                img = render_surface(img, part, plane, texture, layer.finish or marble_finish,
+                                     layer.rotation_deg, origin, shading=shading,
+                                     grout_mm=layer.grout_mm, shading_key=shading_key, covered=cov,
+                                     shading_gain=gain * light[1], object_is_surface=surf.kind != "counter_edge",
+                                     light_ref=light[0], reflect=light[0] is None)
+            return img
+        return draw
+
+    for i, surf in jobs:
+        if surf.id in done:
+            continue
         t = time.perf_counter()
-        # A slab's front face is the slab's thickness: the band is computed here,
-        # for the product in hand (the scan kept the geometry of the seam).
-        alpha = surf.alpha
-        if surf.kind == "counter_edge":
-            band = _band_alpha(surf, thickness.get(i, DEFAULT_THICKNESS_MM), photo, room_scan.labels)
-            if band is not None:
-                alpha = band
-        alpha = straighten.straighten_alpha(alpha, photo, lines,
-                                            _not_this_surface(room_scan.labels, surf.kind))
-        # A slab's front face is a shade darker than the top it belongs to (otherwise
-        # every surface is lit to its own median and the edge does not read).
-        top = by_id.get(surf.id.rsplit("-edge", 1)[0]) if surf.kind == "counter_edge" else None
-        _, gain = edge_light_params(surf.kind, top.alpha if top is not None else None)
-        for marble_id, part in _parts(surf, alpha, layer.marble_id):
-            texture, marble_finish = _texture(marble_id, layer.layout, layer.grout_mm, layer.grout_color.lower())
-            out = render_surface(out, part, surf.plane, texture, layer.finish or marble_finish,
-                                 layer.rotation_deg, surf.offset_mm, shading=shading, grout_mm=layer.grout_mm,
-                                 shading_key=shading_key, covered=covered, shading_gain=gain)
-        if surf.kind == "counter_edge":
-            # the corner's light, the hairline under the slab and the shadow it
-            # casts on the base below
-            out = apply_edge_lighting(out, surf, alpha, tiled,
-                                      corners=corners.get(surf.id.rsplit("-edge", 1)[0]),
-                                      overhang_mm=overhang.get(i, DEFAULT_OVERHANG_MM))
-        tiled |= alpha >= 0.5
+        if surf.kind in ("countertop", "counter_edge"):
+            top_id = surf.id if surf.kind == "countertop" else countertop.top_id_of(surf.id)
+            top = by_id.get(top_id) if top_id else None
+            render_top = top is not None and top.id in layer_of
+            faces = [s for s in room_scan.surfaces if s.kind == "counter_edge"
+                     and countertop.top_id_of(s.id) == top_id and s.id in layer_of]
+            i = layer_of[top.id] if render_top else i
+            spec = countertop.SlabSpec(thickness.get(i, DEFAULT_THICKNESS_MM),
+                                       overhang.get(i, DEFAULT_OVERHANG_MM),
+                                       profiles.get(i, DEFAULT_EDGE_PROFILE))
+            out = countertop.render_worktop(
+                out, photo, top, faces, spec, draw_with(i), render_top=render_top,
+                label_map=room_scan.labels, geo=geo_real, lines=lines, tiled=tiled, covered=covered,
+                not_this=lambda kind: _not_this_surface(room_scan.labels, kind))
+            done.update(s.id for s in faces)
+            if render_top:
+                done.add(top.id)
+        elif surf.group:  # a face of a clad object: stored straightened; the object is the surface
+            out = draw_with(i)(out, surf, surf.alpha, 1.0, None)
+            tiled |= surf.alpha >= 0.5
+            done.add(surf.id)
+        else:
+            alpha = wall_alpha.get(surf.id)
+            if alpha is None:  # the floor
+                alpha = straighten.straighten_alpha(surf.alpha, photo, lines,
+                                                    _not_this_surface(room_scan.labels, surf.kind))
+            out = draw_with(i)(out, surf, alpha, 1.0, covered)
+            tiled |= alpha >= 0.5
+            done.add(surf.id)
         spent[i] += time.perf_counter() - t
     log.info("compose %s in %.2fs (%s)", room_id, time.perf_counter() - t0,
              ", ".join(f"layer {i + 1}: {s:.2f}s" for i, s in enumerate(spent)))
+    if config.band_enabled():
+        codes = {band.KIND_CODE[surf.kind] for _, surf in jobs if surf.kind in band.KIND_CODE and not surf.group}
+        out = band.retone(out, photo, room_scan.labels, tiled, codes)
     name = f"{storage.new_id()}.jpg"
     storage.save_image("renders", name, out)
     return {"image_url": storage.url("renders", name)}
@@ -1320,7 +1141,8 @@ class SplitsIn(BaseModel):
 
 
 @app.put("/api/rooms/{room_id}/scan/surfaces/{surface_id}/splits")
-def set_splits(room_id: str, surface_id: str, body: SplitsIn):
+def set_splits(room_id: str, surface_id: str, body: SplitsIn, request: Request,
+               user: User | None = Depends(auth.current_user)):
     """Split a scanned surface with straight lines into parts and choose each part's tile
     (`pipeline/partition.py`); an empty list of lines removes the split."""
     room = _get_room(room_id)
@@ -1343,10 +1165,8 @@ def set_splits(room_id: str, surface_id: str, body: SplitsIn):
         for key, marble_id in body.parts.items():
             if marble_id is None:
                 continue
-            with session() as s:
-                m = s.get(Marble, marble_id)
-            if not m:
-                raise HTTPException(404, "marble not found")
+            # a part may only be tiled with a product the caller may see
+            m = auth.owned_marble(user, marble_id, auth.customer_session_id(request))
             if _PRODUCT_SURFACE[surf.kind] not in set(m.surfaces.split(",")):
                 raise HTTPException(400, f"{m.name} is not offered for {surf.label.lower()}")
         surf.splits = [list(map(float, ln)) for ln in body.lines]
@@ -1363,9 +1183,295 @@ class ScanSurfaceIn(BaseModel):
     quad_width_mm: float = Field(gt=10, le=100_000)
     quad_height_mm: float | None = Field(default=None, gt=10, le=100_000)
     replaces: str | None = None
+    # "This is a box or pillar: tile every side": the selection is an object, saved as
+    # one surface per face (`faces.py`), grouped as one "Box N". Walls only.
+    clad: bool = False
+    # The customer typed or measured `quad_width_mm` ("Width of yellow area"): it sets
+    # the scale of the whole room (`_in_room_scale`). False: it is the editor's own
+    # estimate sent back, and says nothing.
+    width_set: bool = False
 
 
 _SURFACE_NAMES = {"floor": ("floor", "Floor"), "wall": ("wall", "Wall"), "countertop": ("counter", "Countertop")}
+
+
+def _group_light(room_scan: scan.RoomScan, covered: np.ndarray | None,
+                 shading: np.ndarray | None) -> dict[str, tuple[np.ndarray, float]]:
+    """Per clad object, how its faces are lit: (the pixels their light is measured
+    against, a gain on it).
+
+    The reference is the object's largest face (drawn at its own middle brightness,
+    like any wall), so the other faces keep their light relative to it (a side in shade
+    stays darker than the front; measured against all the faces together, a front
+    between a dark side and a bright top was drawn 1.4 x too bright). The gain sets the object
+    against the wall it stands on (the plain wall most of its outline borders): as much
+    brighter or darker than that wall as the room's light makes it - but by
+    `GROUP_GAIN` at most, because every wall is drawn at its own middle brightness, and
+    an object in the window's light before a wall in the shade (2.5 x its light, seen
+    on a real room) would be bleached. Without the room's light map, or a wall beside
+    it: no gain."""
+    union: dict[str, np.ndarray] = {}
+    largest: dict[str, np.ndarray] = {}
+    for x in room_scan.surfaces:
+        if x.group:
+            on = x.alpha >= 0.5
+            union[x.group] = union[x.group] | on if x.group in union else on
+            if x.group not in largest or on.sum() > largest[x.group].sum():
+                largest[x.group] = on
+    walls = [(x, x.alpha >= 0.5) for x in room_scan.surfaces if x.kind == "wall" and not x.group]
+    out = {}
+    k = np.ones((2 * GROUP_WALL_PX + 1,) * 2, np.uint8)
+    for group, on in union.items():
+        ref = largest[group] if largest[group].any() else on
+        out[group] = (ref, 1.0)
+        if shading is None or shading.shape != on.shape:
+            continue
+        rim = cv2.dilate(on.astype(np.uint8), k).astype(bool) & ~on
+        best, best_n = None, 0
+        for _, wall_on in walls:
+            n = int((rim & wall_on).sum())
+            if n > best_n:
+                best, best_n = wall_on, n
+        if best is None or best_n < GROUP_WALL_MIN_PX:
+            continue
+        wall = best & ~covered if covered is not None and (best & ~covered).any() else best  # as the wall's own light is read
+        ratio = float(np.median(shading[ref])) / max(float(np.median(shading[wall])), 1e-4)
+        lo, hi = GROUP_GAIN
+        out[group] = (ref, float(np.clip(ratio, lo, hi) ** (1.0 / SRGB_GAMMA)))
+    return out
+
+
+GROUP_WALL_PX = 12  # how far around a clad object the wall behind it is looked for
+GROUP_WALL_MIN_PX = 200  # ... and how much of that wall must be there
+GROUP_GAIN = (0.7, 1.3)  # how much darker / brighter (linear light) than that wall an object is drawn
+
+
+_frames_cache: dict[tuple, dict] = {}
+
+
+def _wall_frames(room_id: str, room_scan: scan.RoomScan, geo: depth.RoomGeometry | None,
+                 photo: np.ndarray) -> tuple[dict, dict]:
+    """The room's plain walls in the room's one frame: ({wall id: (plane, grid origin)},
+    {wall id: its plane in space}) (`level.wall_frames`, `level.wall_planes`), kept while
+    the room's scan and points are unchanged. Empty without the room's points or its
+    floor: the walls are then drawn as saved."""
+    if geo is None or not any(s.kind == "wall" and not s.group for s in room_scan.surfaces):
+        return {}, {}
+    try:
+        key = (room_id, (scan._dir(room_id) / "scan.json").stat().st_mtime_ns,
+               storage.path("geometry", f"{room_id}.npz").stat().st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and key in _frames_cache:
+        return _frames_cache[key]
+    down, floor = _room_down(room_id, geo)
+    if floor is None:
+        out = ({}, {})
+    else:
+        fits = level.wall_planes(room_scan.surfaces, geo, down)
+        out = (level.wall_frames(room_scan.surfaces, geo, floor, photo, fits), fits)
+    if key is not None:
+        if len(_frames_cache) >= 16:
+            _frames_cache.clear()
+        _frames_cache[key] = out
+    return out
+
+
+def _render_key(surf) -> tuple[int, int]:
+    """The order surfaces are drawn in: floor, walls, countertops; the faces of a clad
+    object after the plain walls (the wall behind the object must not cover it)."""
+    return _RENDER_ORDER[surf.kind], 1 if getattr(surf, "group", None) else 0
+
+
+def _room_down(room_id: str, geo: depth.RoomGeometry) -> tuple[np.ndarray | None, layout.ScanPlane | None]:
+    """Gravity (camera frame) and the floor's plane, refitted from the scan's floor labels
+    and the room's points; (None, None) without labels or without a floor."""
+    lbl = scan.load_labels(room_id)
+    if lbl is None:
+        return None, None
+    pts = layout._class_points(lbl, labels.FLOOR, geo)
+    fit = layout._fit_floor(pts, np.random.default_rng(0)) if len(pts) >= layout.MIN_POINTS else None
+    if fit is None:
+        return None, None
+    return fit.normal, layout.ScanPlane("floor", "floor", fit.normal, fit.distance, lbl == labels.FLOOR)
+
+
+@dataclass
+class _Clad:
+    sel: np.ndarray  # the object's alpha, straightened once
+    faces: list  # (faces.Face, its quad (geometry.Plane), its grid origin (u, v) mm)
+
+
+def _face_plane(img: np.ndarray, mask: np.ndarray, normal, distance: float, f: float,
+                down: np.ndarray | None, grid_dir: np.ndarray | None) -> geometry.Plane | None:
+    """The quad of one face of a clad object, or None if /api/render would not accept it."""
+    top = faces.is_level(normal, down)
+    if top and grid_dir is None:  # any horizontal direction on the top places a grid
+        grid_dir = np.cross(np.asarray(normal, np.float64), [1.0, 0.0, 0.0])
+    plane = geometry.plane_from_fit(img, mask, "countertop" if top else "wall", f, np.asarray(normal), distance,
+                                    down=None if top else down, grid_dir=grid_dir if top else None,
+                                    min_edge_px=geometry.MIN_EDGE_QUAD_PX, plausible=False)
+    if plane is None:
+        return None
+    h, w = mask.shape
+    q = plane.quad
+    on_screen = (q >= 0).all() and (q[:, 0] <= w).all() and (q[:, 1] <= h).all()
+    return plane if on_screen and geometry.quad_is_valid(q, geometry.MIN_EDGE_QUAD_PX) else None
+
+
+def _plane_point(plane: geometry.Plane, uv: tuple[float, float], normal: np.ndarray, distance: float,
+                 K: np.ndarray) -> np.ndarray:
+    """The point in space (camera frame, mm) at the plane coordinates `uv` of a face."""
+    px = plane.homography() @ np.array([uv[0], uv[1], 1.0])
+    ray = np.linalg.inv(K) @ (px / px[2])
+    return ray * (distance / float(normal @ ray))
+
+
+def _clad_faces(room: Room, img: np.ndarray, mask: np.ndarray, geo: depth.RoomGeometry) -> _Clad | None:
+    """The faces of the object the customer selected, each with its quad and its grid
+    origin; None when the selection is one plane (the caller saves it as one surface).
+
+    The tile grid of a vertical face starts on its corner with another vertical face
+    (else its own left edge) and on the floor line (else its seam with the top, else
+    its own bottom), so the joints turn the corner and line up with the room's walls;
+    a step (parallel to the front, set back) continues the front's grid; a top's starts
+    on its corner with the faces below it."""
+    f = geo.focal_px
+    h, w = mask.shape
+    K = geometry.intrinsics(f, w, h)
+    sel = straighten.straighten_alpha(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 0.8), img,
+                                      _photo_lines(room.image))
+    down, floor = _room_down(room.id, geo)
+    lines = _photo_lines(room.image)
+    found = faces.split_faces(sel, geo, down,
+                              usable=lambda n, d, m: _face_plane(img, m, n, d, f, down, None) is not None,
+                              image_bgr=img, lines=lines)
+    if not found:
+        return None
+    sp = [layout.ScanPlane(f"face-{k}", "wall", x.normal, x.distance, x.alpha >= 0.5) for k, x in enumerate(found)]
+    front = next((k for k, x in enumerate(found) if x.role == "front"), None)
+    planes = []
+    for x in found:
+        grid_dir = found[front].normal if (x.role == "top" and front is not None) else None
+        plane = _face_plane(img, x.alpha >= 0.5, x.normal, x.distance, f, down, grid_dir)
+        if plane is None:
+            return None  # usable a moment ago: never expected; save one surface instead
+        planes.append(plane)
+    out = [None] * len(found)
+    origin: dict[int, np.ndarray] = {}  # a vertical face's grid origin as a point in space
+    # the front first: a step (a face parallel to it, set back) continues its grid
+    for k, x in sorted(enumerate(found), key=lambda kx: kx[1].role != "front"):
+        plane = planes[k]
+        uv = scan._mask_coords(plane, x.alpha >= 0.5)
+        if x.role == "step" and front in origin:
+            # the front's origin carried straight back (or forward) onto the step's plane:
+            # the joints of the two run on, as on one wall
+            X = origin[front] + (x.distance - float(x.normal @ origin[front])) * x.normal
+            u, v = scan._plane_coords(plane, X, K)
+        elif x.role == "top":
+            sides = sorted((j for j in x.convex_with if found[j].role != "top"), key=lambda j: j != front)
+            if len(sides) >= 2:
+                u, v = scan._plane_coords(plane, scan._meet(sp[k], sp[sides[0]], sp[sides[1]]), K)
+            elif sides:
+                u, v = scan._plane_coords(plane, scan._meet(sp[k], sp[sides[0]]), K)
+            else:
+                u, v = uv[:, 0].min(), uv[:, 1].min()
+        else:
+            other = next((j for j in sorted(x.convex_with) if found[j].role != "top"), None)
+            u = (scan._plane_coords(plane, scan._meet(sp[k], sp[other]), K)[0] if other is not None
+                 else uv[:, 0].min())
+            top = next((j for j in sorted(x.convex_with) if found[j].role == "top"), None)
+            if floor is not None:
+                v = scan._plane_coords(plane, scan._meet(sp[k], floor), K)[1]
+            elif top is not None:
+                v = scan._plane_coords(plane, scan._meet(sp[k], sp[top]), K)[1]
+            else:
+                v = uv[:, 1].max()
+        if x.role != "top":
+            origin[k] = _plane_point(plane, (float(u), float(v)), x.normal, x.distance, K)
+        out[k] = (x, plane, (float(u), float(v)))
+    return _Clad(sel, out)
+
+
+GAP_FRAC, MIN_GAP_PX = 0.008, 4  # the gap closed between an object and a wall: this far from each
+
+
+def _close_gaps(surfaces: list, sel: np.ndarray) -> None:
+    """Give the walls and the floor the hairline left between them and a clad object.
+
+    The object's selection and the wall's own outline are drawn separately, and a few
+    pixels of the photo stay between them (the object's dark edge): tiled on both
+    sides, that strip shows as a dirty line around the object. The wall goes on behind
+    the object, so the strip is the wall's - up to `GAP_FRAC` of the photo from each,
+    and only where no surface is."""
+    h, w = sel.shape
+    r = max(MIN_GAP_PX, round(GAP_FRAC * min(h, w)))
+    disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    obj = sel >= 0.5
+    near_obj = cv2.dilate(obj.astype(np.uint8), disk).astype(bool)
+    claimed = obj.copy()
+    for s in surfaces:
+        claimed |= s.alpha >= 0.5
+    for s in surfaces:
+        if s.kind not in ("floor", "wall") or s.group:
+            continue
+        on = s.alpha >= 0.5
+        if not (on & near_obj).any():
+            continue
+        closed = cv2.morphologyEx((on | obj).astype(np.uint8), cv2.MORPH_CLOSE, disk).astype(bool)
+        gap = closed & ~claimed & near_obj & cv2.dilate(on.astype(np.uint8), disk).astype(bool)
+        if not gap.any():
+            continue
+        edge = obj & ~cv2.erode(obj.astype(np.uint8), np.ones((2 * level.UNDERLAP_PX + 1,) * 2, np.uint8)).astype(bool)
+        filled = cv2.GaussianBlur((on | gap | (edge & cv2.dilate(gap.astype(np.uint8), np.ones((5, 5), np.uint8))
+                                               .astype(bool))).astype(np.float32), (0, 0), 0.8)
+        s.alpha = np.where(cv2.dilate(gap.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool),
+                           np.maximum(s.alpha, filled), s.alpha).astype(np.float32)
+        claimed |= gap
+
+
+def _save_clad(room_scan: scan.RoomScan, body: ScanSurfaceIn, clad: _Clad) -> tuple[str, str | None]:
+    """Put a clad object's faces into the scan (under its lock): (group id, the replaced
+    surface's id or None). Replacing a face of a box replaces the whole box."""
+    surfaces = room_scan.surfaces
+    group, replaced = None, None
+    if body.replaces is not None:
+        old = next((s for s in surfaces if s.id == body.replaces and s.kind == "wall"), None)
+        if old is None:
+            raise HTTPException(400, f"there is no wall {body.replaces} to replace")
+        replaced = old.id
+        group = old.group
+        gone = {s.id for s in surfaces if s.id == old.id or (old.group and s.group == old.group)}
+        surfaces[:] = [s for s in surfaces if s.id not in gone]
+    if group is None:
+        groups = {s.group for s in surfaces if s.group}
+        n = 1
+        while f"box-{n}" in groups:
+            n += 1
+        group = f"box-{n}"
+    box_label = "Box " + group.split("-", 1)[1]
+    # The object stands in front of them. They stop a little *under* its edge, not on
+    # it: the faces are drawn over them, and where two soft edges only met, a quarter
+    # of the photo showed through as a faint line around the object.
+    inner = cv2.erode((clad.sel >= 0.5).astype(np.uint8), np.ones((2 * level.UNDERLAP_PX + 1,) * 2, np.uint8))
+    behind = 1.0 - cv2.GaussianBlur(inner.astype(np.float32), (0, 0), 0.8)
+    for s in surfaces:
+        if s.kind in ("floor", "wall"):
+            s.alpha = (s.alpha * behind).astype(np.float32)
+    _close_gaps(surfaces, clad.sel)
+    taken = {s.id for s in surfaces}
+    seen: dict[str, int] = {}
+    n = 1
+    for face, plane, offset in clad.faces:
+        while f"wall-{n}" in taken:
+            n += 1
+        taken.add(f"wall-{n}")
+        seen[face.role] = seen.get(face.role, 0) + 1
+        label = f"{box_label} {face.role}" + ("" if seen[face.role] == 1 else f" {seen[face.role]}")
+        surfaces.append(scan.ScanSurface(f"wall-{n}", "wall", label, plane, offset, face.alpha,
+                                         source="hand", group=group))
+    surfaces.sort(key=_render_key)  # stable: keeps the scan's order per kind
+    return group, replaced
 
 
 @app.post("/api/rooms/{room_id}/scan/surfaces")
@@ -1374,8 +1480,40 @@ def add_scan_surface(room_id: str, body: ScanSurfaceIn):
 
     Works without an automatic scan too: the scan then holds just the hand-added surfaces."""
     room = _get_room(room_id)
+    if body.clad and body.kind != "wall":
+        raise HTTPException(400, "only a wall can be saved as an object's faces")
     mask, plane = _mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
+    # The surface is stored in the model's mm, and the room's scale says how large that
+    # is: a typed width changes the scale (for every surface), not this surface alone.
+    width, k = _in_room_scale(room, body.kind, mask, body.quad, body.quad_width_mm, body.width_set)
+    plane = roomscale.resized(plane, width)
+    rescaled = k != _room_scale(room)
+    real = roomscale.scaled_plane(plane, k)  # as the customer sees it: what the log keeps
     edits = _edits(room, body.mask_id, mask)
+    clad_note = None
+    if body.clad:
+        geo = _load_geometry(room.id)
+        clad = None
+        if geo is None:
+            clad_note = {"faces": 1, "reason": "no_depth"}
+        else:
+            clad = _clad_faces(room, storage.load_image("rooms", room.image), mask, geo)
+            if clad is None:
+                clad_note = {"faces": 1, "reason": "one_plane"}
+        if clad is not None:
+            with scan.room_lock(room_id):
+                room_scan = scan.load_scan(room_id)
+                if room_scan is None or room_scan.status != "ok":
+                    room_scan = scan.RoomScan("ok", [], room_scan.labels if room_scan else None)
+                group, replaced = _save_clad(room_scan, body, clad)
+                if rescaled:
+                    _set_room_scale(room_id, k, room_scan)
+                scan.save_scan(room_id, room_scan)
+            training.log_fix(room_id, room.image, body.kind, group, replaced, mask, body.quad,
+                             real.width_mm, real.height_mm, origin=edits.origin, start=edits.start,
+                             loops=edits.loops, added=edits.added, cut=edits.cut, scale=k)
+            log.info("scan %s: %s clad by hand as %d face(s)", room_id, group, len(clad.faces))
+            return {**scan.scan_block(room_scan), "clad": {"group": group, "faces": len(clad.faces)}}
 
     with scan.room_lock(room_id):  # load-modify-save: concurrent edits must not lose one
         room_scan = scan.load_scan(room_id)
@@ -1400,19 +1538,29 @@ def add_scan_surface(room_id: str, body: ScanSurfaceIn):
             # Like the scan: walls and floors stay clear of countertops too.
             codes = {labels.OBJECT} if body.kind == "countertop" else {labels.OBJECT, labels.COUNTERTOP}
             cut = coverage.object_alpha(img, room_scan.labels, codes)
-            # What the user circled back in with "add" is theirs, whatever the labels say.
-            cut[edits.added] = 0.0
+            # What the user circled in with "add", or kept from the surface they started
+            # from, is theirs, whatever the labels say: the save is what the editor showed.
+            cut[edits.kept] = 0.0
             alpha *= 1.0 - cut
 
         if index is not None:
             old = surfaces[index]
             sid = old.id
+            label = old.label
+            if old.group:
+                # A face of a clad object, saved as a plain surface: the customer says it is
+                # not a box. The faces were made together from one selection (the editor
+                # started from all of them), so they go together: the object is this one
+                # wall now. Keeping the others left them under it, tiled twice.
+                surfaces[:] = [x for x in surfaces if x.id == old.id or x.group != old.group]
+                index = next(k for k, x in enumerate(surfaces) if x.id == old.id)
+                label = scan.plain_label(old)
             # The split lines are photo coordinates: they still cut the corrected surface.
-            surfaces[index] = scan.ScanSurface(old.id, old.kind, old.label, plane, (0.0, 0.0), alpha,
-                                               old.splits, old.parts)
+            surfaces[index] = scan.ScanSurface(old.id, old.kind, label, plane, (0.0, 0.0), alpha,
+                                               old.splits, old.parts, source="hand")
             if old.kind == "countertop":
                 # The scanned front edges were fitted to the old top; they no longer match.
-                surfaces[:] = [x for x in surfaces if not x.id.startswith(f"{old.id}-edge")]
+                surfaces[:] = [x for x in surfaces if countertop.top_id_of(x.id) != old.id]
         else:
             if body.kind == "floor":
                 sid, label = "floor", "Floor"
@@ -1422,13 +1570,67 @@ def add_scan_surface(room_id: str, body: ScanSurfaceIn):
                 while f"{prefix}-{n}" in taken:
                     n += 1
                 sid, label = f"{prefix}-{n}", f"{name} {n}"
-            surfaces.append(scan.ScanSurface(sid, body.kind, label, plane, (0.0, 0.0), alpha))
-            surfaces.sort(key=lambda s: _RENDER_ORDER[s.kind])  # stable: keeps the scan's order per kind
+            surfaces.append(scan.ScanSurface(sid, body.kind, label, plane, (0.0, 0.0), alpha,
+                                             source="hand"))
+        if body.kind == "countertop":
+            # The slab's faces, fitted to the customer's own outline (the same faces
+            # the editor draws), with the geometry the slab is built from: the
+            # product's thickness, overhang and profile apply as on a scanned top.
+            top_label = next(x.label for x in surfaces if x.id == sid)
+            geo = _load_geometry(room.id)
+            focal = geo.focal_px if geo is not None else room.focal_px
+            img = storage.load_image("rooms", room.image)
+            for j, face in enumerate(_hand_faces(room, img, mask, plane, layout.SLAB_BAND_MM, focal)):
+                band = slab_edge.band_alpha(np.array(face.edge["top_normal"]), face.edge["top_distance"],
+                                            np.array(face.edge["face_normal"]), face.edge["face_distance"],
+                                            slab_edge.columns_from_ranges(face.edge["col_ranges"]),
+                                            mask.shape, face.edge["focal_px"], mask.shape[1] / 2,
+                                            mask.shape[0] / 2, np.array(face.edge["down"]),
+                                            layout.SLAB_BAND_MM)
+                surfaces.append(scan.ScanSurface(
+                    f"{sid}-edge" + ("" if j == 0 else str(j + 1)), "counter_edge", f"{top_label} edge",
+                    face.plane, face.offset_mm, band, edge=face.edge, source="hand"))
+        surfaces.sort(key=_render_key)  # stable: keeps the scan's order per kind
+        if rescaled:
+            _set_room_scale(room_id, k, room_scan)
         scan.save_scan(room_id, room_scan)
     training.log_fix(room_id, room.image, body.kind, sid, sid if index is not None else None,
-                     mask, body.quad, plane.width_mm, plane.height_mm,
-                     origin=edits.origin, start=edits.start, loops=edits.loops, added=edits.added, cut=edits.cut)
+                     mask, body.quad, real.width_mm, real.height_mm,
+                     origin=edits.origin, start=edits.start, loops=edits.loops, added=edits.added, cut=edits.cut,
+                     scale=k)
     log.info("scan %s: %s %s by hand", room_id, "replaced" if index is not None else "added", sid)
+    block = scan.scan_block(room_scan)
+    return {**block, "clad": clad_note} if clad_note else block
+
+
+@app.delete("/api/rooms/{room_id}/scan/surfaces/{surface_id}")
+def remove_scan_surface(room_id: str, surface_id: str):
+    """Take a surface out of the room scan: one the scan should not have found, or two
+    walls it found as one (removed, then drawn again one by one with "Add a missing wall").
+
+    What was made together goes together: a clad object's faces, a countertop's front
+    faces. The rest of the scan is left as it is."""
+    room = _get_room(room_id)
+    with scan.room_lock(room_id):  # load-modify-save: concurrent edits must not lose one
+        room_scan = scan.load_scan(room_id)
+        surf = next((s for s in room_scan.surfaces if s.id == surface_id), None) if room_scan else None
+        if surf is None:
+            raise HTTPException(404, f"there is no surface {surface_id}")
+        if surf.kind not in _SURFACE_NAMES:
+            raise HTTPException(400, f"{surf.label} cannot be removed on its own")
+
+        def goes(x) -> bool:
+            if x.id == surf.id:
+                return True
+            if surf.group and x.group == surf.group:
+                return True
+            return surf.kind == "countertop" and countertop.top_id_of(x.id) == surf.id
+
+        removed = [x for x in room_scan.surfaces if goes(x)]
+        room_scan.surfaces[:] = [x for x in room_scan.surfaces if not goes(x)]
+        scan.save_scan(room_id, room_scan)
+    training.log_removed(room_id, room.image, surf.kind, removed)
+    log.info("scan %s: %s removed by hand (%d surface(s))", room_id, surface_id, len(removed))
     return scan.scan_block(room_scan)
 
 
@@ -1437,7 +1639,40 @@ def health():
     return {"ok": True}
 
 
-app.mount("/files", StaticFiles(directory=storage.root()), name="files")
+# ------------------------------------------------------------------ the files
+#
+# One place decides who may have a file. The sellers' own photos are theirs:
+# only the seller and the admin may fetch them. Everything else (a room's
+# photo, its scan, a render, a mask) is addressed by a random id and stays
+# open, the way the customer's room links already are.
+
+
+# The kinds whose files belong to a seller, and the model that owns them.
+_TENANT_FILES = {"marbles": Marble, "tiles": SavedTile}
+
+
+@app.get("/files/{kind}/{name:path}")
+def get_file(kind: str, name: str, request: Request):
+    """The file, if the caller may have it."""
+    root = storage.root().resolve()
+    path = (root / kind / name).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(404, "not found")
+    model = _TENANT_FILES.get(kind)
+    if model is not None:
+        user = auth.current_user(request)
+        customer_sid = auth.customer_session_id(request)
+        with session() as s:
+            row = s.exec(select(model).where(model.image == Path(name).name)).first()
+        if row is None:
+            raise HTTPException(404, "not found")
+        allowed = (auth.can_see_marble(user, row, customer_sid)
+                   if model is Marble else auth.can_see_tile(user, row))
+        if not allowed:
+            # 404, not 403: the answer must not confirm that the file is there.
+            raise HTTPException(404, "not found")
+    return FileResponse(path)
+
 
 _frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if _frontend.is_dir():

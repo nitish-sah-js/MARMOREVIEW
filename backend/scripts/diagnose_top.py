@@ -35,12 +35,20 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app import models, storage  # noqa: E402
-from app.main import _corners  # noqa: E402
-from app.pipeline import config, depth, intrinsic, render, scan, sharpness, straighten  # noqa: E402
+from app.main import _room_geometry  # noqa: E402
+from app.pipeline import countertop, depth, intrinsic, render, scan, sharpness, straighten  # noqa: E402
 from app.pipeline.texture import build_texture  # noqa: E402
 
 # The configurations of the experiment: the four candidates, one at a time, and
-# the combinations that show what each is worth.
+# the combinations that show what each is worth. Every run starts from the same
+# explicit baseline, even though the application now enables the slab edge by
+# default.
+EXPERIMENT_BASE = {
+    "MARBLE_SLAB_EDGE": "off",
+    "MARBLE_GLOSS": "on",
+    "MARBLE_SHADING_MODE": "full",
+    "MARBLE_MIP": "aniso",
+}
 CONFIGS = {
     "base": {},
     "no_gloss": {"MARBLE_GLOSS": "off"},
@@ -135,35 +143,37 @@ def load_marble(marble_id: str):
 
 
 def compose_countertops(photo, room_scan, surfaces, texture, finish: str, grout_mm: float,
-                        shading, shading_key):
-    """The photo with the countertops (and their front edges) tiled, as the
-    server's compose would. Returns the image and the alphas it used."""
-    from app.main import DEFAULT_THICKNESS_MM, _band_alpha, _covered, _not_this_surface
+                        shading, shading_key, thickness_mm: float, overhang_mm: float,
+                        edge_profile: str, geo=None):
+    """The photo with the countertops (and their front edges) tiled, through the
+    same slab renderer as the server's compose (`countertop.render_worktop`).
+    Returns the image and the alphas it used."""
+    from app.main import _covered, _not_this_surface
 
     out = photo.copy()
     lines = straighten.photo_lines(photo)
     covered = _covered(room_scan.labels, photo.shape[:2])
     tiled = np.zeros(photo.shape[:2], bool)
     alphas = {}
-    corners = _corners(room_scan, photo.shape[:2]) if config.slab_edge_enabled() else {}
-    for surf in surfaces:
-        alpha = surf.alpha
-        if surf.kind == "counter_edge":
-            band = _band_alpha(surf, DEFAULT_THICKNESS_MM, photo, room_scan.labels)
-            if band is not None:
-                alpha = band
-        alpha = straighten.straighten_alpha(alpha, photo, lines,
-                                            _not_this_surface(room_scan.labels, surf.kind))
-        top = next((x for x in room_scan.surfaces if x.id == surf.id.rsplit("-edge", 1)[0]), None)
-        _, gain = render.edge_light_params(surf.kind, top.alpha if top is not None else None)
-        out = render.render_surface(out, alpha, surf.plane, texture, finish, 0.0, surf.offset_mm,
-                                    shading=shading, grout_mm=grout_mm, shading_key=shading_key,
-                                    covered=covered, shading_gain=gain)
-        if surf.kind == "counter_edge":
-            out = render.apply_edge_lighting(out, surf, alpha, tiled,
-                                            corners=corners.get(surf.id.rsplit("-edge", 1)[0]))
-        tiled |= alpha >= 0.5
+    spec = countertop.SlabSpec(thickness_mm, overhang_mm, edge_profile)
+
+    def draw(img, surf, alpha, gain, cov):
         alphas[surf.id] = alpha
+        return render.render_surface(img, alpha, surf.plane, texture, finish, 0.0, surf.offset_mm,
+                                     shading=shading, grout_mm=grout_mm, shading_key=shading_key,
+                                     covered=cov, shading_gain=gain,
+                                     object_is_surface=surf.kind != "counter_edge")
+
+    ids = {s.id for s in surfaces}
+    for surf in surfaces:
+        if surf.kind != "countertop":
+            continue
+        faces = [x for x in room_scan.surfaces if x.kind == "counter_edge"
+                 and countertop.top_id_of(x.id) == surf.id and x.id in ids]
+        out = countertop.render_worktop(out, photo, surf, faces, spec, draw,
+                                        label_map=room_scan.labels, geo=geo, lines=lines,
+                                        tiled=tiled, covered=covered,
+                                        not_this=lambda kind: _not_this_surface(room_scan.labels, kind))
     return out, alphas
 
 
@@ -306,7 +316,7 @@ def contrast_metrics(rendered, room_scan, surfaces, alphas: dict) -> list[dict]:
 def _apply(env: dict[str, str]) -> dict[str, str | None]:
     """Set the switches for a configuration; returns what was changed."""
     saved = {}
-    for name, value in env.items():
+    for name, value in {**EXPERIMENT_BASE, **env}.items():
         saved[name] = os.environ.get(name)
         os.environ[name] = value
     return saved
@@ -335,7 +345,7 @@ def run(room_id: str, marble_id: str, configs: list[str], out_dir: Path, do_resc
     surfaces = []
     for top in counters:
         surfaces.append(top)
-        surfaces += [s for s in room_scan.surfaces if s.id.startswith(top.id + "-edge")]
+        surfaces += [s for s in room_scan.surfaces if countertop.top_id_of(s.id) == top.id]
 
     # The plain slab (no joints): the sharpness is measured on the pattern, not
     # on the grout.
@@ -344,12 +354,15 @@ def run(room_id: str, marble_id: str, configs: list[str], out_dir: Path, do_resc
 
     report = {"room": room_id, "marble": marble_id, "marble_size": [marble.width_mm, marble.height_mm],
               "slab_px": [slab.shape[1], slab.shape[0]], "surface_px_per_mm": round(slab.shape[1] / marble.width_mm, 3),
-              "configs": {}}
+              "thickness_mm": marble.thickness_mm, "overhang_mm": marble.overhang_mm,
+              "edge_profile": marble.edge_profile, "configs": {}}
     for name in configs:
         saved = _apply(CONFIGS[name])
         try:
             rendered, alphas = compose_countertops(photo, room_scan, surfaces, texture, marble.finish,
-                                                   0.0, shading, shading_key)
+                                                   0.0, shading, shading_key, marble.thickness_mm,
+                                                   marble.overhang_mm, marble.edge_profile,
+                                                   geo=_room_geometry(room_id))
             top = counters[0]
             sharp = sharpness.measure(rendered, top.alpha, top.plane, texture, shading=shading,
                                        depth=depth_map)

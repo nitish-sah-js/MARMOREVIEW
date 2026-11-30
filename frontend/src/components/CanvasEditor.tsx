@@ -48,9 +48,12 @@ interface Props {
   onEdge: (line: [Pt, Pt]) => void;
   onQuadChange: (quad: Pt[]) => void;
   onMeasure: (line: [Pt, Pt]) => void;
+  /** size of every dot (corners, points, line ends) and of its grab radius; 1 = the default */
+  dotScale?: number;
 }
 
-const HANDLE_PX = 16; // grab radius in screen px
+const HANDLE_PX = 16; // grab radius in screen px (at dotScale 1)
+const MIN_HANDLE_PX = 6; // a dot shrunk this far can still be grabbed
 const LOOP_STEP_PX = 2; // loop points at least this far apart (screen px)
 const MIN_LOOP_POINTS = 8;
 const MIN_LOOP_AREA = 0.001; // fraction of the photo: smaller loops are a slip
@@ -62,6 +65,7 @@ const MIN_EDGE_SCREEN_PX = 12; // shorter edge lines are a slip
 /** Room photo with mask overlay, click points or a freehand loop, a draggable perspective quad with its tile grid, and a measuring line. */
 export function CanvasEditor(props: Props) {
   const { imageUrl, width, height, overlay, points, quad, planeSize, grid, measuring, measure, tool, shape, draft } = props;
+  const dot = props.dotScale ?? 1;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [overlayImg, setOverlayImg] = useState<HTMLImageElement | null>(null);
@@ -125,11 +129,11 @@ export function CanvasEditor(props: Props) {
       ctx.setLineDash([]);
       for (const [x, y] of shownQuad) {
         ctx.beginPath();
-        ctx.arc(x, y, 8 * scale, 0, Math.PI * 2);
+        ctx.arc(x, y, 8 * dot * scale, 0, Math.PI * 2);
         ctx.fillStyle = "#ffcc33";
         ctx.fill();
         ctx.strokeStyle = "#1a1a1a";
-        ctx.lineWidth = 2 * scale;
+        ctx.lineWidth = ring(dot) * scale;
         ctx.stroke();
       }
     }
@@ -142,18 +146,18 @@ export function CanvasEditor(props: Props) {
       ctx.stroke();
       for (const [x, y] of shownLine) {
         ctx.beginPath();
-        ctx.arc(x, y, 5 * scale, 0, Math.PI * 2);
+        ctx.arc(x, y, 5 * dot * scale, 0, Math.PI * 2);
         ctx.fillStyle = "#ff3b8d";
         ctx.fill();
       }
     }
     for (const p of points) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 7 * scale, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 7 * dot * scale, 0, Math.PI * 2);
       ctx.fillStyle = p.label ? "#22c55e" : "#ef4444";
       ctx.fill();
       ctx.strokeStyle = "#fff";
-      ctx.lineWidth = 2 * scale;
+      ctx.lineWidth = ring(dot) * scale;
       ctx.stroke();
     }
     if (edgeLine) {
@@ -171,10 +175,10 @@ export function CanvasEditor(props: Props) {
       ctx.lineCap = "butt";
       for (const [x, y] of edgeLine) {
         ctx.beginPath();
-        ctx.arc(x, y, 6 * scale, 0, Math.PI * 2);
+        ctx.arc(x, y, 6 * dot * scale, 0, Math.PI * 2);
         ctx.fillStyle = EDGE_COLOR;
         ctx.fill();
-        ctx.lineWidth = 2 * scale;
+        ctx.lineWidth = ring(dot) * scale;
         ctx.strokeStyle = "#fff";
         ctx.stroke();
       }
@@ -227,15 +231,15 @@ export function CanvasEditor(props: Props) {
       }
       draft.forEach(([x, y], i) => {
         ctx.beginPath();
-        ctx.arc(x, y, (i === 0 ? 8 : 5) * scale, 0, Math.PI * 2);
+        ctx.arc(x, y, (i === 0 ? 8 : 5) * dot * scale, 0, Math.PI * 2);
         ctx.fillStyle = i === 0 ? "#fff" : color;
         ctx.fill();
-        ctx.lineWidth = 2 * scale;
+        ctx.lineWidth = ring(dot) * scale;
         ctx.strokeStyle = i === 0 ? color : "#fff";
         ctx.stroke();
       });
     }
-  }, [img, overlayImg, points, shownQuad, shownLine, grid, planeSize, dragQuad, width, height, tool, loopTick, draft, edgeLine]);
+  }, [img, overlayImg, points, shownQuad, shownLine, grid, planeSize, dragQuad, width, height, tool, loopTick, draft, edgeLine, dot]);
 
   function toImage(e: React.PointerEvent): { x: number; y: number; scale: number } {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -251,7 +255,7 @@ export function CanvasEditor(props: Props) {
       return;
     }
     if (quad) {
-      const idx = quad.findIndex(([qx, qy]) => Math.hypot(qx - x, qy - y) < HANDLE_PX * scale);
+      const idx = quad.findIndex(([qx, qy]) => Math.hypot(qx - x, qy - y) < grabPx(dot) * scale);
       if (idx >= 0) {
         drag.current = { index: idx };
         setDragQuad(quad.map((p) => [...p] as Pt));
@@ -268,7 +272,7 @@ export function CanvasEditor(props: Props) {
     if (tool !== "click" && shape === "points") {
       if (e.button !== 0) return;
       const [fx, fy] = draft[0] ?? [Infinity, Infinity];
-      if (draft.length >= 3 && Math.hypot(fx - x, fy - y) < HANDLE_PX * scale) props.onDraftClose();
+      if (draft.length >= 3 && Math.hypot(fx - x, fy - y) < grabPx(dot) * scale) props.onDraftClose();
       else props.onDraftPoint([x, y]);
       return;
     }
@@ -359,6 +363,11 @@ function loadImage(src: string, set: (i: HTMLImageElement) => void) {
     alive = false;
   };
 }
+
+/** grab / tap radius of a dot (screen px) */
+export const grabPx = (dot: number) => Math.max(MIN_HANDLE_PX, HANDLE_PX * dot);
+/** the outline around a dot (screen px): thinner with the dot, so a small dot is not all outline */
+const ring = (dot: number) => Math.max(1, 2 * Math.min(1, dot));
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 

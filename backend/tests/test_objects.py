@@ -41,6 +41,11 @@ def refine(s: Scene, labels: np.ndarray, refiner, image=None) -> np.ndarray:
                                   layout.fit_room_planes(labels, geo))
 
 
+def refine_traced(s: Scene, labels: np.ndarray, refiner, image, trace: list) -> np.ndarray:
+    geo = s.geometry(stride=4)
+    return objects.refine_objects(image, labels, refiner, geo, layout.fit_room_planes(labels, geo), trace=trace)
+
+
 def floor_textured(s: Scene, dl: int = 0) -> np.ndarray:
     """The scene with its object painted with the floor's own texture (shifted 90 px
     sideways, `dl` lighter): colour alone cannot tell it from the floor around it."""
@@ -290,3 +295,92 @@ def test_region_too_big_for_one_sam_box_is_refined_in_tiles():
     assert len(small) >= 4  # tiles were prompted
     wrong = (out == OBJECT) != truth
     assert wrong.sum() < 60, int(wrong.sum())
+
+
+def test_the_refinement_says_what_it_did():
+    s = Scene(obj=BOX)
+    labels = coarsen(s.labels)
+    geo = s.geometry(stride=4)
+    trace = []
+    out = objects.refine_objects(s.image, labels, objects.ClassicRefiner(), geo,
+                                 layout.fit_room_planes(labels, geo), trace=trace)
+    assert trace
+    t = max(trace, key=lambda t: t["label_px"])  # the box (coarse labels may leave a speck beside it)
+    assert t["via"] == "classic" and 0 < t["label_px"] <= int((labels == OBJECT).sum())
+    assert set(t) == {"roi", "label_px", "via", "proposed_px", "cut_px", "dropped_px", "released_px",
+                      "blocked_px", "added_px"}
+    assert t["dropped_px"] + t["blocked_px"] == t["cut_px"] > 0
+    assert t["released_px"] == 0
+    # and nothing about the result depends on asking
+    assert np.array_equal(out, objects.refine_objects(s.image, labels, objects.ClassicRefiner(), geo,
+                                                      layout.fit_room_planes(labels, geo)))
+
+
+def reflective(s: Scene, dark: int = 60) -> np.ndarray:
+    """The scene's object as a mirror-like fixture: every third column of it shows the surface
+    behind it (the photo with the object painted out), the rest is `dark` levels darker. So next
+    to any pixel of a halo there is an object pixel that looks just like it, as on chrome."""
+    obj = s.labels == OBJECT
+    behind = cv2.inpaint(s.image, obj.astype(np.uint8), 5, cv2.INPAINT_TELEA)
+    image = s.image.copy()
+    image[obj] = np.clip(behind[obj].astype(np.int16) - dark, 0, 255).astype(np.uint8)
+    cols = (np.arange(s.w)[None, :] % 3 == 0) & obj
+    image[cols] = behind[cols]
+    return image
+
+
+def fatten(labels: np.ndarray, px: int) -> np.ndarray:
+    """OBJECT grown by `px` all round: a label model's blob."""
+    out = labels.copy()
+    out[cv2.dilate((labels == OBJECT).astype(np.uint8), objects._disk(px)).astype(bool)] = OBJECT
+    return out
+
+
+@pytest.mark.xfail(strict=True, reason="the photo's colour does not prove a halo on a mirror-like fixture: "
+                   "37 % of a box's and 43 % of a leg's label halo stays (docs/acceptance-edges.md); "
+                   "a release rule was tried and parked, 2026-11-29")
+@pytest.mark.parametrize("obj", [BOX, LEG], ids=["box", "leg"])
+def test_a_mirror_like_fixture_loses_its_label_halo(obj):
+    """A known gap. Chrome reflects the wall, so a halo pixel always looks like some object pixel
+    nearby (the colour proof keeps it), and the depth grid has no point on a thin pipe (the depth
+    proof cannot take it): 37 % of a box's label halo and 43 % of a leg's stay on the object."""
+    s = Scene(obj=obj)
+    truth = s.labels == OBJECT
+    image, labels = reflective(s), fatten(s.labels, 3)
+    halo = (labels == OBJECT) & ~truth
+    depth = cv2.distanceTransform(truth.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    for refiner in (_FakeSam(_truth_crop(s)), objects.ClassicRefiner()):
+        trace = []
+        geo = s.geometry(stride=4)
+        out = objects.refine_objects(image, labels, refiner, geo, layout.fit_room_planes(labels, geo), trace=trace)
+        left = halo & (out == OBJECT)
+        assert left.sum() <= 0.1 * halo.sum(), (refiner.name, int(left.sum()), int(halo.sum()))
+        lost = truth & (out != OBJECT)
+        assert (lost & (depth > objects.FREE_REMOVE_PX)).sum() <= 10, (refiner.name, int(lost.sum()))
+
+
+def test_a_thin_fixture_under_a_very_fat_label_is_refined():
+    """A leg 11 px wide under a label 23 px wide: its true outline overlaps the label by less
+    than MIN_IOU and was rejected whole - all 1960 px of halo stayed, grown by two more."""
+    s = Scene(obj=LEG)
+    truth = s.labels == OBJECT
+    labels = fatten(s.labels, 6)
+    halo = (labels == OBJECT) & ~truth
+    trace = []
+    out = refine_traced(s, labels, _FakeSam(_truth_crop(s)), s.image, trace)
+    assert trace[0]["via"] == "sam2"
+    assert (halo & (out == OBJECT)).sum() <= 0.1 * halo.sum(), int((halo & (out == OBJECT)).sum())
+    assert (truth & (out != OBJECT)).sum() <= 0.05 * truth.sum()
+
+
+def test_a_model_that_kept_a_corner_of_the_object_still_disagrees():
+    label = np.zeros((60, 60), bool)
+    label[10:50, 10:50] = True
+    corner = np.zeros_like(label)
+    corner[10:20, 10:20] = True  # inside the label, but 6 % of it
+    assert not objects._agrees(corner, label)
+    assert not objects._agrees(None, label)
+    assert not objects._agrees(np.zeros_like(label), label)
+    inside = np.zeros_like(label)
+    inside[10:50, 22:38] = True  # the thin object the fat label was drawn around: IoU 0.4
+    assert objects._iou(inside, label) < objects.MIN_IOU and objects._agrees(inside, label)

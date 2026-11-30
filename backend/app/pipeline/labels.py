@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -37,6 +38,24 @@ _NAME_TO_CODE = {
     "sky": OTHER,
     "building": OTHER,
 }
+# What the model's classes say beyond the six codes (`class_hints`). The class
+# identity is what tells a worktop the labeller called "shelf" or "cabinet" from
+# a toilet's lid or a basin's rim at the same height: both are just "object" in
+# the codes. Names match any of a class's synonyms (the ADE20K trash can is
+# "ashcan, trash can, ...", its basin is "sink").
+WORKTOP_LIKE_NAMES = frozenset({
+    "counter", "countertop", "kitchen island", "shelf", "cabinet", "buffet", "sideboard",
+    "chest of drawers", "chest", "bureau", "dresser",
+})
+FIXTURE_NAMES = frozenset({
+    "sink", "basin", "washbasin", "toilet", "can", "commode", "bathtub", "tub", "bathing tub",
+    "shower", "stove", "kitchen stove", "range", "cooking stove", "oven", "microwave",
+    "microwave oven", "dishwasher", "dish washer", "washer", "washing machine", "automatic washer",
+    "refrigerator", "icebox", "trash can", "ashcan", "garbage can", "wastebin", "dustbin",
+    "bucket", "pail", "hood", "exhaust hood", "person", "individual", "plant", "flora",
+    "flowerpot", "vase", "bottle", "towel", "television receiver", "television", "screen",
+    "monitor", "computer", "lamp", "fan", "radiator", "bidet", "urinal",
+})
 _MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _STD = np.array([0.229, 0.224, 0.225], np.float32)
 
@@ -48,6 +67,38 @@ def class_lut(id2label: dict[int, str]) -> np.ndarray:
         first = name.replace(",", ";").split(";")[0].strip().lower()
         lut[int(i)] = _NAME_TO_CODE.get(first, OBJECT)
     return lut
+
+
+def class_synonyms(name: str) -> list[str]:
+    """All the names of a model class ("ashcan, trash can, garbage can": three)."""
+    return [n.strip().lower() for n in name.replace(";", ",").split(",") if n.strip()]
+
+
+def class_ids(id2label: dict[int, str], names: frozenset) -> np.ndarray:
+    """The model class ids any of whose synonyms is in `names`."""
+    return np.array(sorted(int(i) for i, n in id2label.items()
+                           if any(s in names for s in class_synonyms(n))), np.int64)
+
+
+@dataclass
+class ClassHints:
+    """What the label model said about the objects, per pixel (`class_hints`):
+    `classes` the model's class id, `worktop_like` the classes a worktop the
+    labeller did not name is called (shelf, cabinet...), `fixtures` the ones that
+    are never a worktop (sink, toilet, stove...)."""
+
+    classes: np.ndarray  # uint8 (h, w): the model's class id per pixel
+    worktop_like: np.ndarray  # bool (h, w)
+    fixtures: np.ndarray  # bool (h, w)
+
+
+def class_hints(classes: np.ndarray, id2label: dict[int, str]) -> ClassHints:
+    """The worktop-like and fixture pixels of a class map."""
+    lut_w = np.zeros(256, bool)
+    lut_f = np.zeros(256, bool)
+    lut_w[class_ids(id2label, WORKTOP_LIKE_NAMES)] = True
+    lut_f[class_ids(id2label, FIXTURE_NAMES)] = True
+    return ClassHints(classes, lut_w[classes], lut_f[classes])
 
 
 def semantic_scores(class_logits, mask_logits):
@@ -197,32 +248,57 @@ class _Labeler:
         """(1, 6, hi, wi) score per label code. The default folds the class scores."""
         return code_scores(self._scores(x), self.lut, self.rule)
 
+    def _class_and_code_scores(self, x):
+        """The class scores and the code scores of one forward pass."""
+        probs = self._scores(x)
+        return probs, code_scores(probs, self.lut, self.rule)
+
+    @property
+    def id2label(self) -> dict[int, str]:
+        """The model's class names (read when asked: test stubs have no model config)."""
+        cfg = getattr(getattr(self, "model", None), "config", None)
+        names = getattr(cfg, "id2label", None) or {}
+        return {int(k): v for k, v in names.items()}
+
     def _move(self, device, dtype) -> None:
         if self._on != device:
             self.model.to(device, dtype)
             self._on = device
 
-    def _classes(self, x, h: int, w: int, device, dtype) -> np.ndarray:
+    def _classes(self, x, h: int, w: int, device, dtype, with_classes: bool = False):
         self._move(device, dtype)
         with self.torch.inference_mode():
-            codes = self._code_scores(x.to(device, dtype)).float()
-            return upsampled_argmax(codes, h, w)
+            if not with_classes:
+                codes = self._code_scores(x.to(device, dtype)).float()
+                return upsampled_argmax(codes, h, w)
+            probs, codes = self._class_and_code_scores(x.to(device, dtype))
+            codes, probs = codes.float(), probs.float()
+            code_map = upsampled_argmax(codes, h, w)
+            # The class of each pixel: the best class among those of its code (so a
+            # pixel's class agrees with its code), at the model's resolution.
+            low = codes.argmax(1)  # (1, hi, wi)
+            lut = self.torch.as_tensor(np.asarray(self.lut[: probs.shape[1]]).astype(np.int64),
+                                       device=probs.device)
+            allowed = lut[None, :, None, None] == low[:, None]
+            best = self.torch.where(allowed, probs, self.torch.full_like(probs, -1.0)).argmax(1)[0]
+            cls = cv2.resize(best.cpu().numpy().astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+            return code_map, cls
 
-    def _classes_with_fallback(self, x, h: int, w: int) -> np.ndarray:
+    def _classes_with_fallback(self, x, h: int, w: int, with_classes: bool = False):
         """On the GPU, retried once after a CUDA OOM; after a second one this photo is
         labelled on the CPU and the model goes back to the GPU for the next."""
         torch = self.torch
         if self.device == "cpu":
-            return self._classes(x, h, w, "cpu", torch.float32)
+            return self._classes(x, h, w, "cpu", torch.float32, with_classes)
         for attempt in (1, 2):
             try:
-                return self._classes(x, h, w, self.device, self.dtype)
+                return self._classes(x, h, w, self.device, self.dtype, with_classes)
             except torch.cuda.OutOfMemoryError:
                 log.warning("CUDA out of memory while labelling (attempt %d)", attempt)
                 torch.cuda.empty_cache()
         log.warning("labelling this photo on the CPU")
         try:
-            return self._classes(x, h, w, "cpu", torch.float32)
+            return self._classes(x, h, w, "cpu", torch.float32, with_classes)
         finally:
             try:
                 self._move(self.device, self.dtype)
@@ -230,16 +306,29 @@ class _Labeler:
                 log.warning("CUDA out of memory moving the label model back; it stays on the CPU for now")
                 torch.cuda.empty_cache()
 
-    def label(self, image_bgr: np.ndarray) -> np.ndarray:
-        """uint8 label map (OTHER..OBJECT) at the image's size."""
+    def _input(self, image_bgr: np.ndarray):
         h, w = image_bgr.shape[:2]
         s = INPUT_SHORT_SIDE / min(h, w)
         nh, nw = max(32, round(h * s / 32) * 32), max(32, round(w * s / 32) * 32)
         rgb = cv2.cvtColor(cv2.resize(image_bgr, (nw, nh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
         arr = (rgb.astype(np.float32) / 255 - _MEAN) / _STD
-        x = self.torch.from_numpy(arr).permute(2, 0, 1)[None]
+        return self.torch.from_numpy(arr).permute(2, 0, 1)[None]
+
+    def label(self, image_bgr: np.ndarray) -> np.ndarray:
+        """uint8 label map (OTHER..OBJECT) at the image's size."""
+        h, w = image_bgr.shape[:2]
+        x = self._input(image_bgr)
         with self._lock:
             return self._classes_with_fallback(x, h, w).astype(np.uint8)
+
+    def label_full(self, image_bgr: np.ndarray):
+        """The label map (as `label`) and what the model said about each pixel's
+        class (`ClassHints`), from one forward pass."""
+        h, w = image_bgr.shape[:2]
+        x = self._input(image_bgr)
+        with self._lock:
+            codes, classes = self._classes_with_fallback(x, h, w, with_classes=True)
+        return codes.astype(np.uint8), class_hints(classes, self.id2label)
 
 
 class SegformerLabeler(_Labeler):
@@ -274,6 +363,11 @@ class Mask2FormerLabeler(_Labeler):
         out = self.model(pixel_values=x)
         return query_code_scores(out.class_queries_logits, out.masks_queries_logits, self.lut, self.rule)
 
+    def _class_and_code_scores(self, x):
+        out = self.model(pixel_values=x)
+        return (semantic_scores(out.class_queries_logits, out.masks_queries_logits),
+                query_code_scores(out.class_queries_logits, out.masks_queries_logits, self.lut, self.rule))
+
 
 class OneFormerLabeler(_Labeler):
     """OneFormer, run with the "semantic" task token; scores as Mask2Former's."""
@@ -297,6 +391,11 @@ class OneFormerLabeler(_Labeler):
     def _code_scores(self, x):
         out = self.model(pixel_values=x, task_inputs=self.task_inputs.to(x.device))
         return query_code_scores(out.class_queries_logits, out.masks_queries_logits, self.lut, self.rule)
+
+    def _class_and_code_scores(self, x):
+        out = self.model(pixel_values=x, task_inputs=self.task_inputs.to(x.device))
+        return (semantic_scores(out.class_queries_logits, out.masks_queries_logits),
+                query_code_scores(out.class_queries_logits, out.masks_queries_logits, self.lut, self.rule))
 
 
 def labeler_class(model_id: str) -> type[_Labeler]:

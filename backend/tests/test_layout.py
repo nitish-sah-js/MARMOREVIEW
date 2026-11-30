@@ -261,10 +261,36 @@ def test_the_front_edge_of_an_l_shaped_worktop_has_a_face_per_arm():
     assert len(runs) == 2
     # the first run is the left arm, the second the back arm (they meet at the corner)
     assert runs[0][:, 0].mean() < 400 < runs[1][:, 0].mean()
-    # each run is a straight line
+    # each run is a straight line, with at least as many points as a plane is
+    # fitted to (a short arm's line is exact, its columns are few)
     for run in runs:
         line = layout._line_points(run[:, 1], run[:, 0].astype(int))
-        assert len(line) == len(run)
+        assert len(line) >= max(len(run), 100)
+        cols = run[:, 0].astype(int)
+        assert line[:, 0].min() == cols.min() and line[:, 0].max() == cols.max()
+
+
+def test_the_top_behind_an_edge_is_recovered_from_the_wall_to_the_seam():
+    """The far arm of an L-shaped worktop may be labelled object.
+
+    Its front edge is still found. The wall above it says where the top begins,
+    so the strip between that wall and the seam belongs to the countertop.
+    """
+    labels = np.full((200, 400), FLOOR, np.uint8)
+    labels[:80] = WALL
+    labels[80:100] = OBJECT
+    top = layout._Fit(np.array([0.0, 1.0, 0.0]), 100.0, 0.03)
+    face = layout._Fit(np.array([0.0, 0.0, 1.0]), 1000.0, 0.03)
+    cols = np.arange(100, 300)
+
+    strip = layout._edge_top_strips(labels, top, face, cols, labels.shape,
+                                    f=500.0, cx=200.0, cy=50.0)
+
+    assert strip[80:100, 130:270].all()
+    assert not strip[:80].any()
+    assert not strip[100:].any()
+    assert not strip[:, :130].any()
+    assert not strip[:, 270:].any()
 
 
 def test_the_slab_band_is_the_thickness_not_the_whole_face():
@@ -357,3 +383,19 @@ def test_wall_seen_only_below_the_counter_height_is_kept():
     assert np.percentile(_heights(s, planes)[_by_id(planes)["wall-1"].support], 95) < layout.LOW_WALL_MM
     _, out = layout.drop_furniture_walls(s.labels, planes, geo)
     assert (_by_id(out)["wall-1"].support == _by_id(planes)["wall-1"].support).all()
+
+
+def test_a_worktop_with_stray_pixels_is_still_a_band():
+    """A worktop's support is one solid band; a few points elsewhere at the same
+    height (a bucket's rim) must not stretch its rows and fail it (an L-shaped
+    concrete worktop lost its whole top that way)."""
+    sup = np.zeros((1600, 952), bool)
+    sup[711:907, 50:900] = True  # the worktop: 196 rows, all of them filled
+    sup[1190:1259, 700:703] = True  # strays far below it
+    sup[1099:1107, 300:305] = True
+    assert layout._band_shape(sup)
+    # a sill / a bit of wall: scattered over many rows, no solid body
+    scattered = np.zeros((1600, 952), bool)
+    rng = np.random.default_rng(0)
+    scattered[rng.integers(300, 1300, 4000), rng.integers(0, 952, 4000)] = True
+    assert not layout._band_shape(scattered)

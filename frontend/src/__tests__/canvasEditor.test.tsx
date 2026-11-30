@@ -108,4 +108,50 @@ describe("CanvasEditor", () => {
     await waitFor(() => expect(used.lineWidth.length).toBeGreaterThan(0), { timeout: 2000 });
     for (const w of used.lineWidth) expect(Number.isFinite(w)).toBe(true);
   });
+
+  /** The radii of the yellow corner dots drawn with a dot size. */
+  async function cornerRadii(dotScale?: number): Promise<number[]> {
+    ctx.arc.mockClear();
+    const { unmount } = render(
+      <CanvasEditor
+        imageUrl="/files/rooms/x.jpg"
+        width={1600}
+        height={1200}
+        overlay={null}
+        points={[]}
+        quad={[
+          [100, 100],
+          [900, 100],
+          [900, 700],
+          [100, 700],
+        ]}
+        planeSize={() => [3000, 2000]}
+        grid={null}
+        measuring={false}
+        measure={null}
+        tool="click"
+        shape="freehand"
+        draft={[]}
+        onDraftPoint={() => {}}
+        onDraftClose={() => {}}
+        onAddPoint={() => {}}
+        onLoop={() => {}}
+        onEdge={() => {}}
+        onQuadChange={() => {}}
+        onMeasure={() => {}}
+        dotScale={dotScale}
+      />,
+    );
+    await waitFor(() => expect(ctx.arc.mock.calls.length).toBeGreaterThanOrEqual(4), { timeout: 2000 });
+    const radii = ctx.arc.mock.calls.slice(-4).map((c) => c[2] as number);
+    unmount();
+    return radii;
+  }
+
+  it("draws the corner dots at the chosen dot size", async () => {
+    const normal = await cornerRadii();
+    const half = await cornerRadii(0.5);
+    expect(normal.every((r) => r === 8)).toBe(true); // scale 1 in jsdom (no layout)
+    expect(half.every((r) => r === 4)).toBe(true);
+  });
 });

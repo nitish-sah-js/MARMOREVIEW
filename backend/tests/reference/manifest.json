@@ -1,4 +1,191 @@
 {
+ "variants": {
+  "default": {
+   "bare": {
+    "sha256": "8c503c93f6d0177afeced55ead0c8925c2b2e7ce50e5837e0af19e15c0db4b6d",
+    "surfaces": [
+     "floor",
+     "wall-1"
+    ]
+   },
+   "living": {
+    "sha256": "827897bb9ee70445660c241abc6da6757ed26a027f81b70fde83c46b8346a8f9",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2"
+    ]
+   },
+   "kitchen": {
+    "sha256": "9ae3bee973c630ea3708d4f6c9b77532df2367226c44492fe18e186819b9800b",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge"
+    ]
+   },
+   "l-kitchen": {
+    "sha256": "0d2ee155c13ebf0e2d1c78a7d964f4cfb96c77a6299f9600dde239c2e21d7ace",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2",
+     "counter-1-edge3"
+    ]
+   },
+   "portrait": {
+    "sha256": "195bc5667447a27841125b9d445429b9e00f2d13e9fa56868f042a0d5b207486",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2"
+    ]
+   }
+  },
+  "edge-eased": {
+   "kitchen": {
+    "sha256": "77b7075f4e0a9dd09b57ebc32bbdc64dd490dec5ff426b63307880d8740f59ee",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge"
+    ]
+   },
+   "l-kitchen": {
+    "sha256": "1f93c878937fa417e2ae3bffa65b9050cd23776c8f9cc98e77eed78b6ea5348a",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2",
+     "counter-1-edge3"
+    ]
+   },
+   "portrait": {
+    "sha256": "31f4a78dad789ce675f2beef4cf3f59aa0cc35383a75214584669a3cc32903d7",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2"
+    ]
+   }
+  },
+  "edge-off": {
+   "kitchen": {
+    "sha256": "737452204eaae9118f20e59d7c7b4c9515d1db878f833bf0820e4cc7d9aa04fa",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge"
+    ]
+   },
+   "l-kitchen": {
+    "sha256": "4f3d2d19a7400f9f69d67ad1a7ab222fc59074b7b610e56acfcfde2e45a0b363",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2",
+     "counter-1-edge3"
+    ]
+   },
+   "portrait": {
+    "sha256": "db847e13cc31be81b102b5419e614b4264300c48a0b487241638891c531fd885",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2"
+    ]
+   }
+  },
+  "edge-half-bullnose": {
+   "kitchen": {
+    "sha256": "9b7f966fce9c37fbdc37e15821fb0f4c78a8cdf1b873abd6aa06e2e3cf8e39f7",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge"
+    ]
+   },
+   "l-kitchen": {
+    "sha256": "b06fedb0e52aaa13a994925bd072ab88dae88f390172152981cc43c5cfcd33ea",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2",
+     "counter-1-edge3"
+    ]
+   },
+   "portrait": {
+    "sha256": "26a35aa8b9e04eaab630a0d7fbe2e681977babbf510d81cb65b0a68548270d7a",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2"
+    ]
+   }
+  },
+  "edge-thick-overhang": {
+   "kitchen": {
+    "sha256": "39c3d46d2a82ebcb0c4bb149ec17ec6d4b5deaad6ec2d6e533bb7272c5eb057c",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge"
+    ]
+   },
+   "l-kitchen": {
+    "sha256": "641782985cf18d03e0aaf183d8c927496937abe3c9fdad1de4b4596706abdea0",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2",
+     "counter-1-edge3"
+    ]
+   },
+   "portrait": {
+    "sha256": "195cc815c32e5d6f0590955dbab08fc6fd0166eaa28171c3d3657b479bdf3f11",
+    "surfaces": [
+     "floor",
+     "wall-1",
+     "wall-2",
+     "counter-1",
+     "counter-1-edge",
+     "counter-1-edge2"
+    ]
+   }
+  }
+ },
  "cases": {
   "bare": {
    "sha256": "8c503c93f6d0177afeced55ead0c8925c2b2e7ce50e5837e0af19e15c0db4b6d",
@@ -16,7 +203,7 @@
    ]
   },
   "kitchen": {
-   "sha256": "b805d329bed66b346897b55008af9d717832363bb9a470260d5f80c7f4bc81e5",
+   "sha256": "9ae3bee973c630ea3708d4f6c9b77532df2367226c44492fe18e186819b9800b",
    "surfaces": [
     "floor",
     "wall-1",
@@ -25,14 +212,26 @@
     "counter-1-edge"
    ]
   },
+  "l-kitchen": {
+   "sha256": "0d2ee155c13ebf0e2d1c78a7d964f4cfb96c77a6299f9600dde239c2e21d7ace",
+   "surfaces": [
+    "floor",
+    "wall-1",
+    "counter-1",
+    "counter-1-edge",
+    "counter-1-edge2",
+    "counter-1-edge3"
+   ]
+  },
   "portrait": {
-   "sha256": "0c7971e084bff3467aa4aeae6e0ff9dbcc39f11155096aedcebf49e278db1d74",
+   "sha256": "195bc5667447a27841125b9d445429b9e00f2d13e9fa56868f042a0d5b207486",
    "surfaces": [
     "floor",
     "wall-1",
     "wall-2",
     "counter-1",
-    "counter-1-edge"
+    "counter-1-edge",
+    "counter-1-edge2"
    ]
   }
  }
