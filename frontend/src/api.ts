@@ -226,13 +226,34 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
     let msg = `${r.status} ${r.statusText}`;
     try {
       const body = await r.json();
-      msg = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      msg = detailMessage(body?.detail) ?? msg;
     } catch {
       /* keep status text */
     }
     throw new ApiError(msg, r.status);
   }
   return r.json();
+}
+
+/**
+ * What the server said went wrong, as a sentence a person can read: its own sentence
+ * where it sent one, and "field: reason" for each value it refused (a 422 lists them
+ * as `{loc, msg}`; shown raw, the seller read a block of JSON). Null when the answer
+ * holds neither: the caller keeps the status line.
+ */
+export function detailMessage(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return null;
+  const lines: string[] = [];
+  for (const item of detail) {
+    if (!item || typeof item !== "object") continue;
+    const { loc, msg } = item as { loc?: unknown; msg?: unknown };
+    if (typeof msg !== "string") continue;
+    const field = Array.isArray(loc) && loc.length ? loc[loc.length - 1] : null;
+    // "body" alone is the whole request, not a field worth naming
+    lines.push(field !== null && field !== "body" ? `${String(field)}: ${msg}` : msg);
+  }
+  return lines.length ? lines.join("; ") : null;
 }
 
 const json = (body: unknown): RequestInit => ({
@@ -243,6 +264,13 @@ const json = (body: unknown): RequestInit => ({
 
 const put = (body: unknown): RequestInit => ({
   method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** A change to part of a row: the routes that take one answer to PATCH, and a PUT there is a 405. */
+const patch = (body: unknown): RequestInit => ({
+  method: "PATCH",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
@@ -304,7 +332,7 @@ export const api = {
     call<User>("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   logout: () => call<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   updateProfile: (body: { display_name?: string; shop_name?: string }) =>
-    call<User>("/api/auth/me", put(body)),
+    call<User>("/api/auth/me", patch(body)),
   changePassword: (body: { current_password: string; new_password: string }) =>
     call<{ ok: boolean }>("/api/auth/me/password", json(body)),
 
@@ -345,7 +373,7 @@ export const api = {
   // ---- the admin's views (every seller)
   listSellers: () => call<Seller[]>("/api/admin/sellers"),
   updateSeller: (id: string, body: { role?: "admin" | "seller"; is_active?: boolean; display_name?: string; shop_name?: string }) =>
-    call<Seller>(`/api/admin/sellers/${id}`, put(body)),
+    call<Seller>(`/api/admin/sellers/${id}`, patch(body)),
   resetSellerPassword: (id: string, password: string) =>
     call<{ ok: boolean }>(`/api/admin/sellers/${id}/reset-password`, json({ password })),
   listAllMarbles: (sellerId?: string) =>
