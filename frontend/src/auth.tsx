@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, type User } from "./api";
+import { api, setUnauthorizedHandler, type User } from "./api";
 
 interface AuthValue {
   /** The signed-in account (null: nobody is signed in). */
@@ -40,6 +40,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // A session that ended on the server (it expired, the password was changed elsewhere):
+  // the next call that needs it answers 401, and the page stops showing the account.
+  useEffect(() => {
+    setUnauthorizedHandler(() => setUser(null));
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   const value = useMemo<AuthValue>(
     () => ({

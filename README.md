@@ -663,7 +663,8 @@ frontend/src/pages/              Catalogue (the customer's own tiles), RoomView 
 frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm, EdgeProfilePreview, ProfilePanel, BenchmarkButton, ErrorBoundary (the page a failed render falls back to)
 frontend/src/auth.tsx            the signed-in account (the session is an httpOnly cookie)
 frontend/src/App.tsx              the pages, by their hash: #seller, #admin, #login, #room=…, #tile=…
-frontend/src/api.ts              every call to the API
+frontend/src/api/                every call to the API: client.ts (how a request is made, what a failed one says),
+                                 types.ts, one file per subject, index.ts (the `api` object)
 frontend/src/homography.ts       browser twin of geometry.py for the live grid
 frontend/src/scale.ts           image px per screen px (the canvas may have no layout)
 frontend/src/restore.ts         the room link and what it reopens with

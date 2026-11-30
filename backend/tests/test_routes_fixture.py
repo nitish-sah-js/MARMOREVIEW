@@ -1,6 +1,6 @@
 """The API's routes, written down for the browser's tests.
 
-The browser's client (`frontend/src/api.ts`) names every route by hand, so nothing
+The browser's client (`frontend/src/api/`) names every route by hand, so nothing
 stopped it from sending a PUT to a route that only answers to PATCH: the profile and
 the admin's seller buttons answered 405 that way. `frontend/src/__fixtures__/routes.json`
 is the list of routes the server really has; the browser's `apiContract.test.ts` checks

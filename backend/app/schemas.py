@@ -1,6 +1,6 @@
 """What the room endpoints take: the request bodies, as the browser sends them.
 
-They are the API's contract with the browser (`frontend/src/api.ts` names the same
+They are the API's contract with the browser (`frontend/src/api/types.ts` names the same
 fields), so they live apart from the endpoints that read them.
 """
 from __future__ import annotations

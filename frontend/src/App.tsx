@@ -45,7 +45,7 @@ export function App() {
         setProducts(mine);
         setError(null);
       },
-      (e: Error) => setError(`Cannot reach the server: ${e.message}`),
+      (e: Error) => setError(e.message),
     );
   }, []);
   // The catalogue is the signed-in person's: read again whenever who that is changes

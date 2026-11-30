@@ -64,7 +64,7 @@ User-facing docs, setup and API are in README.md – read it first.
 - Parity fixture (after changing homography / partition / texture-layout maths):
   `cd backend && .venv/Scripts/python scripts/make_parity.py`
 - Route fixture (after adding, removing or changing a route; the browser's
-  `apiContract.test.ts` checks every `api.ts` call against it):
+  `apiContract.test.ts` checks every call of `src/api/` against it):
   `cd backend && FREEZE_ROUTES=1 .venv/Scripts/python -m pytest -q tests/test_routes_fixture.py`
 - The room view's reference images (after a deliberate change to what `api.compose.compose`
   draws; `tests/reference_compose/*.png`):
