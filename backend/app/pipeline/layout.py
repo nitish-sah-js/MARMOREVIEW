@@ -930,31 +930,6 @@ def _front_extent(support: np.ndarray, rows: np.ndarray, cols: np.ndarray | None
     return ext, spill
 
 
-def _snap_to_photo_edge(rows: np.ndarray, cols: np.ndarray, image_bgr: np.ndarray | None,
-                        half_window: int = 12) -> np.ndarray:
-    """The front edge's row per column, snapped to the photo's own edge.
-
-    The depth cuts the surface short where it is seen edge-on (and lets it spill
-    over the edge in places), so the boundary it gives is not where the edge is.
-    The photo knows: the strongest gradient in a small window around the
-    boundary is the edge itself."""
-    out = rows.copy()
-    if image_bgr is None:
-        return out
-    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    grad = np.abs(np.diff(gray, axis=0, prepend=gray[:1]))
-    for i, x in enumerate(cols):
-        r = rows[i]
-        if not np.isfinite(r):
-            continue
-        lo, hi = max(0, int(r) - half_window), min(gray.shape[0], int(r) + half_window + 1)
-        window = grad[lo:hi, x]
-        if not len(window):
-            continue
-        out[i] = lo + int(np.argmax(window))
-    return out
-
-
 def _line_points(rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     """The points of the straight line through the (column, row) pairs.
 

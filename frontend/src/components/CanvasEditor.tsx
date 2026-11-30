@@ -365,7 +365,7 @@ function loadImage(src: string, set: (i: HTMLImageElement) => void) {
 }
 
 /** grab / tap radius of a dot (screen px) */
-export const grabPx = (dot: number) => Math.max(MIN_HANDLE_PX, HANDLE_PX * dot);
+const grabPx = (dot: number) => Math.max(MIN_HANDLE_PX, HANDLE_PX * dot);
 /** the outline around a dot (screen px): thinner with the dot, so a small dot is not all outline */
 const ring = (dot: number) => Math.max(1, 2 * Math.min(1, dot));
 

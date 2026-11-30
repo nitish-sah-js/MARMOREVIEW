@@ -3,13 +3,13 @@ import { call, json, put } from "./client";
 import type {
   AddSurfaceParams,
   ComposeLayer,
+  Kind,
   LoopParams,
   Pt,
   RenderParams,
   Room,
   Scan,
   Segmentation,
-  Surface,
 } from "./types";
 
 export const rooms = {
@@ -25,12 +25,12 @@ export const rooms = {
     call<Scan>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/splits`, put({ lines, parts })),
   compose: (roomId: string, layers: ComposeLayer[]) =>
     call<{ image_url: string }>(`/api/rooms/${roomId}/compose`, json({ layers })),
-  segment: (roomId: string, points: Pt[], labels: number[], surface: Surface) =>
+  segment: (roomId: string, points: Pt[], labels: number[], surface: Kind) =>
     call<Segmentation>(`/api/rooms/${roomId}/segment`, json({ points, labels, surface })),
   /** A rough loop; the model draws the exact outline inside it. */
   segmentLoop: (roomId: string, p: LoopParams) => call<Segmentation>(`/api/rooms/${roomId}/segment/loop`, json(p)),
   /** The Edge tool: the selection's edge along a straight line [x1, y1, x2, y2] made straight. */
-  segmentEdge: (roomId: string, p: { line: [number, number, number, number]; base_mask_id: string; surface: Surface }) =>
+  segmentEdge: (roomId: string, p: { line: [number, number, number, number]; base_mask_id: string; surface: Kind }) =>
     call<Segmentation>(`/api/rooms/${roomId}/segment/edge`, json(p)),
   /** A scanned surface as an editable selection (the start of "Fix a surface"). */
   surfaceSelection: (roomId: string, surfaceId: string) =>

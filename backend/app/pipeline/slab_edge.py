@@ -625,13 +625,6 @@ def face_from_boundary(rows: np.ndarray, cols: np.ndarray, top_normal: np.ndarra
     return vertical_plane(pts, down, 0.0)
 
 
-def transfer(src, uv, dst) -> np.ndarray:
-    """The coordinates on `dst` of the point (u, v) of `src` that lies on both
-    planes: the tile grid's origin carried from one surface to another."""
-    q = np.linalg.inv(dst.homography()) @ src.homography() @ np.array([uv[0], uv[1], 1.0])
-    return q[:2] / q[2]
-
-
 # ---------------------------------------------------------------- the corners
 
 

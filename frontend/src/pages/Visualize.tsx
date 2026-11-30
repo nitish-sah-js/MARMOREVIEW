@@ -1,4 +1,4 @@
-import { type Layout, type Surface } from "../api";
+import { type Layout, type Kind } from "../api";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { CanvasEditor, type LoopShape } from "../components/CanvasEditor";
 import { useVisualize, DOT_MIN, DOT_MAX, TOOLS, SHAPE_HINTS, TOOL_HINTS, type Props } from "../hooks/useVisualize";
@@ -165,7 +165,7 @@ export function Visualize(props: Props) {
       <aside className="controls panel">
         <h2>{fixMode ? "Select the surface" : "1. Surface"}</h2>
         <div className="seg-buttons">
-          {(["floor", "wall", "countertop"] as Surface[]).map((s) => (
+          {(["floor", "wall", "countertop"] as Kind[]).map((s) => (
             <button key={s} className={surface === s ? "active" : ""} disabled={fixMode && surface !== s} onClick={() => changeSurface(s)}>
               {s}
             </button>

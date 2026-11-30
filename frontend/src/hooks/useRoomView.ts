@@ -14,8 +14,6 @@ import { restoreLayers, roomLink, type StoredLayer } from "../lib/restore";
 import type { ScanPatch } from "../lib/shell";
 import { prepareRoomUpload } from "../lib/roomUpload";
 
-export type { StoredLayer } from "../lib/restore";
-
 interface Layer {
   product: Marble;
   look: Look;

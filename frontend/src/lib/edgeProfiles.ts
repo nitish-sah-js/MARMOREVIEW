@@ -18,9 +18,9 @@ export const EDGE_PROFILES: { value: EdgeProfile; label: string; name: string }[
 ];
 
 /** An eased edge: the corners just softened (mm). */
-export const EASED_RADIUS_MM = 3;
+const EASED_RADIUS_MM = 3;
 /** A bevel's chamfer (mm), at most a third of the slab. */
-export const BEVEL_MM = 10;
+const BEVEL_MM = 10;
 
 /** A profile's cross-section: the top corner's cut ("arc", "chamfer" or none),
  *  its size, and the bottom corner's radius (mm). */

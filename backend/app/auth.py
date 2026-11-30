@@ -278,10 +278,3 @@ def owned_tile(user: User | None, tile_id: str) -> SavedTile:
     if t is None or not can_see_tile(user, t):
         raise HTTPException(404, "no such tile")
     return t
-
-
-def owns(user: User | None, owner_id: str | None) -> bool:
-    """Whether the caller owns the rows with this owner id."""
-    if user is None:
-        return False
-    return is_admin(user) or (owner_id is not None and owner_id == user.id)

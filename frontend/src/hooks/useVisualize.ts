@@ -3,7 +3,7 @@
  * The page itself (`pages/Visualize.tsx`) only renders what this hands it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Layout, type Marble, type Pt, type Room, type Scan, type Segmentation, type Surface } from "../api";
+import { api, type Layout, type Marble, type Pt, type Room, type Scan, type Segmentation, type Kind } from "../api";
 import { type ClickPoint, type EditTool, type LoopShape, type TileGrid } from "../components/CanvasEditor";
 import { pushState, redoState, undoState, type Stacks } from "../lib/editHistory";
 import { planeDistance, rectangleAspect } from "../lib/homography";
@@ -61,7 +61,7 @@ export interface Props {
   marbles: Marble[];
   /** Fix mode: edit this already-uploaded room and save the surface into its scan. */
   room?: Room;
-  kind?: Surface;
+  kind?: Kind;
   /** id of the scan surface this selection replaces */
   replaces?: string;
   /** the surface replaced is a face of a clad object: "tile every side" starts ticked */
@@ -73,7 +73,7 @@ export function useVisualize(props: Props) {
   const { marbles, room: givenRoom, kind, replaces, cladInitially = false, onDone } = props;
   const fixMode = !!givenRoom;
   const [room, setRoom] = useState<Room | null>(givenRoom ?? null);
-  const [surface, setSurface] = useState<Surface>(kind ?? "floor");
+  const [surface, setSurface] = useState<Kind>(kind ?? "floor");
   const [tool, setTool] = useState<EditTool>(fixMode ? (replaces ? "add" : "redraw") : "click");
   const [stacks, setStacks] = useState<Stacks<Entry>>({ past: [], future: [] });
   const history = stacks.past;
@@ -250,7 +250,7 @@ export function useVisualize(props: Props) {
     };
   }, [givenRoom, replaces]);
 
-  async function runSegment(next: ClickPoint[], surf: Surface = surface) {
+  async function runSegment(next: ClickPoint[], surf: Kind = surface) {
     if (!room || !next.some((p) => p.label === 1) || editing.current) return;
     editing.current = true;
     setBusy("Finding the surface…");
@@ -410,7 +410,7 @@ export function useVisualize(props: Props) {
     adoptGeometry(start.seg, true);
   }
 
-  function changeSurface(s: Surface) {
+  function changeSurface(s: Kind) {
     setSurface(s);
     if (points.length) runSegment(points, s);
   }

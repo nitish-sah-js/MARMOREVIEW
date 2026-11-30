@@ -12,13 +12,13 @@ import type { StoredLayer } from "./restore";
 /** The pages, by their hash: the customer's has none. */
 export type Page = "customer" | "seller" | "admin" | "login";
 
-export interface Picked {
+interface Picked {
   product: Marble;
   kind: Kind;
 }
 
 /** "Fix a surface": the manual editor, opened from the room view. */
-export interface Fixing {
+interface Fixing {
   room: Room;
   surface?: ScanSurface;
   kind: Kind;
@@ -36,7 +36,7 @@ export interface ScanPatch {
  * A room reopened from its link. The room view keeps its room in its own state and
  * stays mounted, so a link to another room must start a new room view: `n` is its key.
  */
-export interface Restored {
+interface Restored {
   room: Room;
   layers: StoredLayer[];
   n: number;

@@ -1,4 +1,4 @@
-import type { EdgeProfile, Surface } from "../api";
+import type { EdgeProfile, Kind } from "../api";
 import { profileName, profileShape } from "../lib/edgeProfiles";
 
 interface Props {
@@ -103,7 +103,7 @@ export function EdgeProfilePreview({ thicknessMm, overhangMm, profile }: Props) 
 
 /** What a card says about a countertop's slab (nothing for the other surfaces). */
 export function edgeSummary(t: {
-  surfaces: Surface[];
+  surfaces: Kind[];
   thickness_mm: number;
   overhang_mm: number;
   edge_profile: EdgeProfile;

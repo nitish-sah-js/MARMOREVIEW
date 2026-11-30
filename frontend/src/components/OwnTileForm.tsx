@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { Marble, Surface } from "../api";
+import type { Marble, Kind } from "../api";
 import { useOwnTile } from "../hooks/useOwnTile";
 import { ErrorNote } from "./ErrorNote";
 import { PhotoInput } from "./PhotoInput";
@@ -25,7 +25,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   // Kept as typed text so the fields can be emptied while editing.
   const [width, setWidth] = useState("600");
   const [height, setHeight] = useState("600");
-  const [surface, setSurface] = useState<Surface>("floor");
+  const [surface, setSurface] = useState<Kind>("floor");
   const { busy, error, add } = useOwnTile();
   const sizeOk = [width, height].every((v) => v.trim() !== "" && Number(v) >= MIN_MM && Number(v) <= MAX_MM);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
@@ -74,7 +74,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
         </label>
       </div>
       <div className="seg-buttons">
-        {(["floor", "wall", "countertop"] as Surface[]).map((s) => (
+        {(["floor", "wall", "countertop"] as Kind[]).map((s) => (
           <button type="button" key={s} className={surface === s ? "active" : ""} onClick={() => setSurface(s)}>
             {s}
           </button>

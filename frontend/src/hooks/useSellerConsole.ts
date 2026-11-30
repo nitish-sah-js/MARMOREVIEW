@@ -3,11 +3,11 @@
  * The page itself (`pages/SellerConsole.tsx`) only renders what this hands it.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, type EdgeProfile, type Finish, type Kind, type Marble, type SavedTile, type ShopEvent, type Surface, type TileDetails } from "../api";
+import { api, ApiError, type EdgeProfile, type Finish, type Kind, type Marble, type SavedTile, type ShopEvent, type TileDetails } from "../api";
 import { useAuth } from "../auth";
 import { isEdgeProfile } from "../lib/edgeProfiles";
 
-export const SURFACES: Surface[] = ["floor", "wall", "countertop"];
+export const SURFACES: Kind[] = ["floor", "wall", "countertop"];
 
 /** The common overhangs the shop offers. */
 export const OVERHANG_PRESETS = [0, 10, 20, 30, 40];
@@ -64,7 +64,7 @@ export function useSellerConsole(props: Props) {
   const [width, setWidth] = useState(1200);
   const [height, setHeight] = useState(600);
   const [finish, setFinish] = useState<Finish>("polished");
-  const [surfaces, setSurfaces] = useState<Surface[]>(["floor", "wall"]);
+  const [surfaces, setSurfaces] = useState<Kind[]>(["floor", "wall"]);
   // The thickness is kept twice: as the number that is sent, and as the text the
   // field shows (so it can be emptied and typed over).
   const [thickness, setThickness] = useState(DEFAULT_THICKNESS_MM);
@@ -222,7 +222,7 @@ export function useSellerConsole(props: Props) {
   }
 
   /** The sections a tile is offered for: one or more. */
-  function toggleSurface(s: Surface) {
+  function toggleSurface(s: Kind) {
     setSurfaces((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
   }
 
@@ -440,7 +440,7 @@ export function useSellerConsole(props: Props) {
   const canSave = surfaces.length > 0 && (mode === "add" ? !!file : true);
 
   /** The tiles of a section (the filter). */
-  const inSection = <T extends { surfaces: Surface[] }>(list: T[]) =>
+  const inSection = <T extends { surfaces: Kind[] }>(list: T[]) =>
     filter === "all" ? list : list.filter((t) => t.surfaces.includes(filter));
   const shownTiles = inSection(tiles);
   const shownMarbles = inSection(marbles);

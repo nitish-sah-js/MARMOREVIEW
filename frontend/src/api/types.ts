@@ -3,8 +3,6 @@
 export type Finish = "polished" | "honed" | "matte";
 /** The kinds of surface a product can be offered for (and the catalogue's tabs). */
 export type Kind = "floor" | "wall" | "countertop";
-/** What the API accepts for a surface: the same three kinds. */
-export type Surface = Kind;
 export type Layout = "straight" | "staggered" | "continuous";
 export type Pt = [number, number];
 
@@ -23,7 +21,7 @@ export interface Marble {
   height_mm: number;
   finish: Finish;
   image_url: string;
-  surfaces: Surface[];
+  surfaces: Kind[];
   source: "seller" | "customer";
   /** the seller it belongs to (null: a customer's own upload) */
   owner_id: string | null;
@@ -61,7 +59,7 @@ export interface SavedTile {
   height_mm: number;
   finish: Finish;
   image_url: string;
-  surfaces: Surface[];
+  surfaces: Kind[];
   thickness_mm: number;
   overhang_mm: number;
   edge_profile: EdgeProfile;
@@ -103,7 +101,7 @@ export interface TrainingSummary {
 }
 
 /** A kind a scanned surface can have: the three kinds plus a countertop's front edge. */
-export type ScanKind = Kind | "counter_edge";
+type ScanKind = Kind | "counter_edge";
 
 export interface ScanSurface {
   id: string;
@@ -156,7 +154,7 @@ export interface ComposeLayer {
 }
 
 export interface AddSurfaceParams {
-  kind: Surface;
+  kind: Kind;
   mask_id: string;
   quad: Pt[];
   quad_width_mm: number;
@@ -189,7 +187,7 @@ export interface LoopParams {
   mode: LoopMode;
   /** the selection the loop edits (add / cut need one) */
   base_mask_id?: string;
-  surface: Surface;
+  surface: Kind;
   /** false: use the shape exactly as drawn (manual correction, no model) */
   snap?: boolean;
 }
@@ -206,7 +204,7 @@ export interface RenderParams {
   grout_color: string;
   rotation_deg: number;
   /** the surface that was drawn: a countertop gets its slab's face below the front edge */
-  surface?: Surface;
+  surface?: Kind;
   /** the customer typed or measured the width (else the room's own size for the quad is drawn) */
   width_set?: boolean;
 }

@@ -59,14 +59,6 @@ def intrinsics(f: float, width: int, height: int) -> np.ndarray:
     return np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], np.float64)
 
 
-def order_quad(pts: np.ndarray) -> np.ndarray:
-    """Order 4 points as tl, tr, br, bl."""
-    pts = np.asarray(pts, np.float64).reshape(4, 2)
-    s = pts.sum(1)
-    d = pts[:, 0] - pts[:, 1]
-    return np.array([pts[s.argmin()], pts[d.argmax()], pts[s.argmax()], pts[d.argmin()]])
-
-
 MIN_QUAD_EDGE_PX = 8.0
 # A countertop's edge is a slab 40 mm thick seen from the side: a few pixels wide in
 # the photo, and a legitimate rectangle. It gets its own minimum edge length.

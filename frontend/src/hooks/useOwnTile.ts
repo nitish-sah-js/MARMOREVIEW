@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 
-import { api, type Marble, type Surface } from "../api";
+import { api, type Marble, type Kind } from "../api";
 import { downscaleImage } from "../lib/image";
 import { useAsync } from "./useAsync";
 
@@ -13,7 +13,7 @@ export function useOwnTile() {
 
   /** Send the tile; answers the product it became, or `undefined` when that failed. */
   const add = useCallback(
-    (file: File, widthMm: number, heightMm: number, surface: Surface): Promise<Marble | undefined> =>
+    (file: File, widthMm: number, heightMm: number, surface: Kind): Promise<Marble | undefined> =>
       run(async () => {
         const blob = await downscaleImage(file);
         const form = new FormData();

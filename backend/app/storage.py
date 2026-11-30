@@ -126,11 +126,6 @@ def delete_file(kind: str, name: str) -> None:
     store.delete(kind, name)
 
 
-def file_exists(kind: str, name: str) -> bool:
-    """Whether the file is there."""
-    return store.exists(kind, name)
-
-
 def decode_image(data: bytes, max_side: int) -> np.ndarray:
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
