@@ -12,9 +12,29 @@
 
 ## Status (2026-11-30)
 
-- **Phases 0, 1 and 2 are done**, on branch `project-structure` (`main` is untouched,
-  nothing is pushed). Phase 3 (frontend) and Phase 4 (dead code, naming, the document)
-  are not started.
+- **Phases 0, 1, 2 and 3 are done**, on branch `project-structure` (`main` is untouched,
+  nothing is pushed). Phase 4 (dead code, naming, the document) is not started.
+- Phase 3 result: `src/api/`, `src/lib/`, `src/hooks/`; the app's state is one tested
+  reducer; no page or component calls the API and no page passes 500 lines
+  (`src/__tests__/layers.test.ts`). RoomView 826 lines to 440, SellerConsole 785 to 392,
+  Visualize 767 to 384, Admin 352 to 247, App 263 to 123. 143 frontend tests pass (116
+  before the phase), every earlier page test with its assertions unchanged.
+- **Not verified in a browser.** No test browser was connected for any of this work. The
+  split editor's Undo / Redo / line dragging has no unit tests (`CLAUDE.md` says so), and
+  the page logic moved into hooks; the move is verbatim (every original line is still in
+  the page or its hook), but a click-through of the room view, the split editor and Fix a
+  surface is owed before this branch is merged.
+- Phase 3 rulings:
+  - One hook per page (`useRoomView`, `useVisualize`, `useSellerConsole`, `useAdmin`), each
+    the page's logic moved verbatim, not the smaller hooks the plan named
+    (`useSplitHistory`, `useRoomLayers`, `useTileForm`): cutting the logic into smaller
+    pieces changes closures and effect order, which needs the browser check that could not
+    be done. The hooks are about 500 lines each and hand 50 to 60 names to the page; that
+    is the next thing to cut.
+  - A page may import `ApiError` (the failure a call throws), not `api` (the calls).
+  - `PhotoInput` empties the input for all seven photo inputs. Two of them (the manual
+    editor's) did not before: the same photo could not be chosen there twice.
+  - The stepper shared by `AdjustPanel` and `SellerConsole` was not extracted.
 - The work that was uncommitted on `main` is the first commit of the branch
   (`baseline: the work in progress as it stood on 2026-11-30`); `fall_image/` was left out.
 - Phase 2 result: `main.py` 1,679 lines to 96. Full suite 588 passed, 8 skipped, 2 xfailed
