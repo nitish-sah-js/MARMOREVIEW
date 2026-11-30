@@ -25,7 +25,7 @@ class Marble(SQLModel, table=True):
     # its base, and how its corner is finished.
     thickness_mm: float = 20.0
     overhang_mm: float = 20.0
-    edge_profile: str = "square"  # catalogue.EDGE_PROFILES: square, eased, bevel, half_bullnose, full_bullnose
+    edge_profile: str = "square"  # products.EDGE_PROFILES: square, eased, bevel, half_bullnose, full_bullnose
     # The photo's own resolution in pixels per millimetre: too low and the tile
     # cannot show its pattern (the shop is told when it is added).
     source_px_per_mm: float | None = None
@@ -45,7 +45,7 @@ class SavedTile(SQLModel, table=True):
     surfaces: str = "floor,wall,countertop"  # comma list of the surfaces it is for
     thickness_mm: float = 20.0
     overhang_mm: float = 20.0
-    edge_profile: str = "square"  # catalogue.EDGE_PROFILES: square, eased, bevel, half_bullnose, full_bullnose
+    edge_profile: str = "square"  # products.EDGE_PROFILES: square, eased, bevel, half_bullnose, full_bullnose
     # The seller the tile belongs to (None: a row from before the sellers existed).
     owner_id: str | None = Field(default=None, index=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

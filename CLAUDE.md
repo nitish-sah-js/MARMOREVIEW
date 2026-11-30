@@ -449,7 +449,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   thickness/overhang/profile as a **room-preview override**; absent those fields
   the product's values are authoritative; a face always takes its top's layer.
   Profiles: `slab_edge.PROFILES` (square, eased, bevel, half_bullnose, full_bullnose),
-  mirrored by `catalogue.EdgeProfile` and `frontend/src/edgeProfiles.ts` (parity-tested).
+  mirrored by `products.EdgeProfile` and `frontend/src/edgeProfiles.ts` (parity-tested).
   **Overhang**: `config.EDGE_REFERENCE_OVERHANG_MM` (20) is the photo's own front edge;
   more moves the front out by the difference, less keeps the edge (the photo cannot show
   what is under it) and only shortens the shadow. A slab thinner than the photo's edge
@@ -490,7 +490,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
 - Scan files (`storage/scans/{room_id}/`) are written atomically (temp + `os.replace`,
   `scan.json` last); hold `scan.room_lock(room_id)` around any load-modify-save.
   These are thread locks: they do not serialise several server processes.
-- Product changes must clear the texture cache (`_texture.cache_clear()`), or old
+- Product changes must clear the texture cache (`products.clear_textures()`), or old
   renders persist.
 - The behaviour switches and the slab edge's constants live in `pipeline/config.py`, and
   are read when they are asked for (not at import), so a test can set them with

@@ -24,29 +24,14 @@ from sqlmodel import select
 from . import auth, seller_training, storage
 from .models import Event, Marble, SavedTile, User, session
 from .pipeline.texture import build_texture
+from .products import (clear_textures, DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
+                       EDGE_PROFILES, EdgeProfile, Finish, MIN_SOURCE_PX_PER_MM, OVERHANG_MM,
+                       THICKNESS_MM)
 
 log = logging.getLogger("marble.catalogue")
 
 router = APIRouter()
 
-Finish = Literal["polished", "honed", "matte"]
-Surface = Literal["floor", "wall", "countertop"]
-EdgeProfile = Literal["square", "eased", "bevel", "half_bullnose", "full_bullnose"]
-# (the same profiles as `slab_edge.PROFILES`, which draws them)
-EDGE_PROFILES = get_args(EdgeProfile)
-
-# The slab's edge: how thick a slab is, how far it reaches over its base, and
-# how its corner is finished. The thickness is what the render draws the front
-# face with; the overhang moves the slab's front out beyond the photo's own edge
-# (`config.EDGE_REFERENCE_OVERHANG_MM` is the photo's) and deepens the shadow under it.
-THICKNESS_MM = (12.0, 100.0)
-OVERHANG_MM = (0.0, 40.0)
-DEFAULT_THICKNESS_MM = 20.0
-DEFAULT_OVERHANG_MM = 20.0
-DEFAULT_EDGE_PROFILE = "square"
-# Below this the photo has fewer pixels than millimetres: the tile cannot show
-# its pattern, and the seller is told so.
-MIN_SOURCE_PX_PER_MM = 1.0
 
 _SURFACES = ("floor", "wall", "countertop")
 
@@ -151,24 +136,6 @@ def _own_marble(user: User, marble_id: str) -> Marble:
 def _own_tile(user: User, tile_id: str) -> SavedTile:
     """The saved tile, if the signed-in caller owns it (or is the admin)."""
     return auth.owned_tile(user, tile_id)
-
-
-@lru_cache(maxsize=16)
-def _texture(marble_id: str, layout: str, grout_mm: float, grout_color: str):
-    """The product's texture: the photo, tiled at its real size."""
-    with session() as s:
-        m = s.get(Marble, marble_id)
-    if not m:
-        raise HTTPException(404, "marble not found")
-    img = storage.load_image("marbles", m.image)
-    rgb = tuple(int(grout_color[i: i + 2], 16) for i in (1, 3, 5))
-    return build_texture(img, m.width_mm, m.height_mm, layout, grout_mm, rgb[::-1]), m.finish
-
-
-def _texture_cache_clear() -> None:
-    """The texture cache is global (it is keyed by the product), so a change
-    anywhere clears it."""
-    _texture.cache_clear()
 
 
 # ------------------------------------------------------------------ the products
@@ -314,7 +281,7 @@ def update_marble(marble_id: str, body: MarbleIn,
         s.add(m)
         s.commit()
         s.refresh(m)
-    _texture_cache_clear()
+    clear_textures()
     if changed:
         _log_event("product_edited", f'Changed "{m.name}" in the catalog',
                    owner_id=user.id, image_url=storage.url("marbles", m.image),
@@ -343,7 +310,7 @@ async def replace_marble_photo(marble_id: str, image: UploadFile = File(...),
         s.commit()
         s.refresh(m)
     storage.delete_file("marbles", old)
-    _texture_cache_clear()
+    clear_textures()
     _log_event("product_photo", f'New photo for "{m.name}" in the catalog',
                owner_id=user.id, image_url=storage.url("marbles", m.image))
     # the corpus belongs to the product: the revisions go to its owner
@@ -360,7 +327,7 @@ def delete_marble(marble_id: str, user: User = Depends(auth.require_user)):
         s.delete(row)
         s.commit()
     storage.delete_file("marbles", m.image)
-    _texture_cache_clear()
+    clear_textures()
     _log_event("product_deleted", f'Deleted "{m.name}" from the catalog', owner_id=user.id)
     return {"ok": True}
 
@@ -566,7 +533,7 @@ def publish_saved_tile(tile_id: str, body: SavedTileIn | None = None,
         s.add(marble)
         s.commit()
         s.refresh(marble)
-    _texture_cache_clear()
+    clear_textures()
     _log_event("tile_published", f'Published "{marble.name}" to the catalog', owner_id=user.id,
                tile_id=tile_id, image_url=storage.url("marbles", marble.image),
                details={"marble_id": marble.id, "width_mm": marble.width_mm,

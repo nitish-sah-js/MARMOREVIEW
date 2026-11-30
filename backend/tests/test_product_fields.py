@@ -37,9 +37,10 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(intrinsic, "_failed", False)
     from fastapi.testclient import TestClient
 
-    from app.main import _texture, app
+    from app.main import app
+    from app.products import product_texture
 
-    _texture.cache_clear()
+    product_texture.cache_clear()
     return TestClient(app)
 
 

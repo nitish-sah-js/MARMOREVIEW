@@ -26,11 +26,8 @@ from sqlmodel import select
 from starlette.concurrency import run_in_threadpool
 
 from . import accounts, auth, benchmark, catalogue, errors, storage, training
-# The product's fields and its limits live with the endpoints that manage them.
-from .catalogue import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
-                        EdgeProfile, Finish, MIN_SOURCE_PX_PER_MM, OVERHANG_MM, Surface,
-                        THICKNESS_MM, _texture)
 from .models import Marble, Room, SavedTile, User, session
+from .products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, product_texture
 from .pipeline import (band, config, countertop, coverage, depth, faces, geometry, intrinsic, labels, lasso,
                        layout, level, objects, partition, roomscale, scan, slab_edge, straighten)
 # (the render module is not imported as `render`: the /api/render endpoint below is named that)
@@ -851,7 +848,7 @@ def render(body: schemas.RenderIn, request: Request,
         if body.width_set:
             k = body.quad_width_mm / model
         plane = roomscale.resized(plane, model * k)
-    texture, marble_finish = _texture(body.marble_id, body.layout, body.grout_mm, body.grout_color.lower())
+    texture, marble_finish = product_texture(body.marble_id, body.layout, body.grout_mm, body.grout_color.lower())
 
     t = time.perf_counter()
     # The selection's edge softened like render_surface does, then its straight runs straightened.
@@ -999,7 +996,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
             light = group_light.get(getattr(surf, "group", None), (None, 1.0))
             plane, origin = frames.get(surf.id, (surf.plane, surf.offset_mm))
             for marble_id, part in _parts(surf, alpha, layer.marble_id):
-                texture, marble_finish = _texture(marble_id, layer.layout, layer.grout_mm,
+                texture, marble_finish = product_texture(marble_id, layer.layout, layer.grout_mm,
                                                   layer.grout_color.lower())
                 img = render_surface(img, part, plane, texture, layer.finish or marble_finish,
                                      layer.rotation_deg, origin, shading=shading,

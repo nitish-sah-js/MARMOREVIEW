@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..catalogue import EdgeProfile, Finish, Surface
+from ..products import EdgeProfile, Finish, Surface
 from ..pipeline import partition
 
 
