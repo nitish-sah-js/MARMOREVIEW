@@ -12,8 +12,49 @@
 
 ## Status (2026-11-30)
 
-- **Phases 0, 1, 2 and 3 are done**, on branch `project-structure` (`main` is untouched,
-  nothing is pushed). Phase 4 (dead code, naming, the document) is not started.
+- **All five phases are done**, on branch `project-structure` (`main` is untouched,
+  nothing is pushed). What is left is not code: the browser click-through below, and the
+  owner's merge.
+- Phase 4 result: `docs/PROJECT.md` is the one page (227 lines), kept true by
+  `backend/tests/test_project_doc.py`; the README's layout section points at it. One-off
+  reports (`vulture` over `backend/app`, `knip` over `frontend/src`, neither installed in
+  the project) found five backend functions and eight frontend exports with no use: the
+  functions are deleted, the exports are no longer exported, and `knip` now reports
+  nothing. `Surface`, a second name for `Kind` in the browser, is gone (20 uses).
+  Backend 599 passed, 8 skipped, 2 xfailed; the references match; frontend 145 passed.
+- Phase 4 rulings:
+  - Deleted (zero uses in `app/`, `tests/`, `scripts/`, `frontend/src`): `auth.owns`,
+    `geometry.order_quad`, `layout._snap_to_photo_edge`, `slab_edge.transfer`,
+    `storage.file_exists`. Three of them are in `pipeline/`: a dead function removed is
+    not the restructuring the constraint forbids, and the pixel references match.
+  - The naming rule needed no rename: every file and request model this plan created or
+    moved already follows it. The rule is written in `docs/PROJECT.md`.
+  - The document's test checks more than the plan asked: every module and folder is in
+    the folder map, with its exact spelling; nothing git ignores is; the sections are
+    the promised ones and none is empty; it stays under 250 lines; every test and every
+    backend helper (`module.name`) it names exists. It cannot check that a sentence is
+    right.
+  - The fresh review of Phase 4 found the code changes safe (no deleted name is used
+    anywhere; the `Surface` to `Kind` change touched only the type) and the first draft
+    of the page wrong or thin in fourteen places, all corrected: a 422 where the
+    endpoints answer 400, `backend/storage/` in the map (it would fail on a fresh
+    clone), three modules and one folder missing, steps of the upload and the compose,
+    two gates missing, the pipeline's layer rule understated, and what a new route and a
+    new screen also need.
+- **For the owner to decide** (still used by a test or a script, so not deleted):
+  - `backend/app/pipeline/edges.py`: only `tests/test_edges.py` imports it.
+  - `geometry.horizontal_plane_homography`, `geometry.detect_vanishing_point`: one test
+    each, no caller in the app.
+  - `drawing.hand_faces(top_plane=...)`: a parameter the function never reads; both
+    endpoints pass it.
+  - Three routes the browser never calls: `GET /api/health`, `GET /api/rooms/{id}/scan`,
+    `GET /api/seller/tiles/{id}` (route paths may not change under this plan).
+  - `scripts/edge_acceptance.py` is documented nowhere.
+  - `BlobStore.exists` (`storage.py`) has no caller since `storage.file_exists` went; it
+    is part of the interface a bucket store would implement, so it was left.
+- The browser click-through is still owed. This machine has no Chrome, the Claude
+  extension is not installed in Brave or Edge, and Interceptor has no test profile, so
+  no sanctioned browser could be driven.
 - Phase 3 result: `src/api/`, `src/lib/`, `src/hooks/`; the app's state is one tested
   reducer; no page or component calls the API and no page passes 500 lines
   (`src/__tests__/layers.test.ts`). RoomView 826 lines to 440, SellerConsole 785 to 392,
