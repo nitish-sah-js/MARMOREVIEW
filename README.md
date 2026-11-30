@@ -664,7 +664,9 @@ frontend/src/components/         CanvasEditor (loops, points, edge line, quad), 
 frontend/src/auth.tsx            the signed-in account (the session is an httpOnly cookie)
 frontend/src/App.tsx              the app: which page is shown, and with what (it only renders)
 frontend/src/lib/shell.ts        the app's own state as one reducer: page, pick, open room, editor
-frontend/src/hooks/              data and state: useCatalogue (follows who is signed in), useLinks (#room=…, #tile=…)
+frontend/src/hooks/              the requests and the state they feed: one hook per page (useRoomView, useVisualize,
+                                 useSellerConsole, useAdmin), useCatalogue, useLinks, useProfile, useBenchmark,
+                                 useOwnTile, and useAsync (busy / error / run, written once). Pages only render
 frontend/src/api/                every call to the API: client.ts (how a request is made, what a failed one says),
                                  types.ts, one file per subject, index.ts (the `api` object)
 frontend/src/lib/homography.ts       browser twin of geometry.py for the live grid

@@ -548,6 +548,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   through) — that is the `residue` column, not sharpness.
 
 ## Frontend behaviour worth knowing
+- **The browser's layers** (`src/__tests__/layers.test.ts` holds them): `pages/` and
+  `components/` render and never call the API (they may name its types, and `ApiError`);
+  `hooks/` hold the requests and the state they feed (`useRoomView`, `useVisualize`,
+  `useSellerConsole`, `useAdmin` are each a page's logic moved out verbatim, the page keeps
+  its markup; `useAsync` is busy / error / run written once); `lib/` is pure logic with no
+  React (`shell.ts` is the app's own state as one reducer); `api/` is how a request is made
+  (`client.ts`: the cookies, a failure as a sentence, `Cannot reach the server.` when there
+  was no answer, and a 401 outside `/api/auth/*` signs the page out through `AuthProvider`).
+  No page may pass 500 lines. Where this file says a page "keeps" a state (`RoomView` keeps
+  its room), the state is in that page's hook: the page is still what stays mounted.
 - Customer flow: `Catalogue` (the customer's own tiles) → `RoomView` (upload,
   scan, compose, chips, `AdjustPanel`) → "Fix a surface" opens `Visualize` with a
   surface to replace; its result goes back through `/scan/surfaces`. A
