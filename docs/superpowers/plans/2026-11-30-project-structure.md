@@ -35,6 +35,16 @@
   - `PhotoInput` empties the input for all seven photo inputs. Two of them (the manual
     editor's) did not before: the same photo could not be chosen there twice.
   - The stepper shared by `AdjustPanel` and `SellerConsole` was not extracted.
+  - The fresh review of Phase 3 found one important defect, now fixed with a test: the
+    reducer dropped the editor's result when "Back to my room" was pressed while the save
+    was in flight (the old code handed it over from its closure). `fixDone` now carries
+    the saving editor's own room and kind. It also found that a profile save with an
+    ended session did not sign the page out (fixed: `PATCH /api/auth/me` now does) and
+    that the page hooks exported names nothing imports (fixed).
+  - Left as it is, on purpose: `useSellerConsole`'s own 401 branch ("Your session has
+    ended") is now reached only when no `AuthProvider` is mounted, and sends one extra
+    `POST /api/auth/logout` when one is. `useLinks` follows the address again if
+    `useCatalogue`'s callbacks ever stop being stable.
 - The work that was uncommitted on `main` is the first commit of the branch
   (`baseline: the work in progress as it stood on 2026-11-30`); `fall_image/` was left out.
 - Phase 2 result: `main.py` 1,679 lines to 96. Full suite 588 passed, 8 skipped, 2 xfailed

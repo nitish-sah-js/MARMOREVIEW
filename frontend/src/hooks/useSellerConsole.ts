@@ -15,17 +15,17 @@ export const OVERHANG_PRESETS = [0, 10, 20, 30, 40];
 /** The thickness and overhang limits accepted by the API. */
 export const MIN_THICKNESS_MM = 12;
 export const MAX_THICKNESS_MM = 100;
-export const DEFAULT_THICKNESS_MM = 20;
+const DEFAULT_THICKNESS_MM = 20;
 export const MIN_OVERHANG_MM = 0;
 export const MAX_OVERHANG_MM = 40;
-export const DEFAULT_OVERHANG_MM = 20;
+const DEFAULT_OVERHANG_MM = 20;
 /** Direct entry keeps fractional-millimetre precision; the +/- buttons move 1 mm. */
 export const MM_INPUT_STEP = "any";
 /** The thicknesses the shop sells most of. */
 export const THICKNESS_PRESETS = [12, 20, 30, 40, 60];
 
 /** A millimetre value the control can hold. Fractional product values survive. */
-export function clampMm(mm: number, min: number, max: number, fallback: number): number {
+function clampMm(mm: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(mm)) return fallback;
   return Math.min(max, Math.max(min, mm));
 }
@@ -33,7 +33,7 @@ export function clampMm(mm: number, min: number, max: number, fallback: number):
 /** The corner a product keeps: its own (any profile the render knows), square
  *  only when it has none. (Anything but "eased" used to become square, so editing
  *  a bullnose product would have saved it as square.) */
-export function edgeProfileOf(profile: EdgeProfile | undefined): EdgeProfile {
+function edgeProfileOf(profile: EdgeProfile | undefined): EdgeProfile {
   return isEdgeProfile(profile) ? profile : "square";
 }
 
@@ -52,7 +52,7 @@ export interface Props {
 
 /** What the form is for: a new tile, a saved one being edited, one being published,
  *  or a product in the catalogue being changed. */
-export type Mode = "add" | "edit" | "publish" | "product";
+type Mode = "add" | "edit" | "publish" | "product";
 
 export function useSellerConsole(props: Props) {
   const { onChange } = props;

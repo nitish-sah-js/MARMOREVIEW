@@ -3,7 +3,7 @@
  * The page itself (`pages/RoomView.tsx`) only renders what this hands it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type ComposeLayer, type EdgeSettings, type Kind, type Look, type Marble, type Room, type Scan, type ScanSurface } from "../api";
+import { api, type ComposeLayer, type EdgeSettings, type Kind, type Look, type Marble, type Room, type ScanSurface } from "../api";
 import { useAuth } from "../auth";
 import { type SplitTool } from "../components/SplitEditor";
 import { undoRedoKey } from "../lib/keys";
@@ -11,11 +11,12 @@ import { isGroupTarget, surfaceTargets, targetIds, type SurfaceTarget } from "..
 import { snapLine, type PartInfo, type SplitLine } from "../lib/partition";
 import { preloadImage } from "../lib/image";
 import { restoreLayers, roomLink, type StoredLayer } from "../lib/restore";
+import type { ScanPatch } from "../lib/shell";
 import { prepareRoomUpload } from "../lib/roomUpload";
 
 export type { StoredLayer } from "../lib/restore";
 
-export interface Layer {
+interface Layer {
   product: Marble;
   look: Look;
   /** "all" surfaces of the kind, or one surface id */
@@ -23,14 +24,14 @@ export interface Layer {
   /** Countertop-only room preview override; the product keeps its own defaults. */
   edge?: EdgeSettings;
 }
-export type Layers = Partial<Record<Kind, Layer>>;
+type Layers = Partial<Record<Kind, Layer>>;
 
 /** A surface's split as saved: its lines and part tiles. */
-export interface SplitState {
+interface SplitState {
   lines: SplitLine[];
   parts: Record<string, string | null>;
 }
-export const SPLIT_HISTORY = 50; // undo steps kept
+const SPLIT_HISTORY = 50; // undo steps kept
 
 export interface Props {
   products: Marble[];
@@ -39,7 +40,7 @@ export interface Props {
   restore?: { room: Room; layers: StoredLayer[] } | null;
   onFix: (room: Room, surface: ScanSurface | undefined, kind: Kind) => void;
   /** A scan changed by the manual editor; applied to the current room. */
-  scanPatch?: { roomId: string; scan: Scan; kind: Kind; n: number } | null;
+  scanPatch?: ScanPatch | null;
 }
 
 export const TEXT: Record<Kind, { noun: string; all: string; subject: string; pick: string }> = {
@@ -48,9 +49,9 @@ export const TEXT: Record<Kind, { noun: string; all: string; subject: string; pi
   countertop: { noun: "countertop", all: "All countertops", subject: "countertop", pick: "Countertop" },
 };
 export const ORDER: Kind[] = ["floor", "wall", "countertop"];
-export const COMPOSE_DELAY_MS = 250;
+const COMPOSE_DELAY_MS = 250;
 
-export function defaultLook(kind: Kind): Look {
+function defaultLook(kind: Kind): Look {
   return {
     layout: kind === "countertop" ? "continuous" : "straight",
     grout_mm: 2,

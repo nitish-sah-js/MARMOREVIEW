@@ -65,7 +65,7 @@ export type ShellAction =
   | { type: "browse" }
   | { type: "fix"; room: Room; surface?: ScanSurface; kind: Kind }
   | { type: "fixCancel" }
-  | { type: "fixDone"; scan: Scan }
+  | { type: "fixDone"; scan: Scan; roomId: string; kind: Kind }
   | { type: "restore"; room: Room; layers: StoredLayer[]; product: Marble; kind: Kind }
   | { type: "openTile"; product: Marble; kind: Kind }
   | { type: "roomDeleted"; id: string };
@@ -109,14 +109,17 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
     case "fixCancel":
       return { ...state, fixing: null };
     case "fixDone":
-      if (!state.fixing) return state;
+      // The room and the kind are the saving editor's own, carried by the action: the
+      // save answers after an await, and by then the editor may have been closed ("Back
+      // to my room") or another opened. The surface is saved on the server either way,
+      // so the room view gets it either way.
       return {
         ...state,
         fixing: null,
         scanPatch: {
-          roomId: state.fixing.room.id,
+          roomId: action.roomId,
           scan: action.scan,
-          kind: state.fixing.kind,
+          kind: action.kind,
           n: (state.scanPatch?.n ?? 0) + 1,
         },
       };

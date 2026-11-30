@@ -64,6 +64,16 @@ describe("a session the server no longer knows", () => {
     expect(gone).not.toHaveBeenCalled();
   });
 
+  it("does when the profile is saved with a session that has ended", async () => {
+    // PATCH /api/auth/me is under /api/auth/, but it is a call that needs an account like
+    // any other: its 401 can only mean the session is gone
+    const gone = vi.fn();
+    setUnauthorizedHandler(gone);
+    vi.stubGlobal("fetch", vi.fn(async () => reply({ detail: "sign in first" }, 401)));
+    await expect(api.updateProfile({ display_name: "A" })).rejects.toMatchObject({ status: 401 });
+    expect(gone).toHaveBeenCalledTimes(1);
+  });
+
   it("signs the person out of the page", async () => {
     let signedIn = true;
     vi.stubGlobal(

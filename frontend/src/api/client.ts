@@ -15,18 +15,29 @@ export class ApiError extends Error {
 }
 
 /** What a request that never got an answer says (the browser's own words differ by browser). */
-export const UNREACHABLE = "Cannot reach the server.";
+const UNREACHABLE = "Cannot reach the server.";
 
 let onUnauthorized: (() => void) | null = null;
 
 /**
  * What to do when a call that needs an account answers 401: the session ended on the
  * server (it expired, or the password was changed elsewhere), and the page must stop
- * showing the account as signed in. The sign-in calls themselves (`/api/auth/*`) never
- * trigger it: "nobody is signed in" and "the current password is wrong" are 401s too.
+ * showing the account as signed in.
  */
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   onUnauthorized = handler;
+}
+
+/**
+ * Whether a 401 from this call means "the session is gone". Not for the sign-in calls
+ * themselves, where a 401 is an ordinary answer: nobody is signed in (`GET /api/auth/me`
+ * at the start), the email or the password is wrong, the *current* password is wrong.
+ * Saving the profile (`PATCH /api/auth/me`) is under `/api/auth/` too, but it needs an
+ * account like any other call.
+ */
+function sessionEnded(url: string, method: string): boolean {
+  if (!url.startsWith("/api/auth/")) return true;
+  return url === "/api/auth/me" && method === "PATCH";
 }
 
 /**
@@ -48,7 +59,7 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       /* keep status text */
     }
-    if (r.status === 401 && !url.startsWith("/api/auth/")) onUnauthorized?.();
+    if (r.status === 401 && sessionEnded(url, init?.method ?? "GET")) onUnauthorized?.();
     throw new ApiError(msg, r.status);
   }
   return r.json();

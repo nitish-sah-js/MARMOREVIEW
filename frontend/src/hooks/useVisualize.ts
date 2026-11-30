@@ -10,24 +10,24 @@ import { planeDistance, rectangleAspect } from "../lib/homography";
 import { prepareRoomUpload } from "../lib/roomUpload";
 import { isTyping, undoRedoKey } from "../lib/keys";
 
-export interface Measure {
+interface Measure {
   line: [Pt, Pt];
   lengthMm: number | null; // null until the user types the real length
 }
 
 /** One state of the selection; Undo steps back through them, Redo forward again. */
-export interface Entry {
+interface Entry {
   seg: Segmentation;
   /** the clicks that made it (a click selection), else [] */
   points: ClickPoint[];
 }
 
-export const DOT_KEY = "mv.dotScale";
+const DOT_KEY = "mv.dotScale";
 export const DOT_MIN = 0.3;
 export const DOT_MAX = 1.5;
 
 /** The dot size the viewer picked last time (per browser), else 1. */
-export function savedDotScale(): number {
+function savedDotScale(): number {
   try {
     const v = Number(localStorage.getItem(DOT_KEY));
     return v >= DOT_MIN && v <= DOT_MAX ? v : 1;

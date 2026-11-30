@@ -95,7 +95,7 @@ export function App() {
                 kind={fixing.kind}
                 replaces={fixing.surface?.id}
                 cladInitially={!!fixing.surface?.group}
-                onDone={(scan) => dispatch({ type: "fixDone", scan })}
+                onDone={(scan) => dispatch({ type: "fixDone", scan, roomId: fixing.room.id, kind: fixing.kind })}
               />
             </>
           )}
