@@ -90,12 +90,14 @@ def test_the_check_finds_a_missing_name(tmp_path):
 
 @pytest.mark.parametrize("path", MODULES, ids=lambda p: str(p.relative_to(APP)).replace("\\", "/"))
 def test_every_name_is_bound(path):
-    assert undefined_names(path) == []
+    missing = undefined_names(path)
+    assert not missing, f"names nothing binds: {missing}"
 
 
 @pytest.mark.parametrize("path", TIDY, ids=lambda p: str(p.relative_to(APP)).replace("\\", "/"))
 def test_the_new_modules_import_only_what_they_use(path):
-    assert unused_imports(path) == []
+    unused = unused_imports(path)
+    assert not unused, f"unused imports: {unused}"
 
 
 def test_the_modules_were_found():
