@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { keyAt, partMap, type SplitLine } from "../partition";
+import { keyAt, partMap, type SplitLine } from "../lib/partition";
 
 /** The plain rule: the part of a pixel is the side of every line it is on.
  * The pixel's own coordinates, like the backend's key_at. */

@@ -8,7 +8,7 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
-import { EXIF_HEAD_BYTES, prepareRoomUpload } from "../roomUpload";
+import { EXIF_HEAD_BYTES, prepareRoomUpload } from "../lib/roomUpload";
 
 beforeEach(() => {
   // jsdom has no canvas and no createImageBitmap.

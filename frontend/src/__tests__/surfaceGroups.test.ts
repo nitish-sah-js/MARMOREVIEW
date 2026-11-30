@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScanSurface } from "../api";
-import { groupLabel, isGroupTarget, surfaceTargets, targetIds } from "../surfaceGroups";
+import { groupLabel, isGroupTarget, surfaceTargets, targetIds } from "../lib/surfaceGroups";
 
 const surface = (id: string, label: string, group: string | null = null): ScanSurface => ({
   id, kind: "wall", label, group, quad: [[0, 0], [1, 0], [1, 1], [0, 1]], width_mm: 1000, height_mm: 1000,

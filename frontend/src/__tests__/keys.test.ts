@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isTyping, undoRedoKey } from "../keys";
+import { isTyping, undoRedoKey } from "../lib/keys";
 
 function input(type?: string): HTMLInputElement {
   const el = document.createElement("input");

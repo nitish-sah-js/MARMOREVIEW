@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import type { EdgeProfile, EdgeSettings, Layout, Look } from "../api";
-import { EDGE_PROFILES } from "../edgeProfiles";
+import { EDGE_PROFILES } from "../lib/edgeProfiles";
 import { EdgeProfilePreview } from "./EdgeProfilePreview";
 
 export type { Look } from "../api";

@@ -4,7 +4,7 @@
  * which side of each line it lies on: one character per line, in order, "+" where
  * dx * (y - y1) - dy * (x - x1) >= 0, else "-". */
 
-import type { Pt } from "./api";
+import type { Pt } from "../api";
 import { apply, invert, rectToQuad } from "./homography";
 
 export type SplitLine = [number, number, number, number];

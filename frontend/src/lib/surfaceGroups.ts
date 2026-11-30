@@ -1,4 +1,4 @@
-import type { ScanSurface } from "./api";
+import type { ScanSurface } from "../api";
 
 /** What a surface chip stands for: one surface, or every face of one clad object. */
 export interface SurfaceTarget {

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Layout, type Marble, type Pt, type Room, type Scan, type Segmentation, type Surface } from "../api";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { CanvasEditor, type ClickPoint, type EditTool, type LoopShape, type TileGrid } from "../components/CanvasEditor";
-import { pushState, redoState, undoState, type Stacks } from "../editHistory";
-import { planeDistance, rectangleAspect } from "../homography";
-import { prepareRoomUpload } from "../roomUpload";
-import { isTyping, undoRedoKey } from "../keys";
+import { pushState, redoState, undoState, type Stacks } from "../lib/editHistory";
+import { planeDistance, rectangleAspect } from "../lib/homography";
+import { prepareRoomUpload } from "../lib/roomUpload";
+import { isTyping, undoRedoKey } from "../lib/keys";
 
 interface Measure {
   line: [Pt, Pt];

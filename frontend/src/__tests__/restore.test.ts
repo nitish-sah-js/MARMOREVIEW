@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Marble } from "../api";
-import { parseRoomLink, parseTileLink, pickRestore, restoreLayers, roomLink, tileLink, type StoredLayer } from "../restore";
+import { parseRoomLink, parseTileLink, pickRestore, restoreLayers, roomLink, tileLink, type StoredLayer } from "../lib/restore";
 
 const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => ({
   id,

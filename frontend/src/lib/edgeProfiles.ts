@@ -6,7 +6,7 @@
  * room's adjust panel must show the edge the render draws. The parity test
  * checks them against the backend's own values (`scripts/make_parity.py`).
  */
-import type { EdgeProfile } from "./api";
+import type { EdgeProfile } from "../api";
 
 /** The profiles, in the order they are offered. */
 export const EDGE_PROFILES: { value: EdgeProfile; label: string; name: string }[] = [

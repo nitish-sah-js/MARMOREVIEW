@@ -665,12 +665,12 @@ frontend/src/auth.tsx            the signed-in account (the session is an httpOn
 frontend/src/App.tsx              the pages, by their hash: #seller, #admin, #login, #room=…, #tile=…
 frontend/src/api/                every call to the API: client.ts (how a request is made, what a failed one says),
                                  types.ts, one file per subject, index.ts (the `api` object)
-frontend/src/homography.ts       browser twin of geometry.py for the live grid
-frontend/src/scale.ts           image px per screen px (the canvas may have no layout)
-frontend/src/restore.ts         the room link and what it reopens with
-frontend/src/roomUpload.ts      shrinking the photo and sending its EXIF head
+frontend/src/lib/homography.ts       browser twin of geometry.py for the live grid
+frontend/src/lib/scale.ts           image px per screen px (the canvas may have no layout)
+frontend/src/lib/restore.ts         the room link and what it reopens with
+frontend/src/lib/roomUpload.ts      shrinking the photo and sending its EXIF head
 frontend/src/__tests__/         the browser's tests (vitest)
-frontend/src/partition.ts        browser twin of partition.py: part keys, part map, line snapping
+frontend/src/lib/partition.ts        browser twin of partition.py: part keys, part map, line snapping
 samples/                         synthetic marbles and rooms (scene_*.jpg: ray-cast, not real photos)
 docs/e1-sharpness.md             the experiment: what makes the countertop soft (the mip choice)
 docs/acceptance-countertop.md    the countertop's acceptance: the numbers, on the two real kitchens

@@ -75,7 +75,7 @@ MIN_EDGE_QUAD_PX = 3.0
 # corners (a 52 x 47 px quad can be a 3 m counter seen nearly edge-on). The
 # corner test must reject a *folded* quad, not a shallow one; only a corner that
 # is nearly straight is degenerate. This is the only corner threshold, and
-# `frontend/src/homography.ts` mirrors it (the parity fixture exports it).
+# `frontend/src/lib/homography.ts` mirrors it (the parity fixture exports it).
 MIN_QUAD_CORNER_SIN_SHALLOW = np.sin(np.radians(4))
 
 

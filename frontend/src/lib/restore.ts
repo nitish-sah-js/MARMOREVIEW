@@ -6,7 +6,7 @@
  * whose product is not offered for the surface ("X is not offered for wall"),
  * so the kind is settled first and only products that offer it are considered.
  */
-import type { EdgeSettings, Kind, Look, Marble } from "./api";
+import type { EdgeSettings, Kind, Look, Marble } from "../api";
 import { isEdgeProfile } from "./edgeProfiles";
 
 /** A layer as kept in the room's link. */

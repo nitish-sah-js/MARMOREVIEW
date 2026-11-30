@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Layout, LoopMode, Pt } from "../api";
-import { gridSegments, periodSegments, quadIsValid } from "../homography";
-import { fitScale } from "../scale";
+import { gridSegments, periodSegments, quadIsValid } from "../lib/homography";
+import { fitScale } from "../lib/scale";
 
 export interface ClickPoint {
   x: number;

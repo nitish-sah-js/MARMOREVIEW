@@ -398,7 +398,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   surface).
   `POST .../scan/surfaces/{sid}/selection` turns a scanned surface into the starting selection.
 - `partition.py` split lines (x1, y1, x2, y2, image px, extended across the surface) and parts
-  keyed by side ('+'/'-' per line; `frontend/src/partition.ts` mirrors it). The
+  keyed by side ('+'/'-' per line; `frontend/src/lib/partition.ts` mirrors it). The
   browser cuts each row into runs where a line crosses it (the part of a pixel
   only changes there) - the side is decided at the run's middle, and a pixel on
   a line is on its '+' side, like the backend's `key_at`. Stored per scan
@@ -443,11 +443,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - Quads are `tl, tr, br, bl`, clockwise on screen; plane `u` runs right, `v` runs
   down the quad (towards the camera on floors). `_surface_frame` orients the axes so
   this holds.
-- `frontend/src/homography.ts` mirrors `geometry.py` (`rectToQuad`/`quad_homography`,
+- `frontend/src/lib/homography.ts` mirrors `geometry.py` (`rectToQuad`/`quad_homography`,
   `rectangleAspect`/`rectangle_aspect`, `quadIsValid`/`quad_is_valid` incl. the
   `MIN_QUAD_*` constants) and `render.py`'s rotation / `offset_mm` (`offsetMm`) /
   `texture.py`'s staggered offset in `gridSegments`. Change both sides together, or
-  the grid preview stops matching the render. Likewise `frontend/src/partition.ts`
+  the grid preview stops matching the render. Likewise `frontend/src/lib/partition.ts`
   mirrors `partition.py`'s part keys (`keyAt` / `key_at`): stored part tiles are keyed by it.
 - Auto quads must pass `quad_is_valid` and stay on screen (`_quad_from_homography`
   shrinks them; one on screen but too thin - a worktop's narrow lip seen nearly
@@ -470,7 +470,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   thickness/overhang/profile as a **room-preview override**; absent those fields
   the product's values are authoritative; a face always takes its top's layer.
   Profiles: `slab_edge.PROFILES` (square, eased, bevel, half_bullnose, full_bullnose),
-  mirrored by `products.EdgeProfile` and `frontend/src/edgeProfiles.ts` (parity-tested).
+  mirrored by `products.EdgeProfile` and `frontend/src/lib/edgeProfiles.ts` (parity-tested).
   **Overhang**: `config.EDGE_REFERENCE_OVERHANG_MM` (20) is the photo's own front edge;
   more moves the front out by the difference, less keeps the edge (the photo cannot show
   what is under it) and only shortens the shadow. A slab thinner than the photo's edge

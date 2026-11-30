@@ -8,7 +8,7 @@ import { Login } from "./pages/Login";
 import { RoomView } from "./pages/RoomView";
 import { SellerConsole } from "./pages/SellerConsole";
 import { Visualize } from "./pages/Visualize";
-import { parseRoomLink, parseTileLink, pickRestore, type RoomLink, type StoredLayer } from "./restore";
+import { parseRoomLink, parseTileLink, pickRestore, type RoomLink, type StoredLayer } from "./lib/restore";
 
 /** The pages, by their hash: the seller's own console, the admin's, and the
  *  sign-in page. The customer's page is the one without a hash. */

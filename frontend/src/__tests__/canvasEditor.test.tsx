@@ -11,7 +11,7 @@ import { render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CanvasEditor } from "../components/CanvasEditor";
-import { fitScale } from "../scale";
+import { fitScale } from "../lib/scale";
 
 describe("fitScale", () => {
   it("is the image pixels per screen pixel", () => {

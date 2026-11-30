@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Marble, type Surface } from "../api";
-import { downscaleImage } from "../image";
+import { downscaleImage } from "../lib/image";
 
 const PRESETS: [number, number][] = [
   [300, 600],

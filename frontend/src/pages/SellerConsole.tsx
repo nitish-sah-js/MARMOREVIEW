@@ -14,8 +14,8 @@ import {
 import { useAuth } from "../auth";
 import { EdgeProfilePreview, edgeSummary } from "../components/EdgeProfilePreview";
 import { ProfilePanel } from "../components/ProfilePanel";
-import { tileLink } from "../restore";
-import { EDGE_PROFILES, isEdgeProfile } from "../edgeProfiles";
+import { tileLink } from "../lib/restore";
+import { EDGE_PROFILES, isEdgeProfile } from "../lib/edgeProfiles";
 import { DeleteCross } from "../components/DeleteCross";
 
 const SURFACES: Surface[] = ["floor", "wall", "countertop"];

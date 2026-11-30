@@ -7,15 +7,15 @@ import { BeforeAfter } from "../components/BeforeAfter";
 import { DeleteCross } from "../components/DeleteCross";
 import { SplitEditor, type SplitTool } from "../components/SplitEditor";
 import { SurfaceChips } from "../components/SurfaceChips";
-import { undoRedoKey } from "../keys";
-import { isGroupTarget, surfaceTargets, targetIds, type SurfaceTarget } from "../surfaceGroups";
-import { MAX_LINES, partsAfterAdd, partsAfterRemove, snapLine, type PartInfo, type SplitLine } from "../partition";
-import { preloadImage } from "../image";
-import { restoreLayers, roomLink, type StoredLayer } from "../restore";
-import { prepareRoomUpload } from "../roomUpload";
+import { undoRedoKey } from "../lib/keys";
+import { isGroupTarget, surfaceTargets, targetIds, type SurfaceTarget } from "../lib/surfaceGroups";
+import { MAX_LINES, partsAfterAdd, partsAfterRemove, snapLine, type PartInfo, type SplitLine } from "../lib/partition";
+import { preloadImage } from "../lib/image";
+import { restoreLayers, roomLink, type StoredLayer } from "../lib/restore";
+import { prepareRoomUpload } from "../lib/roomUpload";
 import { KINDS } from "./Catalogue";
 
-export type { StoredLayer } from "../restore";
+export type { StoredLayer } from "../lib/restore";
 
 interface Layer {
   product: Marble;

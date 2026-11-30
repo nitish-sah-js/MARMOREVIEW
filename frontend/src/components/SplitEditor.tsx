@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { keepSense, keyAt, MAX_LINES, partMap, type PartInfo, type SplitLine } from "../partition";
-import { fitScale } from "../scale";
+import { keepSense, keyAt, MAX_LINES, partMap, type PartInfo, type SplitLine } from "../lib/partition";
+import { fitScale } from "../lib/scale";
 
 export type SplitTool = "draw" | "pick";
 

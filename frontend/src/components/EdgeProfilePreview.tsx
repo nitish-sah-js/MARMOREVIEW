@@ -1,5 +1,5 @@
 import type { EdgeProfile, Surface } from "../api";
-import { profileName, profileShape } from "../edgeProfiles";
+import { profileName, profileShape } from "../lib/edgeProfiles";
 
 interface Props {
   /** The slab's nominal thickness (mm). */

@@ -15,10 +15,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { apply, invert, quadIsValid, rectangleAspect, rectToQuad, MIN_QUAD_EDGE_PX, MIN_QUAD_CORNER_SIN } from "../homography";
-import { keyAt, partMap, type SplitLine } from "../partition";
-import { gridSegments } from "../homography";
-import { EDGE_PROFILES, profileShape } from "../edgeProfiles";
+import { apply, invert, quadIsValid, rectangleAspect, rectToQuad, MIN_QUAD_EDGE_PX, MIN_QUAD_CORNER_SIN } from "../lib/homography";
+import { keyAt, partMap, type SplitLine } from "../lib/partition";
+import { gridSegments } from "../lib/homography";
+import { EDGE_PROFILES, profileShape } from "../lib/edgeProfiles";
 import type { EdgeProfile } from "../api";
 
 interface Parity {

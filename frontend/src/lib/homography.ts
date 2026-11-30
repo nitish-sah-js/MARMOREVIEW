@@ -1,6 +1,6 @@
 // Client-side twin of backend/app/pipeline/geometry.py: maps plane mm <-> image px
 // so the tile grid can be previewed live while the user drags the quad.
-import type { Layout, Pt } from "./api";
+import type { Layout, Pt } from "../api";
 
 type Mat3 = number[]; // row-major 3x3
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pushState, redoState, undoState, type Stacks } from "../editHistory";
+import { pushState, redoState, undoState, type Stacks } from "../lib/editHistory";
 
 const empty: Stacks<string> = { past: [], future: [] };
 

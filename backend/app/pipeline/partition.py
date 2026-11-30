@@ -6,7 +6,7 @@ extended in both directions (a straight line in the photo is a straight line on 
 plane). A part is a cell of the lines' arrangement, named by which side of each line it
 lies on: one character per line, in the lines' order, '+' where
 cross(B - A, P - A) = dx * (y - y1) - dy * (x - x1) >= 0, else '-'
-(`frontend/src/partition.ts` mirrors this; change both together).
+(`frontend/src/lib/partition.ts` mirrors this; change both together).
 
 `part_alphas` gives each part's alpha: the surface's alpha times the part's side of every
 line, anti-aliased across the line (coverage = 0.5 + signed distance in px, clipped), so
