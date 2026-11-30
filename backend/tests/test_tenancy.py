@@ -162,11 +162,20 @@ def test_every_seller_route_needs_a_session(two_sellers):
     from app.main import app
 
     visitor = two_sellers["visitor"]
-    for path in app.openapi()["paths"]:
+    probed = 0
+    for path, ops in app.openapi()["paths"].items():
         if path.startswith("/api/seller/") or path.startswith("/api/admin/"):
-            method = next(m for m in app.openapi()["paths"][path] if m != "parameters")
-            r = visitor.request(method.upper(), path)
-            assert r.status_code in (401, 403), (path, method, r.status_code)
+            # every method of the path: a GET that asks for a session says nothing
+            # about the POST or the DELETE beside it
+            for method in ops:
+                if method == "parameters":
+                    continue
+                r = visitor.request(method.upper(), path)
+                assert r.status_code in (401, 403), (path, method, r.status_code)
+                probed += 1
+    # not an empty pass: were the prefixes renamed, nothing above would be asked
+    # (9 seller and 12 admin routes when this was written)
+    assert probed >= 21, f"only {probed} seller and admin routes were found"
 
 
 def test_a_history_entry_is_deleted_by_its_seller_or_the_admin_only(two_sellers):

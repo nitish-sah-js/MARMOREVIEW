@@ -63,6 +63,12 @@ User-facing docs, setup and API are in README.md – read it first.
   `npm run test -- src/__tests__/partition.test.ts`
 - Parity fixture (after changing homography / partition / texture-layout maths):
   `cd backend && .venv/Scripts/python scripts/make_parity.py`
+- Route fixture (after adding, removing or changing a route; the browser's
+  `apiContract.test.ts` checks every `api.ts` call against it):
+  `cd backend && FREEZE_ROUTES=1 .venv/Scripts/python -m pytest -q tests/test_routes_fixture.py`
+- The room view's reference images (after a deliberate change to what `main.compose`
+  draws; `tests/reference_compose/*.png`):
+  `cd backend && FREEZE_COMPOSE=1 .venv/Scripts/python -m pytest -q -p no:warnings tests/test_compose_reference.py`
 - Setup: backend `cd backend && uv venv --python 3.12 .venv && uv pip install --python .venv -r requirements.txt`
   (ML extras: follow `requirements-ml.txt` and the README, not a blind install);
   frontend `cd frontend && npm ci`
@@ -732,6 +738,18 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`main._sca
   benchmark button (`benchmarkButton.test.tsx`); `backend/scripts/make_parity.py` writes the backend's own answers as
   fixtures (`frontend/src/__fixtures__/parity.json`), so `homography.ts` and `geometry.py`
   (and `partition.ts` and `partition.py`) cannot drift apart unnoticed.
+- **The structure's nets** (they exist so files can be moved safely):
+  `test_compose_reference.py` drives the real `POST .../compose` on four ray-cast rooms
+  (three layers, a split wall, a clad box, a measured room) and compares pixel by pixel:
+  `tests/reference/*.png` never call `main.compose` (`render_cases.py` has a loop of its
+  own, with `main`'s render order and helpers imported). `test_routes_fixture.py` keeps
+  `frontend/src/__fixtures__/routes.json` true, and the browser's `apiContract.test.ts`
+  checks every call against it (a PUT sent to a PATCH route was a live 405);
+  `apiMethods.test.ts` / `apiErrors.test.ts` / `errorBoundary.test.tsx` pin the method,
+  the readable 422 (`detailMessage`) and the fallback page. `test_script_imports.py`
+  reads every `scripts/*.py` (without running it) and fails when a script imports a name
+  the app no longer has. `test_tenancy.py`'s session guard probes every method of every
+  seller and admin route and fails if it finds fewer than 21.
 - **The real rooms are the acceptance.** `scripts/diagnose_top.py --room <id>
   --marble <id> --matrix` measures the sharpness (against the slab's own
   texture), the edge's straightness, the band's height and the top/band

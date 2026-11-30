@@ -19,16 +19,16 @@ front faces as one slab (`countertop.render_worktop`, shared with the compose).
 """
 from __future__ import annotations
 
-import cv2
 import numpy as np
 
-from app.pipeline import countertop, labels, render, scan, straighten
+# The compose's own render order and helpers, imported, not copied: a copy here went on
+# passing while the real one changed (the copies had the safety margin written in as 1).
+from app.main import _RENDER_ORDER as RENDER_ORDER
+from app.main import _covered, _not_this_surface
+from app.pipeline import countertop, render, scan, straighten
 from app.pipeline.texture import build_texture
 
 from .synthetic import Scene, make_marble
-
-# The render order of the surfaces (main._RENDER_ORDER).
-RENDER_ORDER = {"floor": 0, "wall": 1, "countertop": 2, "counter_edge": 2}
 
 # Each kind of surface gets its own tile: a floor tile, a wall tile and a
 # continuous slab for the countertops (and their front edges).
@@ -90,23 +90,6 @@ def scene_for(name: str) -> Scene:
     kw = dict(CASES[name])
     kw.setdefault("size", SIZE)
     return Scene(**kw)
-
-
-def _not_this_surface(label_map, kind: str):
-    """The pixels a straightened edge without the photo's evidence may not tile
-    more of (main._not_this_surface)."""
-    if label_map is None:
-        return None
-    codes = [labels.OBJECT] if kind in ("countertop", "counter_edge") else [labels.OBJECT, labels.COUNTERTOP]
-    k = 2 * 1 + 1  # coverage.SAFETY_PX
-    return cv2.dilate(np.isin(label_map, codes).astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
-
-
-def _covered(label_map, shape):
-    """The pixels the scan calls objects (main._covered)."""
-    if label_map is None or label_map.shape != tuple(shape):
-        return None
-    return label_map == labels.OBJECT
 
 
 def render_case(name: str, edge_profile: str | None = None, thickness_mm: float = 20.0,
