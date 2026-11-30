@@ -1,51 +1,30 @@
 import { useState } from "react";
-import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
+import { useProfile } from "../hooks/useProfile";
 
 /** The signed-in seller's own profile: the name, the shop's name, the password
  *  and the way out. */
 export function ProfilePanel() {
-  const { user, logout, refresh } = useAuth();
+  const { user, logout } = useAuth();
+  const profile = useProfile();
+  const { busy, message, error } = profile;
   const [name, setName] = useState(user?.display_name ?? "");
   const [shop, setShop] = useState(user?.shop_name ?? "");
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   if (!user) return null;
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      await api.updateProfile({ display_name: name, shop_name: shop });
-      await refresh();
-      setMessage("Saved.");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    await profile.saveProfile(name, shop);
   }
 
   async function savePassword(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      await api.changePassword({ current_password: current, new_password: next });
+    if (await profile.savePassword(current, next)) {
       setCurrent("");
       setNext("");
-      setMessage("The password is changed. Your other sessions have been signed out.");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : (err as Error).message);
-    } finally {
-      setBusy(false);
     }
   }
 

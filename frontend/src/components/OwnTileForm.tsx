@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Marble, type Surface } from "../api";
-import { downscaleImage } from "../lib/image";
+import type { Marble, Surface } from "../api";
+import { useOwnTile } from "../hooks/useOwnTile";
 
 const PRESETS: [number, number][] = [
   [300, 600],
@@ -24,8 +24,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   const [width, setWidth] = useState("600");
   const [height, setHeight] = useState("600");
   const [surface, setSurface] = useState<Surface>("floor");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, add } = useOwnTile();
   const sizeOk = [width, height].every((v) => v.trim() !== "" && Number(v) >= MIN_MM && Number(v) <= MAX_MM);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
   useEffect(() => () => {
@@ -35,25 +34,8 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!file || !sizeOk) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const blob = await downscaleImage(file);
-      const form = new FormData();
-      form.append("image", blob, "tile.jpg");
-      form.append("name", "My tile");
-      form.append("width_mm", String(Number(width)));
-      form.append("height_mm", String(Number(height)));
-      form.append("finish", "polished");
-      form.append("surfaces", surface);
-      // The server keeps the tile to the customer's own session (a cookie):
-      // the browser never says who it is.
-      onAdded(await api.createMarble(form));
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const tile = await add(file, Number(width), Number(height), surface);
+    if (tile) onAdded(tile);
   }
 
   return (
