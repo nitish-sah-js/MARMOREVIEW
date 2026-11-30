@@ -662,7 +662,9 @@ frontend/src/pages/              Catalogue (the customer's own tiles), RoomView 
                                  Visualize (manual editor), Login, SellerConsole, Admin
 frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm, EdgeProfilePreview, ProfilePanel, BenchmarkButton, ErrorBoundary (the page a failed render falls back to)
 frontend/src/auth.tsx            the signed-in account (the session is an httpOnly cookie)
-frontend/src/App.tsx              the pages, by their hash: #seller, #admin, #login, #room=…, #tile=…
+frontend/src/App.tsx              the app: which page is shown, and with what (it only renders)
+frontend/src/lib/shell.ts        the app's own state as one reducer: page, pick, open room, editor
+frontend/src/hooks/              data and state: useCatalogue (follows who is signed in), useLinks (#room=…, #tile=…)
 frontend/src/api/                every call to the API: client.ts (how a request is made, what a failed one says),
                                  types.ts, one file per subject, index.ts (the `api` object)
 frontend/src/lib/homography.ts       browser twin of geometry.py for the live grid

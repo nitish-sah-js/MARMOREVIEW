@@ -1,0 +1,151 @@
+/**
+ * The app's own state: which page is shown, which tile is picked, which room is
+ * open, whether the manual editor is.
+ *
+ * It was eight `useState`s in `App.tsx`, set together in five places; one of them set
+ * out of step is how "the second room link still shows the first room" happened. Here
+ * every way from one state to the next is one case of one pure function.
+ */
+import type { Kind, Marble, Room, Scan, ScanSurface } from "../api";
+import type { StoredLayer } from "./restore";
+
+/** The pages, by their hash: the customer's has none. */
+export type Page = "customer" | "seller" | "admin" | "login";
+
+export interface Picked {
+  product: Marble;
+  kind: Kind;
+}
+
+/** "Fix a surface": the manual editor, opened from the room view. */
+export interface Fixing {
+  room: Room;
+  surface?: ScanSurface;
+  kind: Kind;
+}
+
+/** What the editor hands back to the room view; `n` tells one hand-over from the next. */
+export interface ScanPatch {
+  roomId: string;
+  scan: Scan;
+  kind: Kind;
+  n: number;
+}
+
+/**
+ * A room reopened from its link. The room view keeps its room in its own state and
+ * stays mounted, so a link to another room must start a new room view: `n` is its key.
+ */
+export interface Restored {
+  room: Room;
+  layers: StoredLayer[];
+  n: number;
+}
+
+export interface Shell {
+  page: Page;
+  /** The catalogue's tab. */
+  catalogueKind: Kind;
+  /** The form for a tile of the customer's own is open. */
+  ownTile: boolean;
+  /** The latest pick. The room view stays mounted once there is one. */
+  picked: Picked | null;
+  /** The catalogue is shown (the room view, if there is one, is hidden behind it). */
+  browsing: boolean;
+  fixing: Fixing | null;
+  scanPatch: ScanPatch | null;
+  restore: Restored | null;
+}
+
+export type ShellAction =
+  | { type: "page"; page: Page }
+  | { type: "catalogueKind"; kind: Kind }
+  | { type: "ownTile"; open: boolean }
+  | { type: "pick"; product: Marble; kind: Kind }
+  | { type: "browse" }
+  | { type: "fix"; room: Room; surface?: ScanSurface; kind: Kind }
+  | { type: "fixCancel" }
+  | { type: "fixDone"; scan: Scan }
+  | { type: "restore"; room: Room; layers: StoredLayer[]; product: Marble; kind: Kind }
+  | { type: "openTile"; product: Marble; kind: Kind }
+  | { type: "roomDeleted"; id: string };
+
+/** The page an address names. A room link or a tile link is the customer's page. */
+export function pageOf(hash: string): Page {
+  if (hash.startsWith("#admin")) return "admin";
+  if (hash.startsWith("#seller")) return "seller";
+  if (hash.startsWith("#login")) return "login";
+  return "customer";
+}
+
+export function initialShell(hash: string): Shell {
+  return {
+    page: pageOf(hash),
+    catalogueKind: "floor",
+    ownTile: false,
+    picked: null,
+    browsing: true,
+    fixing: null,
+    scanPatch: null,
+    restore: null,
+  };
+}
+
+export function shellReducer(state: Shell, action: ShellAction): Shell {
+  switch (action.type) {
+    case "page":
+      return { ...state, page: action.page };
+    case "catalogueKind":
+      return { ...state, catalogueKind: action.kind };
+    case "ownTile":
+      return { ...state, ownTile: action.open };
+    case "pick":
+      // an editor open on the pick before belongs to that pick
+      return { ...state, fixing: null, picked: { product: action.product, kind: action.kind }, browsing: false };
+    case "browse":
+      return { ...state, browsing: true };
+    case "fix":
+      return { ...state, fixing: { room: action.room, surface: action.surface, kind: action.kind } };
+    case "fixCancel":
+      return { ...state, fixing: null };
+    case "fixDone":
+      if (!state.fixing) return state;
+      return {
+        ...state,
+        fixing: null,
+        scanPatch: {
+          roomId: state.fixing.room.id,
+          scan: action.scan,
+          kind: state.fixing.kind,
+          n: (state.scanPatch?.n ?? 0) + 1,
+        },
+      };
+    case "restore":
+      return {
+        ...state,
+        fixing: null, // an editor open on the room shown before belongs to that room
+        ownTile: false,
+        restore: { room: action.room, layers: action.layers, n: (state.restore?.n ?? 0) + 1 },
+        picked: { product: action.product, kind: action.kind },
+        browsing: false,
+      };
+    case "openTile":
+      return {
+        ...state,
+        fixing: null,
+        ownTile: false,
+        picked: { product: action.product, kind: action.kind },
+        browsing: false,
+      };
+    case "roomDeleted": {
+      const fixingIt = state.fixing?.room.id === action.id;
+      const showingIt = state.restore?.room.id === action.id;
+      if (!fixingIt && !showingIt) return state;
+      return {
+        ...state,
+        fixing: fixingIt ? null : state.fixing,
+        ...(showingIt ? { restore: null, picked: null, browsing: true } : {}),
+      };
+    }
+  }
+}

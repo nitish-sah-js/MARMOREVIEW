@@ -563,8 +563,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   add each on its own. A layer that named the removed surface goes back to "all".
 - **A view follows what it shows** (the class of bug behind "the second room still shows the
   first"): `RoomView` keeps its room in its own state and stays mounted, so a link to another room
-  starts a new one (`App`'s `restore.n` is its `key`; fed to the mounted one, the new room was
-  ignored); the catalogue (`App`'s `products`) is read again whenever the signed-in person changes
+  starts a new one (`restore.n` of `lib/shell.ts` is its `key`; fed to the mounted one, the new room was
+  ignored); the catalogue (`hooks/useCatalogue.ts`) is read again whenever the signed-in person changes
   (`useEffect(refresh, [refresh, user?.id])`: read once, a seller who signed in saw the visitor's
   empty catalogue, and the next visitor saw the seller's tiles); `RoomView`'s layers take the fresh
   product when the catalogue is read again; the admin's lists show each as it arrives. A state copied
@@ -609,7 +609,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   corpus's summary. The rooms load on their own (a failure there does not empty the
   page). `BenchmarkButton` (RoomView, admin only) asks the status again whenever the
   room's scan changes.
-- The top bar (`App.tsx`'s `TopBar`) has *Sign out* on every page while signed in;
+- The top bar (`components/TopBar.tsx`) has *Sign out* on every page while signed in;
   it goes back to the customer page.
   The form shows the slab's edge (thickness, overhang, edge profile) only when
   the tile is offered for **countertop**; thickness and overhang are numeric
