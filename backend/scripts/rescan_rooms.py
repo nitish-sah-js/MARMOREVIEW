@@ -32,6 +32,12 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
+import logging  # noqa: E402
+
+# The app's own log lines (the timings, which model ran): the server sets this in app/main.py,
+# and a script that does not import the server has to say it itself.
+logging.basicConfig(level=logging.INFO)
+
 from sqlmodel import select  # noqa: E402
 
 from app import models, storage, training  # noqa: E402

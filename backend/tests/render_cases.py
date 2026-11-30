@@ -12,7 +12,7 @@ geometry is known, with the ground-truth labels and points (no model, no GPU,
 fully deterministic). Each case is written to `tests/reference/<name>.png` by
 `scripts/freeze_reference.py` and compared with `tests/test_reference.py`.
 
-The render mirrors what `main.compose` does: the scan, the render-time
+The render mirrors what `api.compose.compose` does: the scan, the render-time
 straightening of each surface's outline, and the surfaces in the render order
 (floor, walls, countertops), each with its own tile; a worktop is drawn with its
 front faces as one slab (`countertop.render_worktop`, shared with the compose).

@@ -2,8 +2,8 @@
 
 The upload runs the depth model, the scan and the lighting once (`estimate_geometry`,
 `scan_room`, `decompose_room`); every later request finds the room and its scan again
-(`find_room`, `ok_scan`). The endpoints in `app/api` call these; nothing here knows
-about a request.
+(`find_room`, `ok_scan`). The endpoints in `app/api` call these. Nothing here reads a request; a room or a scan
+that is not there is refused with the status the endpoint answers (404, 409).
 """
 from __future__ import annotations
 

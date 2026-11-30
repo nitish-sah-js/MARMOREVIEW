@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import auth, schemas, storage
 from ..models import Marble, session, User
-from ..pipeline import config, countertop, faces, intrinsic, lasso, roomscale, scan, straighten
+from ..pipeline import config, countertop, intrinsic, lasso, roomscale, scan, straighten
 from ..pipeline.render import render_surface
 from ..pipeline.segment import get_segmenter
 from ..products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, product_texture

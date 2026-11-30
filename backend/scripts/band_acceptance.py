@@ -1,6 +1,6 @@
 """The rim of old surface around objects, in the room view: off and on, on real rooms.
 
-For each room the compose runs twice through `main.compose` itself (the stored scan, shading
+For each room the compose runs twice through `api.compose.compose` itself (the stored scan, shading
 and geometry; no model is loaded), once with `MARBLE_BAND=off` and once with `MARBLE_BAND=on` (both set
 explicitly: the band is off by default), with one
 layer: the wall product on every wall of the scan (and the floor product on the floor, when
@@ -36,6 +36,12 @@ import numpy as np
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
+
+import logging  # noqa: E402
+
+# The app's own log lines (the timings, which model ran): the server sets this in app/main.py,
+# and a script that does not import the server has to say it itself.
+logging.basicConfig(level=logging.INFO)
 
 from starlette.requests import Request  # noqa: E402
 from sqlmodel import select  # noqa: E402

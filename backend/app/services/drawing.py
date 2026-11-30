@@ -16,8 +16,7 @@ import numpy as np
 
 from .. import storage
 from ..models import Marble, Room, session
-from ..pipeline import (band, countertop, coverage, depth, geometry, labels, partition, scan, slab_edge,
-                        straighten)
+from ..pipeline import countertop, coverage, depth, geometry, labels, partition, scan, slab_edge, straighten
 from ..products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM
 from . import geometry_cache
 

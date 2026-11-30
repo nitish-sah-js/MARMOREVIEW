@@ -33,6 +33,12 @@ import numpy as np
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
+import logging  # noqa: E402
+
+# The app's own log lines (the timings, which model ran): the server sets this in app/main.py,
+# and a script that does not import the server has to say it itself.
+logging.basicConfig(level=logging.INFO)
+
 from app import models, storage  # noqa: E402
 from app.api import compose as room_view  # noqa: E402
 from app import schemas  # noqa: E402

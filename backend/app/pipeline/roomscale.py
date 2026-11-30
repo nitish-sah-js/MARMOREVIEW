@@ -12,7 +12,7 @@ Now: `Room.scale` = real millimetres per millimetre of the depth model, 1 until 
 customer measures. A measurement on any surface sets it (`measure`: what the model
 takes the yellow area's width for; the scale is what was typed over that), and the room
 is drawn with it - every surface, in one place (`scaled_scan` and `scaled_frames` in
-`main.compose`; the editor's preview likewise).
+`api.compose.compose`; the editor's preview likewise).
 
 What stays in the **model's** millimetres: the depth points, the scan's planes
 (`scan.json`), a slab's seam geometry (`ScanSurface.edge`) and every fit made on them.

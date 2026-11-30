@@ -70,9 +70,12 @@ def unused_imports(path: Path) -> list[str]:
                 used.add(s.get_name())
     for node in ast.walk(ast.parse(source)):
         # a name used only in an annotation is not in the symbol table (annotations are
-        # not evaluated), but it is used
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            used.add(node.id)
+        # not evaluated), but it is used. Only annotations: counting every name in the
+        # file took a local that hides an import (`faces = [...]`) for a use of it.
+        notes = [getattr(node, "annotation", None), getattr(node, "returns", None)]
+        for note in notes:
+            if isinstance(note, ast.AST):
+                used |= {n.id for n in ast.walk(note) if isinstance(n, ast.Name)}
         # a name listed in __all__ is imported to be passed on
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
             used |= {e.value for e in getattr(node.value, "elts", []) if isinstance(e, ast.Constant)}
@@ -86,6 +89,16 @@ def test_the_check_finds_a_missing_name(tmp_path):
                  encoding="utf-8")
     assert undefined_names(p) == ["gone", "helper"]
     assert unused_imports(p) == ["json"]
+
+
+def test_an_import_hidden_by_a_local_name_is_unused(tmp_path):
+    """An import a function shadows with a local of the same name is not used by it; a
+    name used only in an annotation is."""
+    p = tmp_path / "m.py"
+    p.write_text("from __future__ import annotations\n\nimport os\nimport shutil\nimport sys\n\n\n"
+                 "def f(a: os.PathLike) -> sys.int_info:\n    shutil = [a]\n    return shutil\n",
+                 encoding="utf-8")
+    assert unused_imports(p) == ["shutil"]
 
 
 @pytest.mark.parametrize("path", MODULES, ids=lambda p: str(p.relative_to(APP)).replace("\\", "/"))

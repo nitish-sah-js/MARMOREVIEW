@@ -32,7 +32,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 MARBLES = BACKEND.parent / "samples" / "marbles"
 BENCH_NAMES = ("bench tile A", "bench tile B", "bench tile C")
 
-# Server log lines (main.py / scan.py / objects.py) -> stage times in seconds.
+# Server log lines (api/rooms.py / services/scanning.py / scan.py / objects.py) -> stage times in seconds.
 _PATTERNS = {
     "geometry": re.compile(r"geometry (\w+) via \S+ in ([\d.]+)s"),
     "label": re.compile(r"labels (\w+) via \S+ in ([\d.]+)s"),

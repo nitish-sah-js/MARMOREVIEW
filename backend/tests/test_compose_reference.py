@@ -1,10 +1,10 @@
 """The room view's reference renders: the real compose must not change by accident.
 
 `tests/reference/*.png` (`render_cases.py`) guard the scan and `render.py`, but they
-draw each scene with a loop of their own and never call `main.compose`. What only the
+draw each scene with a loop of their own and never call `api.compose.compose`. What only the
 compose does is not in them: the walls' one frame, the room's scale, a clad object's
 faces and their light, the parts of a split surface, the order surfaces are drawn in.
-A change to `main.py` that moved a pixel there passed every reference test.
+A change to the compose that moved a pixel there passed every reference test.
 
 These cases go through the API (`POST /api/rooms/{id}/compose`) on ray-cast scenes with
 the true labels and points (no model, no GPU), and compare the composited image, as it

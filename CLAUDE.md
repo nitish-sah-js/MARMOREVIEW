@@ -80,7 +80,8 @@ Three layers, each using only the ones below it (`tests/test_layers.py` holds th
   the sellers' libraries, the admin's views of them), `rooms.py` (upload, scan, a room's
   surfaces and splits), `editor.py` (segment, loops, the edge, `/api/render`), `compose.py`
   (the room view), `admin_rooms.py` (the admin's rooms and the benchmark), `files.py`
-  (`/files`, health). An endpoint reads the request, checks the owner, calls a service.
+  (`/files`, health). An endpoint reads the request, checks the owner, calls a service
+  (a service may refuse with the status the endpoint answers: `find_room` 404, `ok_scan` 409).
 - `app/services/` the room logic the endpoints share, lifted out of the old `main.py`:
   `scanning.py` (the upload's models, `find_room`, `ok_scan`), `geometry_cache.py` (the
   depth points, the floor, the walls' frame), `scaling.py` (the room's one scale),
@@ -762,7 +763,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `test_compose_reference.py` drives the real `POST .../compose` on four ray-cast rooms
   (three layers, a split wall, a clad box, a measured room) and compares pixel by pixel:
   `tests/reference/*.png` never call `api.compose.compose` (`render_cases.py` has a loop of its
-  own, with `main`'s render order and helpers imported). `test_routes_fixture.py` keeps
+  own, with `services/drawing.py`'s render order and helpers imported). `test_routes_fixture.py` keeps
   `frontend/src/__fixtures__/routes.json` true, and the browser's `apiContract.test.ts`
   checks every call against it (a PUT sent to a PATCH route was a live 405);
   `apiMethods.test.ts` / `apiErrors.test.ts` / `errorBoundary.test.tsx` pin the method,
@@ -770,6 +771,13 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   reads every `scripts/*.py` (without running it) and fails when a script imports a name
   the app no longer has. `test_tenancy.py`'s session guard probes every method of every
   seller and admin route and fails if it finds fewer than 21.
+  `test_names.py` reads every module under `app/` with `symtable` and fails on a name no
+  statement binds (there is no linter, and a moved helper would fail only when its line ran);
+  in `app/api`, `app/services`, `errors.py` and `products.py` it also fails on an unused import
+  (one hidden by a local of the same name too). `test_layers.py` holds the layers: a service
+  never imports `app/api` or `app.main`, the pipeline never imports `fastapi`. `test_errors.py`
+  pins the one handler: an unplanned exception is logged and answered 500 `{detail}`, an
+  `HTTPException` and a 422 are as they were.
 - **The real rooms are the acceptance.** `scripts/diagnose_top.py --room <id>
   --marble <id> --matrix` measures the sharpness (against the slab's own
   texture), the edge's straightness, the band's height and the top/band

@@ -14,8 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import auth, schemas, storage, training
 from ..models import Room, session, User
-from ..pipeline import (band, countertop, coverage, geometry, labels, layout, partition, roomscale, scan,
-                        slab_edge)
+from ..pipeline import countertop, coverage, geometry, labels, layout, partition, roomscale, scan, slab_edge
 from ..products import PRODUCT_SURFACE
 from ..services import cladding, drawing, geometry_cache, scaling, scanning, selections
 

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import auth, schemas, storage
 from ..models import User
-from ..pipeline import (band, config, countertop, coverage, faces, intrinsic, labels, level, roomscale, straighten)
+from ..pipeline import band, config, countertop, coverage, intrinsic, labels, level, roomscale, straighten
 from ..pipeline.render import render_surface
 from ..products import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, PRODUCT_SURFACE,
                         product_texture)

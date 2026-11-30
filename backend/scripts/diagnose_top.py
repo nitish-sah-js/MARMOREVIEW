@@ -34,6 +34,12 @@ from sqlmodel import select
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
+import logging  # noqa: E402
+
+# The app's own log lines (the timings, which model ran): the server sets this in app/main.py,
+# and a script that does not import the server has to say it itself.
+logging.basicConfig(level=logging.INFO)
+
 from app import models, storage  # noqa: E402
 from app.services.geometry_cache import room_geometry  # noqa: E402
 from app.pipeline import countertop, depth, intrinsic, render, scan, sharpness, straighten  # noqa: E402

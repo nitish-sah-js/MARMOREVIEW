@@ -12,25 +12,41 @@
 
 ## Status (2026-11-30)
 
-- **Phase 0 done** (Tasks 1-2), **Phase 1 done** (Tasks 3-6). Nothing is committed: the
-  working tree held about 140 uncommitted files on `main` when execution began, so a
-  commit of any touched file would have swept that work in. Every change is in the
-  working tree beside it.
-- **Phase 2 onward is blocked on a baseline commit of that uncommitted work.** Moving
-  1,679 lines of `main.py` with no commit to return to is not safe, and the plan's
-  "one commit per move" cannot be met without it.
+- **Phases 0, 1 and 2 are done**, on branch `project-structure` (`main` is untouched,
+  nothing is pushed). Phase 3 (frontend) and Phase 4 (dead code, naming, the document)
+  are not started.
+- The work that was uncommitted on `main` is the first commit of the branch
+  (`baseline: the work in progress as it stood on 2026-11-30`); `fall_image/` was left out.
+- Phase 2 result: `main.py` 1,679 lines to 96. Full suite 588 passed, 8 skipped, 2 xfailed
+  (504 before the plan); the reference images match; two real rooms render byte-identical
+  before and after (18 of 18 files); the isolation audit over real HTTP holds; the route
+  set is unchanged.
 - Rulings made while executing:
   - The compose references live in `tests/reference_compose/`, not `tests/reference/compose/`:
     `scripts/freeze_reference.py` treats every folder under `tests/reference/` as a variant.
   - `ErrorBoundary` takes an optional `onReload` (default: reload the page), so its
     button can be tested without replacing `window.location`.
+  - Task 6's "prove it bites" is a permanent test (`test_a_name_the_app_does_not_have_is_found`)
+    instead of a temporary rename in `main.py`.
+  - The request models are at `app/schemas.py`, not `app/api/schemas.py`: `save_clad` takes
+    one, and a service may not import the endpoints (`tests/test_layers.py`).
+  - The service modules are `scanning`, `scaling`, `selections`, `drawing`, `cladding`
+    (the plan said `room_scan`, `scale`, `selection`, `compose`, `clad`): each of those
+    is a local variable name in the endpoints, and `compose` is an endpoint.
+  - Moved helpers are called through their module (`drawing.covered(...)`), not imported
+    by name: `covered`, `parts`, `edits` are local names where they are used.
+  - `_get_room` is `scanning.find_room`: an endpoint is already named `get_room`.
+  - The catalogue's own `/api/admin/*` routes stay in `api/catalogue.py` with the helpers
+    they share; the admin's rooms and benchmark are `api/admin_rooms.py`.
+  - Two things the plan did not have: `tests/test_names.py` (no linter exists; a moved
+    helper would fail only when its line ran), and the per-commit gate was the structural
+    tests plus the pixel tests, with the full suite at each task's end.
   - The 405 was confirmed against a running server with `curl` (`PUT` 405, `PATCH` 200
     on both routes). The browser click-through of Task 1 Step 5 is still owed: no test
     browser was connected.
-  - Task 6's "prove it bites" is a permanent test (`test_a_name_the_app_does_not_have_is_found`)
-    instead of a temporary rename in `main.py`.
-  - `tests/test_api.py`'s `client` fixture imports `_texture` from `app.main`: one more
-    name for Task 7 to retarget.
+  - The fresh review of Phase 2 found no critical or important defect; its four minor
+    findings are fixed (the diagnostic scripts set up logging themselves, four imports
+    hidden by a local name are gone and the name check now sees that case, stale comments).
 
 ## Global Constraints
 
