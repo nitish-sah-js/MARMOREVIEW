@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Marble, Surface } from "../api";
 import { useOwnTile } from "../hooks/useOwnTile";
+import { ErrorNote } from "./ErrorNote";
+import { PhotoInput } from "./PhotoInput";
 
 const PRESETS: [number, number][] = [
   [300, 600],
@@ -44,17 +46,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
       <p className="hint">Photograph one tile straight on, then tell us its real size.</p>
       <label className="drop">
         {preview ? <img src={preview} alt="Your tile" /> : <span>Choose tile photo</span>}
-        <input
-          type="file"
-          accept="image/*"
-          onChange={(e) => {
-            const chosen = e.target.files?.[0] ?? null;
-            // The browser would put the file back into the input on a reload;
-            // the preview comes from the state, so the input can be emptied.
-            e.target.value = "";
-            setFile(chosen);
-          }}
-        />
+        <PhotoInput onFile={(chosen) => setFile(chosen ?? null)} />
       </label>
       <div className="presets">
         {PRESETS.map(([w, h]) => (
@@ -89,7 +81,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
         ))}
       </div>
       {!sizeOk && <p className="hint warn">Enter a size between {MIN_MM} and {MAX_MM} mm.</p>}
-      {error && <p className="error">{error}</p>}
+      <ErrorNote message={error} />
       <div className="row actions">
         <button type="button" className="ghost" onClick={onCancel}>
           Cancel

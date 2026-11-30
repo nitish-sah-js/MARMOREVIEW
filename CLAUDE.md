@@ -506,7 +506,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   and the sections they set, plus the photo's own `source_px_per_mm`. It is
   captured as the sellers work (`seller_training.py`), never fails a request,
   and only the admin sees it.
-- A chosen photo is taken out of the file input (`e.target.value = ""` after
+- A chosen photo is taken out of the file input (`components/PhotoInput.tsx` does it for
+  every photo input: `e.target.value = ""` after
   reading it), so the same file can be picked again.
 - Scan files (`storage/scans/{room_id}/`) are written atomically (temp + `os.replace`,
   `scan.json` last); hold `scan.room_lock(room_id)` around any load-modify-save.

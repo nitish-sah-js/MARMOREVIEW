@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAuth } from "../auth";
 import { useProfile } from "../hooks/useProfile";
+import { ErrorNote } from "./ErrorNote";
 
 /** The signed-in seller's own profile: the name, the shop's name, the password
  *  and the way out. */
@@ -61,7 +62,7 @@ export function ProfilePanel() {
       </button>
 
       {message && <p className="hint">{message}</p>}
-      {error && <p className="error">{error}</p>}
+      <ErrorNote message={error} />
       <button className="ghost small" type="button" onClick={() => void logout()}>
         Sign out
       </button>

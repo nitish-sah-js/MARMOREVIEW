@@ -13,6 +13,7 @@ import { Login } from "./pages/Login";
 import { RoomView } from "./pages/RoomView";
 import { SellerConsole } from "./pages/SellerConsole";
 import { Visualize } from "./pages/Visualize";
+import { ErrorNote } from "./components/ErrorNote";
 
 /**
  * The app: which page is shown and what it is shown with. Its state is one reducer
@@ -49,7 +50,7 @@ export function App() {
     <>
       <TopBar page={page} user={user} />
       <main>
-        {error && <p className="error">{error}</p>}
+        <ErrorNote message={error} />
         {page === "login" && (
           <Login
             onDone={() => {

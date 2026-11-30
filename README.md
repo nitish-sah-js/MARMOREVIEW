@@ -660,7 +660,7 @@ backend/scripts/make_scenes.py   renders samples/rooms/scene_*.jpg
 backend/scripts/make_parity.py  the backend's maths as fixtures for the browser's tests
 frontend/src/pages/              Catalogue (the customer's own tiles), RoomView (result, split mode, room link),
                                  Visualize (manual editor), Login, SellerConsole, Admin
-frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm, EdgeProfilePreview, ProfilePanel, BenchmarkButton, ErrorBoundary (the page a failed render falls back to)
+frontend/src/components/         CanvasEditor (loops, points, edge line, quad), SplitEditor (draggable lines), BeforeAfter, SurfaceChips, AdjustPanel, OwnTileForm, EdgeProfilePreview, ProfilePanel, BenchmarkButton, TopBar, ErrorBoundary (the page a failed render falls back to), ErrorNote (the line that says what went wrong), PhotoInput (a photo input that lets the same file be chosen again)
 frontend/src/auth.tsx            the signed-in account (the session is an httpOnly cookie)
 frontend/src/App.tsx              the app: which page is shown, and with what (it only renders)
 frontend/src/lib/shell.ts        the app's own state as one reducer: page, pick, open room, editor

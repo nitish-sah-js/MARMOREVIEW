@@ -5,6 +5,8 @@ import { tileLink } from "../lib/restore";
 import { EDGE_PROFILES } from "../lib/edgeProfiles";
 import { DeleteCross } from "../components/DeleteCross";
 import { useSellerConsole, SURFACES, OVERHANG_PRESETS, MIN_THICKNESS_MM, MAX_THICKNESS_MM, MIN_OVERHANG_MM, MAX_OVERHANG_MM, MM_INPUT_STEP, THICKNESS_PRESETS, FILTERS, type Props } from "../hooks/useSellerConsole";
+import { ErrorNote } from "../components/ErrorNote";
+import { PhotoInput } from "../components/PhotoInput";
 
 /** Seller side (at #seller): the seller's own catalogue and their own tile library.
  *  Nobody else sees them - not another seller, not a visitor. */
@@ -79,18 +81,7 @@ export function SellerConsole(props: Props) {
           ) : (
             <span>Choose slab photo</span>
           )}
-          <input
-            type="file"
-            accept="image/*"
-            onChange={(e) => {
-              const chosen = e.target.files?.[0] ?? null;
-              // The browser would put the file back into the input on a reload;
-              // the preview comes from the state, so the input can be emptied.
-              e.target.value = "";
-              setFile(chosen);
-            }}
-            disabled={mode === "publish"}
-          />
+          <PhotoInput onFile={(chosen) => setFile(chosen ?? null)} disabled={mode === "publish"} />
         </label>
         <label>
           Name
@@ -243,7 +234,7 @@ export function SellerConsole(props: Props) {
             <EdgeProfilePreview thicknessMm={thicknessMm()} overhangMm={overhangMm()} profile={profile} />
           </div>
         )}
-        {error && <p className="error">{error}</p>}
+        <ErrorNote message={error} />
         {mode === "add" ? (
           <div className="shop-actions">
             <button className="primary" disabled={!canSave || busy}>

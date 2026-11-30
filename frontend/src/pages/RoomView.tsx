@@ -7,6 +7,8 @@ import { SurfaceChips } from "../components/SurfaceChips";
 import { MAX_LINES, partsAfterAdd, partsAfterRemove } from "../lib/partition";
 import { KINDS } from "./Catalogue";
 import { useRoomView, type Props, TEXT, ORDER, productEdge } from "../hooks/useRoomView";
+import { ErrorNote } from "../components/ErrorNote";
+import { PhotoInput } from "../components/PhotoInput";
 
 /** Customer result screen: one room photo, the picked tiles laid automatically. */
 export function RoomView(props: Props) {
@@ -70,17 +72,11 @@ export function RoomView(props: Props) {
   const photoInputs = (
     <div className="photo-buttons">
       <label className="button primary only-touch">
-        <input type="file" accept="image/*" capture="environment" disabled={scanning} onChange={(e) => {
-          onPhoto(e.target.files?.[0]);
-          e.target.value = "";
-        }} />
+        <PhotoInput capture="environment" disabled={scanning} onFile={onPhoto} />
         Take a photo
       </label>
       <label className="button primary-outline">
-        <input type="file" accept="image/*" disabled={scanning} onChange={(e) => {
-          onPhoto(e.target.files?.[0]);
-          e.target.value = "";
-        }} />
+        <PhotoInput disabled={scanning} onFile={onPhoto} />
         Upload a photo
       </label>
     </div>
@@ -106,7 +102,7 @@ export function RoomView(props: Props) {
         </p>
         {photoInputs}
         <p className="hint">Tip: stand in a corner and hold the camera level, so more of the room is in view.</p>
-        {error && <p className="error">{error}</p>}
+        <ErrorNote message={error} />
       </div>
     );
   }
@@ -334,7 +330,7 @@ export function RoomView(props: Props) {
                 </button>
               </div>
             )}
-            {splitError && <p className="error">{splitError}</p>}
+            <ErrorNote message={splitError} />
             <button className="primary small" onClick={() => {
               setSplitting(false);
               setSelectedPart(null);
@@ -424,10 +420,7 @@ export function RoomView(props: Props) {
               Fix a surface
             </button>
             <label className="button ghost small">
-              <input type="file" accept="image/*" disabled={scanning} onChange={(e) => {
-                onPhoto(e.target.files?.[0]);
-                e.target.value = "";
-              }} />
+              <PhotoInput disabled={scanning} onFile={onPhoto} />
               New photo
             </label>
           </div>

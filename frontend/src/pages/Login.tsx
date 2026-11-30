@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ApiError } from "../api";
 import { useAuth } from "../auth";
+import { ErrorNote } from "../components/ErrorNote";
 
 /** Signing in and signing up. A seller account is active at once; the admin can
  *  deactivate it later. */
@@ -63,7 +64,7 @@ export function Login({ onDone }: { onDone: () => void }) {
         />
       </label>
       {mode === "signup" && <p className="hint">At least 10 characters.</p>}
-      {error && <p className="error">{error}</p>}
+      <ErrorNote message={error} />
       <div className="row actions">
         <button className="primary" disabled={busy || !email.trim() || !password}>
           {busy ? "…" : mode === "login" ? "Sign in" : "Create the account"}

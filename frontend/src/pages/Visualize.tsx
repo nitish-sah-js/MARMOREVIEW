@@ -2,6 +2,8 @@ import { type Layout, type Surface } from "../api";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { CanvasEditor, type LoopShape } from "../components/CanvasEditor";
 import { useVisualize, DOT_MIN, DOT_MAX, TOOLS, SHAPE_HINTS, TOOL_HINTS, type Props } from "../hooks/useVisualize";
+import { ErrorNote } from "../components/ErrorNote";
+import { PhotoInput } from "../components/PhotoInput";
 
 /** Customer side: upload a room, tap the surface, pick a marble, see it installed. */
 export function Visualize(props: Props) {
@@ -79,7 +81,7 @@ export function Visualize(props: Props) {
               <br />
               Take it standing, phone held level, with the floor or wall clearly visible.
             </span>
-            <input type="file" accept="image/*" onChange={(e) => onRoomFile(e.target.files?.[0])} />
+            <PhotoInput onFile={onRoomFile} />
           </label>
         ) : (
           <>
@@ -104,7 +106,7 @@ export function Visualize(props: Props) {
               {!fixMode && (
                 <label className="ghost small button">
                   New photo
-                  <input type="file" accept="image/*" hidden onChange={(e) => onRoomFile(e.target.files?.[0])} />
+                  <PhotoInput hidden onFile={onRoomFile} />
                 </label>
               )}
             </div>
@@ -155,7 +157,7 @@ export function Visualize(props: Props) {
                         : "The white lines show where the tile joints will go: drag the yellow corners until they run parallel to real lines (old joints, wall base).",
                     ].filter(Boolean).join(" ")}
             </p>
-            {error && <p className="error">{error}</p>}
+            <ErrorNote message={error} />
           </>
         )}
       </section>

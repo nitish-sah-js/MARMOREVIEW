@@ -1,5 +1,6 @@
 import { DeleteCross } from "../components/DeleteCross";
 import { useAdmin } from "../hooks/useAdmin";
+import { ErrorNote } from "../components/ErrorNote";
 
 /** The admin's view: every seller, everything they uploaded, everything they
  *  changed, and the training corpus it all goes into.
@@ -32,7 +33,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
 
   return (
     <div className="admin">
-      {error && <p className="error">{error}</p>}
+      <ErrorNote message={error} />
 
       <section className="panel">
         <div className="section-head">
