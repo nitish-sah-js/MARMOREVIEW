@@ -30,7 +30,7 @@ User-facing docs, setup and API are in README.md – read it first.
   `cd backend && .venv/Scripts/python scripts/rescan_rooms.py` (a dry run) / `--run`.
 - The countertop on real rooms, before/after and every slab setting, as images and numbers:
   `cd backend && .venv/Scripts/python scripts/countertop_acceptance.py --marble <id> --rooms <ids> --out <dir>`.
-- The rim around objects in the room view, off and on, on real rooms (through `main.compose`, no
+- The rim around objects in the room view, off and on, on real rooms (through `api.compose.compose`, no
   model; the number is the old surface left in the ring, the crops `<room>-<n>-off/on.png` are the
   acceptance; each render it makes is deleted again): `cd backend && .venv/Scripts/python
   scripts/band_acceptance.py --rooms <ids> --marble <wall product id> [--floor-marble <id>] --out <dir>`.
@@ -66,7 +66,7 @@ User-facing docs, setup and API are in README.md – read it first.
 - Route fixture (after adding, removing or changing a route; the browser's
   `apiContract.test.ts` checks every `api.ts` call against it):
   `cd backend && FREEZE_ROUTES=1 .venv/Scripts/python -m pytest -q tests/test_routes_fixture.py`
-- The room view's reference images (after a deliberate change to what `main.compose`
+- The room view's reference images (after a deliberate change to what `api.compose.compose`
   draws; `tests/reference_compose/*.png`):
   `cd backend && FREEZE_COMPOSE=1 .venv/Scripts/python -m pytest -q -p no:warnings tests/test_compose_reference.py`
 - Setup: backend `cd backend && uv venv --python 3.12 .venv && uv pip install --python .venv -r requirements.txt`
@@ -75,7 +75,27 @@ User-facing docs, setup and API are in README.md – read it first.
 - Frontend dev: `cd frontend && npm run dev` (port 5173, proxies `/api` and `/files`)
 
 ## Architecture in one pass
-`main.py` endpoints -> the accounts and the catalogues -> `pipeline/`:
+Three layers, each using only the ones below it (`tests/test_layers.py` holds that):
+- `app/api/` the endpoints, one router per subject: `accounts.py`, `catalogue.py` (the products,
+  the sellers' libraries, the admin's views of them), `rooms.py` (upload, scan, a room's
+  surfaces and splits), `editor.py` (segment, loops, the edge, `/api/render`), `compose.py`
+  (the room view), `admin_rooms.py` (the admin's rooms and the benchmark), `files.py`
+  (`/files`, health). An endpoint reads the request, checks the owner, calls a service.
+- `app/services/` the room logic the endpoints share, lifted out of the old `main.py`:
+  `scanning.py` (the upload's models, `find_room`, `ok_scan`), `geometry_cache.py` (the
+  depth points, the floor, the walls' frame), `scaling.py` (the room's one scale),
+  `selections.py` (masks, their records, what an edit added and cut), `drawing.py` (the
+  render order, a split's parts, what a surface may not tile, a hand-drawn worktop's
+  faces), `cladding.py` (a clad object's faces and light). A service never imports `app/api`.
+- `app/pipeline/` the vision and the render: arrays in, arrays out, no request.
+`main.py` is the app only (middleware, the error handler of `errors.py`, the models'
+warm-up, the routers, the static mount last). `schemas.py` holds the request bodies and
+`products.py` what a product may be (limits, defaults, the texture cache): both are used
+by more than one layer. A helper used from another module has no leading underscore;
+one that is also a common local name (`covered`, `parts`) is called through its module
+(`drawing.covered(...)`).
+
+The modules, from the endpoints down to `pipeline/`:
 - `auth.py` who is asking: the passwords (PBKDF2 from the standard library), the
   sessions (an opaque token in an httpOnly cookie; only its hash is in the
   database) and the ownership checks (`can_see_marble`, `owned_marble`,
@@ -154,13 +174,13 @@ User-facing docs, setup and API are in README.md – read it first.
   detail and lays it on the tile's tone, `new + (photo - old) * gain`, where `old` / `new` are the
   Gaussian local means of the photo / the render over `sure` (`SIGMA_PX`, the wide reach where little
   tile is near), `gain` = the tones' ratio, bounded by `GAIN_MAX`. It is the last step of
-  `main.compose` (after every surface is drawn, `tiled` and the laid kinds' `codes` known; only
+  `api.compose.compose` (after every surface is drawn, `tiled` and the laid kinds' `codes` known; only
   with `MARBLE_BAND=on`) and touches no alpha. `codes` is by kind, so an unlaid wall or split part
   beside a laid one, within reach, can be re-toned too (known, left). A bare surface or an unlaid worktop has no sure tile near it and keeps its photo;
   a clad object's faces are not in `codes`. The editor's `/api/render` does not run it.
 - `countertop.py` **the one place a worktop is drawn** (`render_worktop`): its top and
   all its faces as one slab (`SlabSpec`: thickness, overhang, profile). Used by
-  `main.compose`, the editor's `/api/render`, `tests/render_cases.py` (the reference
+  `api.compose.compose`, the editor's `/api/render`, `tests/render_cases.py` (the reference
   images) and `scripts/diagnose_top.py`, so they cannot drift apart. The faces are not
   straightened (it snapped a thicker band back onto the photo's edge); the top is, and
   within `SEAM_STRIP_PX` above a face's seam it keeps its own outline (else the photo's
@@ -203,7 +223,7 @@ User-facing docs, setup and API are in README.md – read it first.
   boundary was the depth grid's own ragged line) the front face's edge is redrawn straight on the
   photo's own line (`_straighten_hidden_edges`, `straighten_alpha`).
 - `level.py` **one frame for a room's walls**, computed when the room is drawn (nothing stored, so
-  nothing stale), used by `main.compose` (`geometry_cache.wall_frames`, cached by the scan's and the points' mtime).
+  nothing stale), used by `api.compose.compose` (`geometry_cache.wall_frames`, cached by the scan's and the points' mtime).
   Without the room's points or its floor a wall is drawn as saved.
   - `wall_planes`: every plain wall's plane, fitted to the room's points under it and **held
     upright** by gravity (`_upright`; the floor refitted by `geometry_cache.room_down`). A free fit leans a
@@ -228,7 +248,7 @@ User-facing docs, setup and API are in README.md – read it first.
   (`roomscale.measure`: the quad's top and bottom edge on the surface's plane - a wall's the
   upright plane it is drawn on, the floor's the room's one floor) and the scale becomes typed /
   measured. A width nobody typed (the field's own estimate, rounded to 10 cm) is not used: the
-  surface is stored at the room's measure. `main.compose` draws the room through
+  surface is stored at the room's measure. `api.compose.compose` draws the room through
   `roomscale.scaled_scan` / `scaled_frames` / `scaled_geometry`: **the one place the scale enters
   the room view**, so no kind of surface can be left out (walls ignored a typed width, a slab's
   face and thickness too, the floor took it - one room, three scales). The editor's preview
@@ -535,7 +555,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   "Fix a surface" goes straight to the floor (there is only ever one). For walls and
   countertops it **always asks** (the chooser, also with a single wall): a surface's chip
   redraws it, "Add a missing wall" appends one, the cross beside a chip removes it after
-  `window.confirm` (`DELETE /api/rooms/{id}/scan/surfaces/{sid}`, `main.remove_scan_surface`:
+  `window.confirm` (`DELETE /api/rooms/{id}/scan/surfaces/{sid}`, `api.rooms.remove_scan_surface`:
   a clad object's faces and a countertop's front faces go with it; logged in
   `training/{room}/removed/`). With one wall the button used to replace it without asking,
   so a second wall could not be added. Two walls the scan found as one: remove it, then
@@ -741,7 +761,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - **The structure's nets** (they exist so files can be moved safely):
   `test_compose_reference.py` drives the real `POST .../compose` on four ray-cast rooms
   (three layers, a split wall, a clad box, a measured room) and compares pixel by pixel:
-  `tests/reference/*.png` never call `main.compose` (`render_cases.py` has a loop of its
+  `tests/reference/*.png` never call `api.compose.compose` (`render_cases.py` has a loop of its
   own, with `main`'s render order and helpers imported). `test_routes_fixture.py` keeps
   `frontend/src/__fixtures__/routes.json` true, and the browser's `apiContract.test.ts`
   checks every call against it (a PUT sent to a PATCH route was a live 405);
@@ -757,7 +777,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   results are in `docs/e1-sharpness.md` (what makes the countertop soft) and
   `docs/acceptance-countertop.md` (the acceptance). The side by side with a
   reference island is a **human** check: the numbers cannot judge it.
-- `/files/{kind}/{name}` is a route (`main.py`), not a static mount. The API
+- `/files/{kind}/{name}` is a route (`api/files.py`), not a static mount. The API
   fixtures monkeypatch `storage.ROOT` to `tmp_path`: check the files on disk
   (`storage.root() / "tiles" / ...`) when a test is about what was written.
 - For UI checks there is no committed browser driver; headless Edge via
@@ -768,7 +788,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 ## Gotchas
 - Python `Path.read_text()` defaults to cp1252 here; pass `encoding="utf-8"` (the
   README contains non-ASCII characters).
-- **`main.py` has an endpoint named `render`** (`POST /api/render`), so the
+- **`api/editor.py` has an endpoint named `render`** (`POST /api/render`), so the
   `render` *module* cannot be imported under that name: import the functions
   (`from .pipeline.render import edge_lighting, local_scale, render_surface`).
 - `backend/storage/` (database, uploads, renders, geometry cache) is gitignored dev
@@ -821,7 +841,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   along its seam (a lens-bent end) and clips both arms at their corner.
 - **Two kinds of millimetres.** Everything fitted or stored from the depth model is in the model's
   mm (points, `scan.json`, `ScanSurface.edge`, the scan block's `width_mm`); products and what the
-  customer reads or types are real mm; `Room.scale` converts, in `main.compose`, `/api/render`
+  customer reads or types are real mm; `Room.scale` converts, in `api.compose.compose`, `/api/render`
   and `selections.selection_block` only. Never fit on scaled points, and never draw a surface from the scan
   without `roomscale.scaled_scan`. The diagnostic scripts (`countertop_acceptance.py`,
   `clad_acceptance.py`, `diagnose_top.py`, the benchmark) work in the model's mm: a room a

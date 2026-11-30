@@ -601,10 +601,24 @@ cannot be loaded on the GPU stays on the CPU until the server restarts.
 ## Project layout
 ```
 backend/app/__init__.py          the settings file (.env.local), read before any module
-backend/app/main.py              FastAPI endpoints, serves /files and frontend/dist
-backend/app/accounts.py          the accounts: signup, login, logout, the profile
+backend/app/main.py              the app only: middleware, error handler, model warm-up, routers, frontend/dist
+backend/app/errors.py            the one answer to an error nobody planned for (logged, 500 {detail})
+backend/app/schemas.py           the request bodies of the room endpoints
+backend/app/products.py          what a product may be: finishes, surfaces, the slab edge's limits, the texture cache
+backend/app/api/accounts.py      the accounts: signup, login, logout, the profile
 backend/app/auth.py              passwords, sessions, and who may see what
-backend/app/catalogue.py         the catalogues: the sellers' products, libraries, the admin's views
+backend/app/api/catalogue.py     the catalogues: the sellers' products, libraries, the admin's views
+backend/app/api/rooms.py         a room: upload, scan, the surfaces a customer adds, splits or removes
+backend/app/api/editor.py        the manual editor: segment, loops, the edge, and its preview (/api/render)
+backend/app/api/compose.py       the room view: every chosen surface drawn with its tile
+backend/app/api/admin_rooms.py   the admin's rooms and the real-room benchmark
+backend/app/api/files.py         /files (who may have a file) and the health check
+backend/app/services/scanning.py the upload's models; finding a room and its scan again
+backend/app/services/geometry_cache.py  the depth points, the floor and the walls' frame, cached
+backend/app/services/scaling.py  the room's one scale, as the endpoints use it
+backend/app/services/selections.py  the editor's masks, their records, what an edit added and cut
+backend/app/services/drawing.py  what the room view and the preview draw with (order, parts, a worktop's faces)
+backend/app/services/cladding.py a clad object: its faces, their grid and their light
 backend/app/seller_training.py   the sellers' training corpus (uploads, revisions, edits)
 backend/app/models.py            SQLModel tables (Marble, SavedTile, Event, Room, User, AuthSession) + tiny SQLite migration
 backend/app/storage.py           local file storage under backend/storage (a BlobStore, so it can move to a bucket)
