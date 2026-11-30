@@ -12,8 +12,8 @@
 
 ## Status (2026-11-30)
 
-- **All five phases are done**, on branch `project-structure` (`main` is untouched,
-  nothing is pushed). What is left is the owner's merge.
+- **All five phases are done and merged into `main`** (a fast-forward from branch
+  `project-structure`, on the owner's word, 2026-12-01). Nothing is pushed.
 - Phase 4 result: `docs/PROJECT.md` is the one page (227 lines), kept true by
   `backend/tests/test_project_doc.py`; the README's layout section points at it. One-off
   reports (`vulture` over `backend/app`, `knip` over `frontend/src`, neither installed in
