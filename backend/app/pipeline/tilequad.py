@@ -8,6 +8,9 @@ page, and that would change the stone's real colour.
 """
 from __future__ import annotations
 
+import uuid
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 
@@ -22,6 +25,16 @@ PREVIEW_SIDE = 1024
 # The quad is drawn in by this much of itself: a sliver of table at the edge is worse
 # than a sliver of tile lost.
 INSET = 0.003
+
+# A candidate must cover at least this much of the photo to be the tile...
+MIN_AREA_FRAC = 0.05
+# ...and one that covers this much is the whole photo: there is no background to remove.
+FULL_FRAC = 0.92
+# How well a mask must agree with the quadrilateral fitted to it (intersection over union).
+MIN_FILL = 0.88
+# An edge whose step from tile to background is wider than this (px, 10 % to 90 %) is
+# blurred. A starting value: set from real photos in docs/acceptance-tile-scan.md.
+BLUR_WARN_PX = 5.0
 
 # Corners a little outside the photo (a finger past the edge) are taken, then clipped.
 _SLACK = 0.02
@@ -111,3 +124,170 @@ def rectify(image_bgr: np.ndarray, corners, aspect: float, max_side: int, inset:
         flat = cv2.resize(flat, (max(1, round(out_w * scale)), max(1, round(out_h * scale))),
                           interpolation=cv2.INTER_AREA)
     return flat
+
+
+# ------------------------------------------------------------------ finding the tile
+
+
+def _crossing(a, b):
+    """Where two lines (point, direction) meet; None when they are parallel."""
+    (p, d), (q, e) = a, b
+    m = np.array([[d[0], -e[0]], [d[1], -e[1]]], np.float64)
+    if abs(np.linalg.det(m)) < 1e-9:
+        return None
+    s, _ = np.linalg.solve(m, np.asarray(q, np.float64) - np.asarray(p, np.float64))
+    return np.asarray(p, np.float64) + s * np.asarray(d, np.float64)
+
+
+def _agreement(mask: np.ndarray, quad: np.ndarray) -> float:
+    """Intersection over union of a mask and a filled quadrilateral."""
+    filled = np.zeros(mask.shape, np.uint8)
+    cv2.fillConvexPoly(filled, np.round(quad).astype(np.int32), 1)
+    filled = filled.astype(bool)
+    union = np.count_nonzero(mask | filled)
+    return np.count_nonzero(mask & filled) / union if union else 0.0
+
+
+def quad_from_mask(mask: np.ndarray):
+    """The four corners (pixels, tl tr br bl) of the quadrilateral a mask fills, or None.
+
+    The hull's outline is reduced to four points, then each side is fitted again as a line
+    through the outline's own points beside it: a model's mask has rounded corners, and the
+    corner is where two sides' lines cross, not where the outline turns. A mask that does
+    not fill the quadrilateral fitted to it (a disc, an L) has none."""
+    mask = np.asarray(mask, bool)
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    outline = max(contours, key=cv2.contourArea)
+    hull = cv2.convexHull(outline)
+    around = cv2.arcLength(hull, True)
+    rough = None
+    for eps in np.linspace(0.01, 0.08, 15):
+        approx = cv2.approxPolyDP(hull, eps * around, True)
+        if len(approx) == 4:
+            rough = approx.reshape(4, 2).astype(np.float64)
+            break
+    if rough is None:
+        return None
+    pts = outline.reshape(-1, 2).astype(np.float64)
+    lines = []
+    for i in range(4):
+        a, b = rough[i], rough[(i + 1) % 4]
+        length = np.linalg.norm(b - a)
+        if length < 1e-6:
+            return None
+        along = (b - a) / length
+        across = np.array([-along[1], along[0]])
+        t, off = (pts - a) @ along, np.abs((pts - a) @ across)
+        near = pts[(off < 0.02 * around) & (t > 0.15 * length) & (t < 0.85 * length)]
+        if len(near) < 8:
+            lines.append((a, along))
+            continue
+        vx, vy, x0, y0 = cv2.fitLine(near.astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+        lines.append((np.array([x0, y0]), np.array([vx, vy])))
+    corners = [_crossing(lines[i - 1], lines[i]) for i in range(4)]
+    if any(c is None for c in corners):
+        return None
+    quad = order_corners(np.array(corners))
+    if not _convex(quad) or _agreement(mask, quad) < MIN_FILL:
+        return None
+    return quad
+
+
+def edge_blur(image_bgr: np.ndarray, quad_px) -> float | None:
+    """How wide the step from the tile to its background is, in pixels (10 % to 90 %).
+
+    Read on the tile's own edge, never on its texture: a plain white tile is not blurred
+    because it has no pattern. None when the tile and its background are too alike to say."""
+    grey = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    quad = np.asarray(quad_px, np.float64)
+    centre = quad.mean(0)
+    offsets = np.arange(-12.0, 12.0 + 1e-9, 0.5)          # inside (-) to outside (+)
+    widths = []
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        along = (b - a) / max(float(np.linalg.norm(b - a)), 1e-9)
+        normal = np.array([-along[1], along[0]])
+        if np.dot(normal, centre - (a + b) / 2) > 0:         # point it outwards
+            normal = -normal
+        for f in np.linspace(0.2, 0.8, 24):
+            at = a + f * (b - a)
+            xs = (at[0] + offsets * normal[0]).astype(np.float32)[None, :]
+            ys = (at[1] + offsets * normal[1]).astype(np.float32)[None, :]
+            prof = cv2.remap(grey, xs, ys, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)[0]
+            lo, hi = float(prof[:4].mean()), float(prof[-4:].mean())
+            if abs(hi - lo) < 25:
+                continue
+            t = (prof - lo) / (hi - lo)
+            widths.append(float(np.count_nonzero((t > 0.1) & (t < 0.9))) * 0.5)
+    if len(widths) < 12:
+        return None
+    return float(np.median(widths))
+
+
+@dataclass(frozen=True)
+class TileFind:
+    """Where the tile is in a photo: its corners (normalised), whether one was found at all,
+    the proportions it seems to have (width / height), and how blurred its edge is."""
+
+    corners: np.ndarray
+    found: bool
+    aspect: float
+    blur_px: float | None
+
+    @property
+    def sharp(self) -> bool | None:
+        return None if self.blur_px is None else self.blur_px <= BLUR_WARN_PX
+
+
+def _whole(w: int, h: int) -> TileFind:
+    return TileFind(whole_photo(), False, w / h, None)
+
+
+def _candidates(image_bgr: np.ndarray, segmenter) -> list[np.ndarray]:
+    """The segmenter's masks for the thing at the photo's centre."""
+    h, w = image_bgr.shape[:2]
+    # a room's id must never match this: the segmenter caches its image by the key
+    key = f"tile-{uuid.uuid4().hex}"
+    centre = np.array([[w / 2.0, h / 2.0]])
+    predict = getattr(segmenter, "predict_points", None)
+    if predict is not None:
+        answer = predict(key, image_bgr, centre)
+        if answer:
+            masks, _ = answer[0]
+            return [np.asarray(m, bool) for m in masks]
+    if not hasattr(segmenter, "segment"):
+        return []
+    return [np.asarray(segmenter.segment(key, image_bgr, centre.tolist(), [1]), bool)]
+
+
+def _piece_at_centre(mask: np.ndarray) -> np.ndarray:
+    """The connected part of a mask under the photo's centre (empty if the centre is outside it)."""
+    h, w = mask.shape[:2]
+    _, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
+    label = labels[h // 2, w // 2]
+    return labels == label if label else np.zeros(mask.shape, bool)
+
+
+def find_tile(image_bgr: np.ndarray, segmenter) -> TileFind:
+    """Where the tile is in a seller's photo; the whole photo when no tile stands out."""
+    h, w = image_bgr.shape[:2]
+    best, best_fill = None, 0.0
+    for mask in _candidates(image_bgr, segmenter):
+        piece = _piece_at_centre(mask)
+        share = np.count_nonzero(piece) / piece.size
+        if share >= FULL_FRAC:                         # the photo is the tile
+            return _whole(w, h)
+        if share < MIN_AREA_FRAC:
+            continue
+        quad = quad_from_mask(piece)
+        if quad is None:
+            continue
+        fill = _agreement(piece, quad)
+        if fill > best_fill:                           # the candidate most like a quadrilateral
+            best, best_fill = quad, fill
+    if best is None:
+        return _whole(w, h)
+    aspect = geometry.rectangle_aspect(best, geometry.default_focal(w, h), w, h)
+    return TileFind(corners=best / [w, h], found=True, aspect=aspect, blur_px=edge_blur(image_bgr, best))

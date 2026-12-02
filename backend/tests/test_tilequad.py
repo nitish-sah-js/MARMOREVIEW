@@ -94,3 +94,94 @@ def test_corners_that_enclose_no_tile_are_refused():
 
 def test_the_whole_photo_is_a_valid_set_of_corners():
     assert np.allclose(tilequad.check_corners(tilequad.whole_photo().tolist()), tilequad.whole_photo())
+
+
+def true_mask(quad_px, size=(900, 1200)):
+    m = np.zeros(size, np.uint8)
+    cv2.fillConvexPoly(m, np.int32(quad_px), 1)
+    return m.astype(bool)
+
+
+class FakeSegmenter:
+    """Answers with the masks it was given, like SAM's three candidates."""
+    name = "fake"
+
+    def __init__(self, *masks):
+        self.masks, self.keys = masks, []
+
+    def predict_points(self, key, image, points):
+        self.keys.append(key)
+        return [(np.stack(self.masks), np.linspace(0.9, 0.5, len(self.masks)))]
+
+
+def test_the_corners_of_a_mask_are_where_its_sides_meet():
+    mask = true_mask(QUAD)
+    # a model's mask has round corners: the corner is still where the two sides' lines cross
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))
+    rounded = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, k).astype(bool)
+    quad = tilequad.quad_from_mask(rounded)
+    assert np.abs(quad - QUAD).max() < 2.5
+
+
+def test_a_mask_that_is_not_a_quadrilateral_has_no_corners():
+    blob = np.zeros((900, 1200), np.uint8)
+    cv2.circle(blob, (600, 450), 250, 1, -1)
+    assert tilequad.quad_from_mask(blob.astype(bool)) is None
+    assert tilequad.quad_from_mask(np.zeros((900, 1200), bool)) is None
+
+
+def test_the_tile_is_found_among_the_models_candidates():
+    table = np.zeros((900, 1200), bool)
+    table[100:800, 60:1150] = True          # the table the tile lies on: larger, also four-sided
+    table[400:800, 60:400] = False          # ...but an L, so it does not fill its own quad
+    vein = np.zeros((900, 1200), bool)
+    vein[400:440, 500:700] = True           # a part of the tile: too small
+    seg = FakeSegmenter(vein, true_mask(QUAD), table)
+    found = tilequad.find_tile(scene(QUAD), seg)
+    assert found.found is True
+    assert np.abs(found.corners * [1200, 900] - QUAD).max() < 3
+    assert 1.6 < found.aspect < 2.4          # the tile is 2 : 1; the focal is a guess
+    assert found.sharp is True
+
+
+def test_a_photo_that_is_all_tile_is_not_cropped():
+    everything = np.ones((900, 1200), bool)
+    found = tilequad.find_tile(scene(QUAD), FakeSegmenter(everything))
+    assert found.found is False
+    assert np.allclose(found.corners, tilequad.whole_photo())
+    assert found.blur_px is None
+
+
+def test_nothing_tile_like_means_the_whole_photo():
+    found = tilequad.find_tile(scene(QUAD), FakeSegmenter(np.zeros((900, 1200), bool)))
+    assert found.found is False and np.allclose(found.corners, tilequad.whole_photo())
+
+
+def test_two_photos_never_share_the_segmenters_cache_key():
+    seg = FakeSegmenter(true_mask(QUAD))
+    tilequad.find_tile(scene(QUAD), seg)
+    tilequad.find_tile(scene(QUAD), seg)
+    assert len(set(seg.keys)) == 2 and all(k.startswith("tile-") for k in seg.keys)
+
+
+def test_the_classic_segmenter_finds_a_plain_tile_on_a_dark_table():
+    from app.pipeline.segment import ClassicSegmenter
+
+    plain = np.full((200, 400, 3), 225, np.uint8)
+    found = tilequad.find_tile(scene(QUAD, background=(35, 40, 45), texture=plain), ClassicSegmenter())
+    assert found.found is True
+    assert np.abs(found.corners * [1200, 900] - QUAD).max() < 0.03 * 1500   # 3 % of the diagonal
+
+
+def test_blur_is_read_from_the_tiles_own_edge():
+    photo = scene(QUAD, background=(35, 40, 45))
+    sharp = tilequad.edge_blur(photo, QUAD)
+    soft = tilequad.edge_blur(cv2.GaussianBlur(photo, (0, 0), 2.0), QUAD)
+    blurred = tilequad.edge_blur(cv2.GaussianBlur(photo, (0, 0), 4.0), QUAD)
+    assert sharp < 3.0 < tilequad.BLUR_WARN_PX < blurred
+    assert sharp < soft < blurred
+
+
+def test_a_tile_the_colour_of_its_background_gives_no_reading():
+    grey = np.full((200, 400, 3), 128, np.uint8)
+    assert tilequad.edge_blur(scene(QUAD, background=(128, 128, 128), texture=grey), QUAD) is None
