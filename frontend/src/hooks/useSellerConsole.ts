@@ -96,6 +96,9 @@ export function useSellerConsole(props: Props) {
   }, [scanPreview]);
 
   function clearScan() {
+    // a detection still on its way belongs to the photo being left: its answer must not
+    // reopen the scanner over whatever the form does next
+    scan.close();
     setCorners(null);
     setScanPreview(null);
     setPhotoAspect(null);

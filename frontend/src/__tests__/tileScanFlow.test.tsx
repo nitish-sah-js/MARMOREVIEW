@@ -145,3 +145,26 @@ describe("SellerConsole: the tile scan", () => {
     expect(screen.getByRole("dialog", { name: "Scan a tile" })).toBeInTheDocument();
   });
 });
+
+describe("SellerConsole: a late answer", () => {
+  it("does not reopen the scanner after the tile was already saved", async () => {
+    let answer: () => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        calls.push({ url, method, body: init?.body });
+        if (method === "GET") return reply([]);
+        if (url === "/api/seller/tile-scan/detect") return new Promise<Response>((r) => (answer = () => r(reply(FOUND))));
+        return reply(product);
+      }),
+    );
+    render(<SellerConsole onChange={() => {}} />);
+    await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
+    await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
+    await waitFor(() => expect(posted("/api/marbles")).toBeDefined());
+    answer();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("dialog", { name: "Scan a tile" })).toBeNull();
+  });
+});

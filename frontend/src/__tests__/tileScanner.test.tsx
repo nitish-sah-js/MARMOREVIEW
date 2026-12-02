@@ -25,7 +25,7 @@ if (typeof window.PointerEvent === "undefined") {
 function scan(over: Partial<TileScan> = {}): TileScan {
   return {
     step: "adjust", photoUrl: "blob:photo", corners: CORNERS, found: true, sharp: true, error: null,
-    openCamera: vi.fn(), choose: vi.fn(async () => {}), offer: vi.fn(async () => {}), setCorners: vi.fn(),
+    openCamera: vi.fn(), choose: vi.fn(async () => {}), offer: vi.fn(async () => {}), shoot: vi.fn(async () => {}), setCorners: vi.fn(),
     wholePhoto: vi.fn(), confirm: vi.fn(async () => {}), asItIs: vi.fn(), close: vi.fn(), ...over,
   };
 }
@@ -121,5 +121,19 @@ describe("the photo the camera keeps", () => {
     expect(largerPhoto(null, frame)).toBe(frame);
     expect(largerPhoto(still, null)).toBe(still);
     expect(largerPhoto(null, null)).toBeNull();
+  });
+});
+
+describe("TileScanner: never stuck", () => {
+  it("can be cancelled while the tile is being found", async () => {
+    const s = scan({ step: "finding", photoUrl: null });
+    render(<TileScanner scan={s} />);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(s.close).toHaveBeenCalled();
+  });
+
+  it("shows why a photo could not be taken", () => {
+    render(<TileScanner scan={scan({ step: "camera", photoUrl: null, error: "The photo could not be taken." })} />);
+    expect(screen.getByText("The photo could not be taken.")).toBeInTheDocument();
   });
 });

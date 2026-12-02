@@ -44,13 +44,14 @@ function CameraStep({ scan }: { scan: TileScan }) {
         </div>
       )}
       <p className="hint">{sentence}</p>
+      <ErrorNote message={scan.error} />
       <div className="scanner-actions">
         <button
           type="button"
           className="primary"
           disabled={state !== "live"}
           onClick={() => {
-            void capture().then(scan.choose, () => {});
+            void scan.shoot(capture);
           }}
         >
           Take photo
@@ -150,7 +151,7 @@ function CornerStep({ scan }: { scan: TileScan }) {
         <button type="button" className="ghost" disabled={saving} onClick={scan.asItIs}>
           Use the photo as it is
         </button>
-        <button type="button" className="ghost" disabled={saving} onClick={scan.close}>
+        <button type="button" className="ghost" onClick={scan.close}>
           Cancel
         </button>
       </div>
@@ -166,7 +167,16 @@ export function TileScanner({ scan }: { scan: TileScan }) {
       <div className="scanner-body">
         <h2>Scan a tile</h2>
         {scan.step === "camera" && <CameraStep scan={scan} />}
-        {scan.step === "finding" && <p className="hint">Finding the tile…</p>}
+        {scan.step === "finding" && (
+          <>
+            <p className="hint">Finding the tile…</p>
+            <div className="scanner-actions">
+              <button type="button" className="ghost" onClick={scan.close}>
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
         {(scan.step === "adjust" || scan.step === "saving") && <CornerStep scan={scan} />}
       </div>
     </div>
