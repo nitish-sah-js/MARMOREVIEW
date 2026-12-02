@@ -5,6 +5,8 @@ export type Finish = "polished" | "honed" | "matte";
 export type Kind = "floor" | "wall" | "countertop";
 export type Layout = "straight" | "staggered" | "continuous";
 export type Pt = [number, number];
+/** A tile's four corners in a photo: top-left, top-right, bottom-right, bottom-left, 0..1 of the upright photo. */
+export type Corners = [Pt, Pt, Pt, Pt];
 
 /** How a tile is laid: pattern, direction and joint. */
 export interface Look {
