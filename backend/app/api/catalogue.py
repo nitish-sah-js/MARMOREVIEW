@@ -20,8 +20,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from pydantic import BaseModel, Field
 from sqlmodel import select
 
+from . import tilescan
 from .. import auth, seller_training, storage
 from ..models import Event, Marble, SavedTile, User, session
+from ..pipeline import tilequad
 from ..products import (clear_textures, DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
                        EDGE_PROFILES, EdgeProfile, Finish, MIN_SOURCE_PX_PER_MM, OVERHANG_MM,
                        THICKNESS_MM)
@@ -70,6 +72,20 @@ def _source_px_per_mm(image, width_mm: float, height_mm: float) -> float:
 
     cropped = crop_to_aspect(image, width_mm / max(height_mm, 1e-6))
     return float(cropped.shape[1] / max(width_mm, 1e-6))
+
+
+def _photo(data: bytes, corners: str | None, aspect: float):
+    """The uploaded photo as it will be stored: as sent, or, with `corners`, the tile cut
+    out of it and straightened to `aspect` (the photo is read larger first, so the tile
+    alone still fills the size a whole photo may have)."""
+    try:
+        if corners is None:
+            return storage.decode_image(data, storage.MAX_MARBLE_SIDE)
+        quad = tilescan.read_corners(corners)
+        return tilequad.rectify(storage.decode_image(data, tilequad.MAX_SCAN_SIDE), quad, aspect,
+                                storage.MAX_MARBLE_SIDE)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 def _marble_out(m: Marble) -> dict:
@@ -173,6 +189,7 @@ async def create_marble(
     thickness_mm: float | None = Form(None),
     overhang_mm: float | None = Form(None),
     edge_profile: str | None = Form(None),
+    corners: str | None = Form(None),
     user: User | None = Depends(auth.current_user),
 ):
     """Add a product.
@@ -182,10 +199,7 @@ async def create_marble(
     """
     surface_list = _parse_surfaces(surfaces)
     thickness, overhang, profile = _edge_details(thickness_mm, overhang_mm, edge_profile)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    img = _photo(await image.read(), corners, width_mm / height_mm)
     mid = storage.new_id()
     fname = f"{mid}.jpg"
     storage.save_image("marbles", fname, img, quality=95)
@@ -290,14 +304,11 @@ def update_marble(marble_id: str, body: MarbleIn,
 
 
 @router.post("/api/marbles/{marble_id}/photo")
-async def replace_marble_photo(marble_id: str, image: UploadFile = File(...),
+async def replace_marble_photo(marble_id: str, image: UploadFile = File(...), corners: str | None = Form(None),
                                 user: User = Depends(auth.require_user)):
     """A better photo for a product of the caller's own (the old one goes)."""
     m = _own_marble(user, marble_id)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    img = _photo(await image.read(), corners, m.width_mm / m.height_mm)
     old = m.image
     fname = f"{storage.new_id()}.jpg"
     storage.save_image("marbles", fname, img, quality=95)
@@ -357,15 +368,13 @@ async def create_saved_tile(
     thickness_mm: float | None = Form(None),
     overhang_mm: float | None = Form(None),
     edge_profile: str | None = Form(None),
+    corners: str | None = Form(None),
     user: User = Depends(auth.require_user),
 ):
     """Keep a tile in the caller's own library: its photo and its details."""
     surface_list = _parse_surfaces(surfaces)
     thickness, overhang, profile = _edge_details(thickness_mm, overhang_mm, edge_profile)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    img = _photo(await image.read(), corners, width_mm / height_mm)
     tid = storage.new_id()
     fname = f"{tid}.jpg"
     storage.save_image("tiles", fname, img, quality=95)
@@ -456,14 +465,11 @@ def update_saved_tile(tile_id: str, body: SavedTileIn,
 
 
 @router.post("/api/seller/tiles/{tile_id}/photo")
-async def replace_saved_tile_photo(tile_id: str, image: UploadFile = File(...),
+async def replace_saved_tile_photo(tile_id: str, image: UploadFile = File(...), corners: str | None = Form(None),
                                    user: User = Depends(auth.require_user)):
     """A better photo for a tile of the caller's own library (the old one goes)."""
     t = _own_tile(user, tile_id)
-    try:
-        img = storage.decode_image(await image.read(), storage.MAX_MARBLE_SIDE)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    img = _photo(await image.read(), corners, t.width_mm / t.height_mm)
     old = t.image
     fname = f"{storage.new_id()}.jpg"
     storage.save_image("tiles", fname, img, quality=95)

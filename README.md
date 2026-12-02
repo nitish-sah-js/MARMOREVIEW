@@ -612,16 +612,16 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 | PATCH | `/api/auth/me` | `{display_name?, shop_name?}` -> the account |
 | POST | `/api/auth/me/password` | `{current_password, new_password}` -> the password is changed and the other sessions end |
 | GET | `/api/marbles` | the products the caller may use: their own catalogue (a seller) or the tiles they uploaded (a customer). There is no public catalogue |
-| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop), `thickness_mm` (12-100, default 20), `overhang_mm` (0-40, default 20) and `edge_profile` (`square` / `eased` / `bevel` / `half_bullnose` / `full_bullnose`, default `square`) -> a product of the caller's own catalogue, or a customer's own tile |
+| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop), `thickness_mm` (12-100, default 20), `overhang_mm` (0-40, default 20) and `edge_profile` (`square` / `eased` / `bevel` / `half_bullnose` / `full_bullnose`, default `square`) -> a product of the caller's own catalogue, or a customer's own tile; optional corners (four [x, y], 0..1): the tile is cut out and straightened |
 | GET | `/api/marbles/{id}` | one product, if the caller may see it (404 otherwise) |
 | PUT | `/api/marbles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?, thickness_mm?, overhang_mm?, edge_profile?}` -> change a product of the caller's own |
-| POST | `/api/marbles/{id}/photo` | multipart: image -> a new photo for a product of the caller's own (the old one goes) |
+| POST | `/api/marbles/{id}/photo` | multipart: image -> a new photo for a product of the caller's own (the old one goes); optional corners (four [x, y], 0..1): the tile is cut out and straightened |
 | DELETE | `/api/marbles/{id}` | remove a product of the caller's own |
 | GET | `/api/seller/tiles` | the caller's own library (nobody else sees it) |
-| POST | `/api/seller/tiles` | multipart: the same fields -> a tile in the caller's own library |
+| POST | `/api/seller/tiles` | multipart: the same fields -> a tile in the caller's own library; optional corners (four [x, y], 0..1): the tile is cut out and straightened |
 | GET | `/api/seller/tiles/{id}` | one tile of the caller's own library |
 | PUT | `/api/seller/tiles/{id}` | change a tile of the caller's own library |
-| POST | `/api/seller/tiles/{id}/photo` | a new photo for a tile of the caller's own library |
+| POST | `/api/seller/tiles/{id}/photo` | a new photo for a tile of the caller's own library; optional corners (four [x, y], 0..1): the tile is cut out and straightened |
 | DELETE | `/api/seller/tiles/{id}` | forget a tile of the caller's own library |
 | POST | `/api/seller/tiles/{id}/publish` | the same fields, optional -> a product in the caller's own catalogue (the photo is copied) |
 | POST | `/api/seller/tile-scan/detect` | multipart: image -> `{corners, found, aspect, blur_px, sharp}`: where the tile is in the photo (nothing is stored) |
