@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, type EdgeProfile, type Finish, type Kind, type Marble, type SavedTile, type ShopEvent, type TileDetails } from "../api";
 import { useAuth } from "../auth";
 import { isEdgeProfile } from "../lib/edgeProfiles";
+import { aspectDisagrees, type Corners, ratioText } from "../lib/tileOutline";
+import { type ScanResult, useTileScan } from "./useTileScan";
 
 export const SURFACES: Kind[] = ["floor", "wall", "countertop"];
 
@@ -83,6 +85,37 @@ export function useSellerConsole(props: Props) {
   useEffect(() => () => {
     if (preview) URL.revokeObjectURL(preview);
   }, [preview]);
+  // The tile scan: the tile's corners in the photo (null: the photo is used as it is), the
+  // server's small picture of the tile cut out, the shape the photo shows, and its sharpness.
+  const [corners, setCorners] = useState<Corners | null>(null);
+  const [scanPreview, setScanPreview] = useState<string | null>(null);
+  const [photoAspect, setPhotoAspect] = useState<number | null>(null);
+  const [sharp, setSharp] = useState<boolean | null>(null);
+  useEffect(() => () => {
+    if (scanPreview) URL.revokeObjectURL(scanPreview);
+  }, [scanPreview]);
+
+  function clearScan() {
+    setCorners(null);
+    setScanPreview(null);
+    setPhotoAspect(null);
+    setSharp(null);
+  }
+
+  const scan = useTileScan((r: ScanResult) => {
+    setFile(r.file);
+    setCorners(r.corners);
+    setScanPreview(r.previewUrl);
+    setPhotoAspect(r.aspect);
+    setSharp(r.sharp);
+  });
+
+  /** A photo picked in the form: used as it is, unless a tile is found in it to cut out. */
+  function pickFile(chosen: File | null) {
+    setFile(chosen);
+    clearScan();
+    if (chosen) void scan.offer(chosen);
+  }
 
   /** Runs a request; a 401 means the session is gone (the page asks to sign in). */
   const guarded = useCallback(async <T,>(run: () => Promise<T>): Promise<T | undefined> => {
@@ -204,11 +237,13 @@ export function useSellerConsole(props: Props) {
     form.append("thickness_mm", String(d.thickness_mm));
     form.append("overhang_mm", String(d.overhang_mm));
     form.append("edge_profile", d.edge_profile as string);
+    if (corners) form.append("corners", JSON.stringify(corners));
     return form;
   }
 
   function resetForm() {
     setFile(null);
+    clearScan();
     setName("");
     setWidth(1200);
     setHeight(600);
@@ -272,7 +307,7 @@ export function useSellerConsole(props: Props) {
     try {
       const updated = await guarded(() => api.updateSavedTile((target as SavedTile).id, details()));
       if (updated && file) {
-        const withPhoto = await guarded(() => api.replaceSavedTilePhoto((target as SavedTile).id, file));
+        const withPhoto = await guarded(() => api.replaceSavedTilePhoto((target as SavedTile).id, file, corners));
         if (withPhoto) setTiles((ts) => ts.map((t) => (t.id === withPhoto.id ? withPhoto : t)));
       } else if (updated) {
         setTiles((ts) => ts.map((t) => (t.id === updated.id ? updated : t)));
@@ -314,7 +349,7 @@ export function useSellerConsole(props: Props) {
     try {
       const updated = await guarded(() => api.updateMarble((target as Marble).id, details()));
       if (updated && file) {
-        const withPhoto = await guarded(() => api.replaceMarblePhoto((target as Marble).id, file));
+        const withPhoto = await guarded(() => api.replaceMarblePhoto((target as Marble).id, file, corners));
         if (withPhoto) setMarbles((ms) => ms.map((m) => (m.id === withPhoto.id ? withPhoto : m)));
       } else if (updated) {
         setMarbles((ms) => ms.map((m) => (m.id === updated.id ? updated : m)));
@@ -332,6 +367,7 @@ export function useSellerConsole(props: Props) {
   /** Edit a saved tile: its details in the form. */
   function startEdit(t: SavedTile) {
     setFile(null);
+    clearScan();
     setName(t.name);
     setWidth(t.width_mm);
     setHeight(t.height_mm);
@@ -348,6 +384,7 @@ export function useSellerConsole(props: Props) {
   /** Put a saved tile in the catalogue: its details in the form, to change them there. */
   function startPublish(t: SavedTile) {
     setFile(null);
+    clearScan();
     setName(t.name);
     setWidth(t.width_mm);
     setHeight(t.height_mm);
@@ -364,6 +401,7 @@ export function useSellerConsole(props: Props) {
   /** Change a product in the catalogue: its details in the form. */
   function startEditProduct(m: Marble) {
     setFile(null);
+    clearScan();
     setName(m.name);
     setWidth(m.width_mm);
     setHeight(m.height_mm);
@@ -434,9 +472,16 @@ export function useSellerConsole(props: Props) {
         ? "The saved tile keeps its own details; the catalog gets this one."
         : mode === "product"
           ? "Change the product in the catalog. A new photo replaces the old one."
-          : "Upload a straight, evenly lit photo of one slab or tile. The size sets how big the pattern appears in rooms.";
+          : "Photograph one slab or tile, or choose a photo of it. The background is removed and the tile straightened. The size sets how big the pattern appears in rooms.";
   // The photo the form shows: the one just picked, or the tile's own.
-  const shownImage = preview ?? (editing && target ? target.image_url : null);
+  const shownImage = scanPreview ?? preview ?? (editing && target ? target.image_url : null);
+  const scanned = corners !== null;
+  const sizeNote =
+    corners && photoAspect && aspectDisagrees(photoAspect, width, height)
+      ? `The photo looks about ${ratioText(photoAspect)}, but the size typed is ${ratioText(width / height)}. Check the width and the height.`
+      : null;
+  const blurNote =
+    corners && sharp === false ? "This photo looks blurred: the tile will look soft in a room. Take it again if you can." : null;
   const canSave = surfaces.length > 0 && (mode === "add" ? !!file : true);
 
   /** The tiles of a section (the filter). */
@@ -471,7 +516,11 @@ export function useSellerConsole(props: Props) {
     saveEdit,
     saveProduct,
     saveToLibrary,
-    setFile,
+    pickFile,
+    scan,
+    scanned,
+    sizeNote,
+    blurNote,
     setFilter,
     setFinish,
     setHeight,

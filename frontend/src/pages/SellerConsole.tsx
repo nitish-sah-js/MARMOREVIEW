@@ -7,6 +7,7 @@ import { DeleteCross } from "../components/DeleteCross";
 import { useSellerConsole, SURFACES, OVERHANG_PRESETS, MIN_THICKNESS_MM, MAX_THICKNESS_MM, MIN_OVERHANG_MM, MAX_OVERHANG_MM, MM_INPUT_STEP, THICKNESS_PRESETS, FILTERS, type Props } from "../hooks/useSellerConsole";
 import { ErrorNote } from "../components/ErrorNote";
 import { PhotoInput } from "../components/PhotoInput";
+import { TileScanner } from "../components/TileScanner";
 
 /** Seller side (at #seller): the seller's own catalogue and their own tile library.
  *  Nobody else sees them - not another seller, not a visitor. */
@@ -37,7 +38,11 @@ export function SellerConsole(props: Props) {
     saveEdit,
     saveProduct,
     saveToLibrary,
-    setFile,
+    pickFile,
+    scan,
+    scanned,
+    sizeNote,
+    blurNote,
     setFilter,
     setFinish,
     setHeight,
@@ -77,12 +82,23 @@ export function SellerConsole(props: Props) {
         <p className="hint">{hint}</p>
         <label className="drop">
           {shownImage ? (
-            <img src={shownImage} alt="Selected marble" />
+            // a scanned tile is shown at the size typed: what the server will store
+            <img
+              src={shownImage}
+              alt="Selected marble"
+              style={scanned ? { aspectRatio: `${width} / ${height}`, objectFit: "fill" } : undefined}
+            />
           ) : (
             <span>Choose slab photo</span>
           )}
-          <PhotoInput onFile={(chosen) => setFile(chosen ?? null)} disabled={mode === "publish"} />
+          {/* named on the input too: once a photo is shown, the label's own text is gone */}
+          <PhotoInput aria-label="Choose slab photo" onFile={(chosen) => pickFile(chosen ?? null)} disabled={mode === "publish"} />
         </label>
+        {mode !== "publish" && (
+          <button type="button" className="ghost small" onClick={scan.openCamera}>
+            Scan with the camera
+          </button>
+        )}
         <label>
           Name
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Statuario White" />
@@ -97,6 +113,8 @@ export function SellerConsole(props: Props) {
             <input type="number" min={50} max={5000} value={height} onChange={(e) => setHeight(Number(e.target.value))} />
           </label>
         </div>
+        {sizeNote && <p className="hint warn">{sizeNote}</p>}
+        {blurNote && <p className="hint warn">{blurNote}</p>}
         <label>
           Finish
           <select value={finish} onChange={(e) => setFinish(e.target.value as Finish)}>
@@ -378,6 +396,7 @@ export function SellerConsole(props: Props) {
           </div>
         </section>
       </div>
+      <TileScanner scan={scan} />
     </div>
   );
 }
