@@ -31,10 +31,13 @@ MIN_AREA_FRAC = 0.05
 # ...and one that covers this much is the whole photo: there is no background to remove.
 FULL_FRAC = 0.92
 # How well a mask must agree with the quadrilateral fitted to it (intersection over union).
-MIN_FILL = 0.88
-# An edge whose step from tile to background is wider than this (px, 10 % to 90 %) is
-# blurred. A starting value: set from real photos in docs/acceptance-tile-scan.md.
-BLUR_WARN_PX = 5.0
+# Set from docs/acceptance-tile-scan.md: SAM's mask of the real tile agreed at 0.992 to
+# 0.998; its masks of the tile with the table around it at 0.71 to 0.89.
+MIN_FILL = 0.95
+# An edge whose step from tile to background is wider than this (px, see `edge_blur`) is
+# blurred. Set from docs/acceptance-tile-scan.md: sharp photos read 0.8 to 2.1, photos
+# blurred by sigma 2.5 and 4 read 5.9 and 6.1.
+BLUR_WARN_PX = 4.0
 
 # Corners a little outside the photo (a finger past the edge) are taken, then clipped.
 _SLACK = 0.02
@@ -196,7 +199,8 @@ def quad_from_mask(mask: np.ndarray):
 
 
 def edge_blur(image_bgr: np.ndarray, quad_px) -> float | None:
-    """How wide the step from the tile to its background is, in pixels (10 % to 90 %).
+    """How wide the step from the tile to its background is, in pixels (its height over its
+    steepest slope: about 2.5 x the blur's sigma).
 
     Read on the tile's own edge, never on its texture: a plain white tile is not blurred
     because it has no pattern. None when the tile and its background are too alike to say."""
@@ -219,8 +223,10 @@ def edge_blur(image_bgr: np.ndarray, quad_px) -> float | None:
             lo, hi = float(prof[:4].mean()), float(prof[-4:].mean())
             if abs(hi - lo) < 25:
                 continue
-            t = (prof - lo) / (hi - lo)
-            widths.append(float(np.count_nonzero((t > 0.1) & (t < 0.9))) * 0.5)
+            # the step's height over its steepest slope: veins on the tile and a busy table
+            # beside it cross 10 % and 90 % of the step many times, but never make it steeper
+            steepest = float(np.abs(np.diff(prof)).max()) / 0.5
+            widths.append(abs(hi - lo) / max(steepest, 1e-6))
     if len(widths) < 12:
         return None
     return float(np.median(widths))
@@ -273,20 +279,19 @@ def _piece_at_centre(mask: np.ndarray) -> np.ndarray:
 def find_tile(image_bgr: np.ndarray, segmenter) -> TileFind:
     """Where the tile is in a seller's photo; the whole photo when no tile stands out."""
     h, w = image_bgr.shape[:2]
-    best, best_fill = None, 0.0
+    best, best_share = None, 0.0
     for mask in _candidates(image_bgr, segmenter):
         piece = _piece_at_centre(mask)
         share = np.count_nonzero(piece) / piece.size
         if share >= FULL_FRAC:                         # the photo is the tile
             return _whole(w, h)
-        if share < MIN_AREA_FRAC:
+        if share < MIN_AREA_FRAC or share <= best_share:
             continue
-        quad = quad_from_mask(piece)
-        if quad is None:
-            continue
-        fill = _agreement(piece, quad)
-        if fill > best_fill:                           # the candidate most like a quadrilateral
-            best, best_fill = quad, fill
+        quad = quad_from_mask(piece)                   # None unless it is a quadrilateral
+        if quad is not None:
+            # the largest quadrilateral: a pattern on the tile (a diamond motif) is a
+            # quadrilateral too, and often a cleaner one than the model's mask of the tile
+            best, best_share = quad, share
     if best is None:
         return _whole(w, h)
     aspect = geometry.rectangle_aspect(best, geometry.default_focal(w, h), w, h)

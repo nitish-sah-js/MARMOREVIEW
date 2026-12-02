@@ -185,3 +185,35 @@ def test_blur_is_read_from_the_tiles_own_edge():
 def test_a_tile_the_colour_of_its_background_gives_no_reading():
     grey = np.full((200, 400, 3), 128, np.uint8)
     assert tilequad.edge_blur(scene(QUAD, background=(128, 128, 128), texture=grey), QUAD) is None
+
+
+def test_a_patterned_tile_is_found_whole_not_its_centre_motif():
+    """Found on real photos: a tile's centre motif (a diamond) is a quadrilateral too, and a
+    cleaner one than the model's mask of the whole tile, which is never quite straight.
+    The tile is the larger quadrilateral, never a pattern on it."""
+    motif = true_mask(np.float32([[600, 240], [830, 420], [600, 600], [370, 420]]))   # 8 % of the photo
+    tile = true_mask(QUAD)
+    for x, y in [(400, 200), (980, 400), (600, 625), (240, 420)]:    # the bites of a real mask
+        cv2.circle(tile.view(np.uint8), (x, y), 28, 0, -1)
+    seg = FakeSegmenter(motif, tile)
+    found = tilequad.find_tile(scene(QUAD), seg)
+    assert found.found is True
+    assert np.abs(found.corners * [1200, 900] - QUAD).max() < 4
+
+
+def cloudy(h, w, mean, amp, scale, seed):
+    rng = np.random.default_rng(seed)
+    n = cv2.resize(rng.normal(0, 1, (h // scale + 1, w // scale + 1)).astype(np.float32), (w, h),
+                   interpolation=cv2.INTER_CUBIC)
+    return np.dstack([np.clip(mean + amp * n, 0, 255).astype(np.uint8)] * 3)
+
+
+def test_a_sharp_edge_between_two_textures_reads_sharp():
+    """Found on real photos: veins on the tile and a busy table beside it made every sharp
+    photo read as blurred. The edge is the steepest part of the step, not its spread."""
+    photo = scene(QUAD, background=(0, 0, 0), texture=cloudy(200, 400, 200, 30, 6, 5))
+    ground = cloudy(900, 1200, 70, 30, 10, 6)
+    outside = ~true_mask(QUAD)
+    photo[outside] = ground[outside]
+    assert tilequad.edge_blur(photo, QUAD) < 3.0
+    assert tilequad.edge_blur(cv2.GaussianBlur(photo, (0, 0), 3.0), QUAD) > tilequad.BLUR_WARN_PX

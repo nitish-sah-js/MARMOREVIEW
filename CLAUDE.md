@@ -266,6 +266,19 @@ The modules, from the endpoints down to `pipeline/`:
 - `sharpness.py` how sharp the tile is, **against the slab's own texture** resampled
   to the density the surface is rendered at (`measure`): a soft marble must not be
   blamed for being soft.
+- `tilequad.py` **the tile in a seller's photo** (the tile scan; `api/tilescan.py` serves
+  `detect` / `preview`, and the four photo uploads of `api/catalogue.py` take an optional
+  `corners`). Corners are tl tr br bl, normalised 0..1 of the *upright* photo (EXIF applied:
+  `cv2.imdecode` and the browser's `createImageBitmap(..., "from-image")` agree).
+  `find_tile` prompts the segmenter once at the photo's centre (key `tile-<uuid>`, never a
+  room's id) and takes the **largest** candidate that is a quadrilateral (`quad_from_mask`:
+  hull -> 4 points -> each side refitted as a line, IoU with the mask >= `MIN_FILL` 0.95);
+  the best-shaped one picked a tile's printed diamond motif on real photos. A piece covering
+  `FULL_FRAC` of the photo means there is no background (the whole photo). `edge_blur` is the
+  edge's step over its steepest slope (the 10-90 % spread read veins and a busy table as
+  blur); `BLUR_WARN_PX` 4.0. `rectify` cuts from the photo read at `MAX_SCAN_SIDE` (4096)
+  and stores at most `storage.MAX_MARBLE_SIDE`; it never recolours. Numbers and known limits:
+  `docs/acceptance-tile-scan.md`.
 
 The contract between estimation and rendering is only the quad + its mm size; the
 render path never sees the camera model. Change `render.py` / `texture.py` without
@@ -551,6 +564,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   through) — that is the `residue` column, not sharpness.
 
 ## Frontend behaviour worth knowing
+- **The tile scan** (seller page): `components/TileScanner.tsx` renders, `hooks/useTileScan.ts`
+  holds the flow, `useCamera.ts` / `useLiveOutline.ts` the camera and its live outline
+  (`lib/tileOutline.ts`: a border flood on a 160 px frame, a hint only; the server finds the
+  tile again). A photo picked in the form goes through `scan.offer` (the corner editor opens
+  only if a tile was found; any failure leaves the plain upload as it was); the camera and
+  the scanner's own chooser go through `scan.choose`. The form keeps `corners` and sends them
+  with the upload (`photoForm(file, corners)`); picking another photo forgets them. The camera
+  keeps the larger of its still and the video frame (`largerPhoto`): the Android emulator's
+  `takePhoto()` gave 176 x 144. jsdom has no `PointerEvent` (`tileScanner.test.tsx` defines a
+  stand-in) and no canvas (`tileScanFlow.test.tsx` mocks `downscaleImage`).
 - **The browser's layers** (`src/__tests__/layers.test.ts` holds them): `pages/` and
   `components/` render and never call the API (they may name its types, and `ApiError`);
   `hooks/` hold the requests and the state they feed (`useRoomView`, `useVisualize`,

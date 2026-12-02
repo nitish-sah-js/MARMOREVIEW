@@ -38,6 +38,19 @@ The seller is told when a photo is too coarse to show its pattern (fewer pixels
 than millimetres): the slab's detail is spread over the surface, and a bigger
 photo would show it better.
 
+**Adding a tile from a photo.** The photo may show the tile lying on a table or a floor,
+at an angle: the background is removed and the tile straightened, like a document scanner,
+but its colours are never touched. On a phone, *Scan with the camera* shows the tile's
+outline live (green when the phone is still); on a PC, a chosen photo with a background
+opens the same corner editor by itself. The four corners can be dragged (or moved with the
+arrow keys); *Whole photo* and *Use the photo as it is* keep today's upload. The tile is cut
+from the full-resolution photo, so it is stored at up to 2048 px. A blurred photo is warned
+about (it is never refused), and so is a size whose shape differs from the photo's. The
+camera opens only on https or on `localhost`: to try it on the Android emulator or a phone
+on a USB cable, run `adb reverse tcp:8000 tcp:8000` and open `http://localhost:8000`
+(`http://10.0.2.2:8000` works, but without the camera). `docs/acceptance-tile-scan.md`
+records what it did on real images.
+
 Two ways to add it:
 - **Add to catalog** - the tile goes straight to the seller's own catalogue.
 - **Save to my tiles** - the tile is kept in the seller's own library (*My
