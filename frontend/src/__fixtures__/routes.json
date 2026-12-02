@@ -39,6 +39,8 @@
   "POST /api/rooms/{X}/segment",
   "POST /api/rooms/{X}/segment/edge",
   "POST /api/rooms/{X}/segment/loop",
+  "POST /api/seller/tile-scan/detect",
+  "POST /api/seller/tile-scan/preview",
   "POST /api/seller/tiles",
   "POST /api/seller/tiles/{X}/photo",
   "POST /api/seller/tiles/{X}/publish",

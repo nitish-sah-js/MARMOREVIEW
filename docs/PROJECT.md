@@ -50,6 +50,7 @@ backend/app/training.py                 the log of room scans and hand fixes (cu
 backend/app/benchmark.py                the real-room benchmark's rooms, frozen as ground truth
 backend/app/api/accounts.py             signup, login, logout, the profile
 backend/app/api/catalogue.py            the sellers' products and libraries, the admin's views of them
+backend/app/api/tilescan.py             the tile scan: where the tile is in a seller's photo, and its preview
 backend/app/api/rooms.py                a room: upload, scan, its surfaces and splits
 backend/app/api/editor.py               the manual editor: segment, loops, the edge, its preview
 backend/app/api/compose.py              the room view: every chosen surface drawn with its tile

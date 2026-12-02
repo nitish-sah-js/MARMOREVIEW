@@ -624,6 +624,8 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 | POST | `/api/seller/tiles/{id}/photo` | a new photo for a tile of the caller's own library |
 | DELETE | `/api/seller/tiles/{id}` | forget a tile of the caller's own library |
 | POST | `/api/seller/tiles/{id}/publish` | the same fields, optional -> a product in the caller's own catalogue (the photo is copied) |
+| POST | `/api/seller/tile-scan/detect` | multipart: image -> `{corners, found, aspect, blur_px, sharp}`: where the tile is in the photo (nothing is stored) |
+| POST | `/api/seller/tile-scan/preview` | multipart: image, corners, aspect -> a small JPEG of the tile cut out and straightened (nothing is stored) |
 | GET | `/api/seller/history` | what the caller changed on their own photos (newest first) |
 | GET | `/api/admin/sellers` | every account, with what each has uploaded (admin only) |
 | PATCH | `/api/admin/sellers/{id}` | `{role?, is_active?, display_name?, shop_name?}` (admin only) |

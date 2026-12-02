@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import errors
-from .api import accounts, admin_rooms, catalogue, compose, editor, files, rooms
+from .api import accounts, admin_rooms, catalogue, compose, editor, files, rooms, tilescan
 from .pipeline import config, depth, intrinsic, labels
 from .pipeline.segment import get_segmenter
 
@@ -80,6 +80,8 @@ app.add_middleware(
 # products, their libraries, the admin's views of them).
 app.include_router(accounts.router)
 app.include_router(catalogue.router)
+# The tile scan: where the tile is in a seller's photo, and its preview.
+app.include_router(tilescan.router)
 # A room (its upload, its scan, its surfaces), the manual editor, the room view.
 app.include_router(rooms.router)
 app.include_router(editor.router)
