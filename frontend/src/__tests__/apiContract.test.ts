@@ -50,6 +50,8 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   publishSavedTile: [ID, { name: "A" }],
   listSellerHistory: [],
   deleteHistory: [ID],
+  detectTile: [file],
+  previewTile: [file, [[0, 0], [1, 0], [1, 1], [0, 1]], 2],
   listSellers: [],
   updateSeller: [ID, { is_active: false }],
   resetSellerPassword: [ID, "p"],
@@ -103,7 +105,7 @@ beforeEach(() => {
         .map((part) => (part === ID ? "{X}" : part))
         .join("/");
       sent.push(`${init?.method ?? "GET"} ${path}`);
-      return { ok: true, status: 200, statusText: "OK", json: async () => ({}) } as unknown as Response;
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({}), blob: async () => new Blob() } as unknown as Response;
     }),
   );
 });

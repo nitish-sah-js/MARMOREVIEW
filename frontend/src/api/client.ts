@@ -5,6 +5,7 @@
  * request is made from: the cookies travel with it, a failure reads as a sentence, and
  * a session the server no longer knows signs the person out of the page.
  */
+import type { Corners } from "./types";
 
 /** A failed request; `status` is the HTTP status (401 = not signed in, 403 = not
  *  allowed, 0 = the server was not reached at all). */
@@ -45,6 +46,16 @@ function sessionEnded(url: string, method: string): boolean {
  * own session), so the browser tells the server who is asking.
  */
 export async function call<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await send(url, init)).json();
+}
+
+/** A request whose answer is a file (an image), with the same cookies and the same failures as `call`. */
+export async function callBlob(url: string, init?: RequestInit): Promise<Blob> {
+  return (await send(url, init)).blob();
+}
+
+/** One request: the answer if it is a success, else an ApiError that reads as a sentence. */
+async function send(url: string, init?: RequestInit): Promise<Response> {
   let r: Response;
   try {
     r = await fetch(url, { credentials: "include", ...init });
@@ -62,7 +73,7 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
     if (r.status === 401 && sessionEnded(url, init?.method ?? "GET")) onUnauthorized?.();
     throw new ApiError(msg, r.status);
   }
-  return r.json();
+  return r;
 }
 
 /**
@@ -99,10 +110,12 @@ export const put = body("PUT");
 /** A change to part of a row: the routes that take one answer to PATCH, and a PUT there is a 405. */
 export const patch = body("PATCH");
 
-/** A photo, as the upload routes take it. */
-export function photoForm(file: File): FormData {
+/** A photo, as the upload routes take it; with `corners`, the tile in it is cut out and straightened. */
+export function photoForm(file: Blob, corners?: Corners | null): FormData {
   const form = new FormData();
-  form.append("image", file);
+  if (file instanceof File) form.append("image", file);
+  else form.append("image", file, "tile.jpg");
+  if (corners) form.append("corners", JSON.stringify(corners));
   return form;
 }
 

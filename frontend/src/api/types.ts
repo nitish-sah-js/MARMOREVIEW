@@ -8,6 +8,16 @@ export type Pt = [number, number];
 /** A tile's four corners in a photo: top-left, top-right, bottom-right, bottom-left, 0..1 of the upright photo. */
 export type Corners = [Pt, Pt, Pt, Pt];
 
+/** Where the server found the tile in a photo. `found` false: the corners are the whole photo.
+ *  `aspect` is the shape the photo shows (width / height, an estimate); `sharp` null: no reading. */
+export interface TileFind {
+  corners: Corners;
+  found: boolean;
+  aspect: number;
+  blur_px: number | null;
+  sharp: boolean | null;
+}
+
 /** How a tile is laid: pattern, direction and joint. */
 export interface Look {
   layout: Layout;
