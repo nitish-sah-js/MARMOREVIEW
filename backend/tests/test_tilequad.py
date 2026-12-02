@@ -1,0 +1,96 @@
+"""The tile cut out of a seller's photo and straightened."""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import pytest
+
+from app.pipeline import tilequad
+
+GREEN = (40, 200, 40)  # BGR; nothing on the tile is this colour
+
+
+def tile_texture(w: int = 400, h: int = 200) -> np.ndarray:
+    """A 2 : 1 tile with a mark at a known place: a black dot a quarter in from the top-left."""
+    rng = np.random.default_rng(3)
+    img = np.full((h, w, 3), 205, np.uint8) + rng.integers(0, 25, (h, w, 1), dtype=np.uint8)
+    img[:, : w // 2, 2] = 150  # the left half is cooler, so a flip is seen
+    cv2.circle(img, (w // 4, h // 4), 6, (0, 0, 0), -1)
+    return img
+
+
+def scene(quad_px, size=(900, 1200), background=GREEN, texture=None):
+    """A photo (h, w) of the tile lying in `quad_px` (tl tr br bl) on a plain background."""
+    tex = tile_texture() if texture is None else texture
+    th, tw = tex.shape[:2]
+    H = cv2.getPerspectiveTransform(np.float32([[0, 0], [tw, 0], [tw, th], [0, th]]), np.float32(quad_px))
+    photo = np.empty((size[0], size[1], 3), np.uint8)
+    photo[:] = background
+    warped = cv2.warpPerspective(tex, H, (size[1], size[0]), flags=cv2.INTER_CUBIC)
+    mask = cv2.warpPerspective(np.full((th, tw), 255, np.uint8), H, (size[1], size[0]))
+    photo[mask > 127] = warped[mask > 127]
+    return photo
+
+
+QUAD = np.float32([[260, 210], [930, 170], [1010, 640], [200, 600]])  # an angled shot
+
+
+def normalised(quad_px, size=(900, 1200)):
+    return np.asarray(quad_px, np.float64) / [size[1], size[0]]
+
+
+def test_the_tile_is_cut_out_straight_and_alone():
+    flat = tilequad.rectify(scene(QUAD), normalised(QUAD), aspect=2.0, max_side=2048)
+    h, w = flat.shape[:2]
+    assert abs(w / h - 2.0) < 0.01
+    # no background came with it
+    green = (flat[..., 1] > 170) & (flat[..., 0] < 90) & (flat[..., 2] < 90)
+    assert green.sum() == 0
+    # the mark is where it is on the tile: a quarter in, a quarter down
+    dark = np.argwhere(flat.sum(2) < 120)
+    cy, cx = dark.mean(0)
+    assert abs(cx / w - 0.25) < 0.02 and abs(cy / h - 0.25) < 0.03
+
+
+def test_the_tile_keeps_the_photos_resolution():
+    flat = tilequad.rectify(scene(QUAD), normalised(QUAD), aspect=2.0, max_side=2048)
+    # the longest side of the quad in the photo is about 810 px: nothing is thrown away
+    assert flat.shape[1] >= 800
+
+
+def test_the_tile_is_no_larger_than_the_limit():
+    flat = tilequad.rectify(scene(QUAD), normalised(QUAD), aspect=2.0, max_side=300)
+    assert max(flat.shape[:2]) == 300
+
+
+def test_the_typed_proportions_win_over_the_photos():
+    flat = tilequad.rectify(scene(QUAD), normalised(QUAD), aspect=1.0, max_side=2048)
+    assert abs(flat.shape[1] / flat.shape[0] - 1.0) < 0.01
+
+
+def test_corners_come_back_in_order_whatever_order_they_were_sent_in():
+    shuffled = normalised(QUAD)[[2, 0, 3, 1]]
+    assert np.allclose(tilequad.check_corners(shuffled.tolist()), normalised(QUAD))
+
+
+@pytest.mark.parametrize("bad", [
+    "not a list", [[0, 0], [1, 0], [1, 1]], [[0, 0], [1, 0], [1, "x"], [0, 1]],
+    [[0, 0], [1, 0], [1, float("nan")], [0, 1]], [[0, 0], [3, 0], [3, 3], [0, 3]],
+])
+def test_corners_that_are_not_four_points_in_the_photo_are_refused(bad):
+    with pytest.raises(ValueError):
+        tilequad.check_corners(bad)
+
+
+def test_corners_that_enclose_no_tile_are_refused():
+    # (four points in a crossed order are put in order, not refused: see the test above)
+    with pytest.raises(ValueError):  # one point inside the other three: a dart, not a tile
+        tilequad.check_corners([[0.2, 0.2], [0.8, 0.2], [0.5, 0.35], [0.5, 0.8]])
+    with pytest.raises(ValueError):  # a needle: no area
+        tilequad.check_corners([[0.2, 0.5], [0.8, 0.5], [0.8, 0.501], [0.2, 0.501]])
+    with pytest.raises(ValueError):  # two corners on one spot
+        tilequad.check_corners([[0.2, 0.2], [0.2, 0.2], [0.8, 0.8], [0.2, 0.8]])
+
+
+def test_the_whole_photo_is_a_valid_set_of_corners():
+    assert np.allclose(tilequad.check_corners(tilequad.whole_photo().tolist()), tilequad.whole_photo())
