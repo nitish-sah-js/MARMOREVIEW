@@ -9,7 +9,60 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export type CameraState = "starting" | "live" | "denied" | "unavailable";
 
-type StillCapture = new (track: MediaStreamTrack) => { takePhoto(): Promise<Blob> };
+interface Range {
+  max?: number;
+}
+type StillCapture = new (track: MediaStreamTrack) => {
+  takePhoto(settings?: { imageWidth?: number; imageHeight?: number }): Promise<Blob>;
+  getPhotoCapabilities?(): Promise<{ imageWidth?: Range; imageHeight?: Range }>;
+};
+
+/** A photo and its size in pixels. */
+export interface Shot {
+  blob: Blob;
+  width: number;
+  height: number;
+}
+
+/**
+ * The photo to keep: whichever has more pixels. A camera's still is not always its best
+ * picture: on the Android emulator `takePhoto()` gave 176 x 144 while the video was 640 x 480.
+ */
+export function largerPhoto<T extends Shot>(still: T | null, frame: T | null): T | null {
+  if (!still) return frame;
+  if (!frame) return still;
+  return still.width * still.height >= frame.width * frame.height ? still : frame;
+}
+
+/** The camera's own still, asked for at its largest size; null where the browser has none. */
+async function takeStill(track: MediaStreamTrack): Promise<Shot | null> {
+  const Still = (window as unknown as { ImageCapture?: StillCapture }).ImageCapture;
+  if (!Still) return null;
+  try {
+    const camera = new Still(track);
+    const caps = await camera.getPhotoCapabilities?.().catch(() => undefined);
+    const width = caps?.imageWidth?.max;
+    const height = caps?.imageHeight?.max;
+    const blob = await camera.takePhoto(width && height ? { imageWidth: width, imageHeight: height } : undefined);
+    const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
+    const shot = { blob, width: bitmap.width, height: bitmap.height };
+    bitmap.close();
+    return shot;
+  } catch {
+    return null;
+  }
+}
+
+/** The frame the video shows now, as a JPEG. */
+async function grabFrame(video: HTMLVideoElement): Promise<Shot | null> {
+  if (!video.videoWidth) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext("2d")?.drawImage(video, 0, 0);
+  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.95));
+  return blob ? { blob, width: canvas.width, height: canvas.height } : null;
+}
 
 export function useCamera(active: boolean) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -52,23 +105,15 @@ export function useCamera(active: boolean) {
     };
   }, [active]);
 
-  /** The photo: the camera's own full-size still where the browser has one, else the frame on screen. */
+  /** The photo: the camera's own still or the frame on screen, whichever has more pixels. */
   const capture = useCallback(async (): Promise<File> => {
     const track = stream.current?.getVideoTracks()[0];
     const video = videoRef.current;
     if (!track || !video) throw new Error("The camera is not ready.");
-    let blob: Blob | null = null;
-    const Still = (window as unknown as { ImageCapture?: StillCapture }).ImageCapture;
-    if (Still) blob = await new Still(track).takePhoto().catch(() => null);
-    if (!blob) {
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext("2d")?.drawImage(video, 0, 0);
-      blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.95));
-    }
-    if (!blob) throw new Error("The photo could not be taken.");
-    return new File([blob], `tile-${Date.now()}.jpg`, { type: "image/jpeg" });
+    const frame = await grabFrame(video); // first: the still may pause the video
+    const shot = largerPhoto(await takeStill(track), frame);
+    if (!shot) throw new Error("The photo could not be taken.");
+    return new File([shot.blob], `tile-${Date.now()}.jpg`, { type: "image/jpeg" });
   }, []);
 
   return { videoRef, state, capture };

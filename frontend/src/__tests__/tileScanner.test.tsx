@@ -108,3 +108,18 @@ describe("TileScanner", () => {
     Reflect.deleteProperty(navigator, "mediaDevices");
   });
 });
+
+describe("the photo the camera keeps", () => {
+  it("keeps whichever of the still and the video frame has more pixels", async () => {
+    const { largerPhoto } = await import("../hooks/useCamera");
+    // found on the Android emulator: its camera's still was 176 x 144 while the video was 640 x 480
+    const still = { blob: new Blob(["s"]), width: 176, height: 144 };
+    const frame = { blob: new Blob(["f"]), width: 640, height: 480 };
+    expect(largerPhoto(still, frame)).toBe(frame);
+    const big = { blob: new Blob(["b"]), width: 4032, height: 3024 };
+    expect(largerPhoto(big, frame)).toBe(big);
+    expect(largerPhoto(null, frame)).toBe(frame);
+    expect(largerPhoto(still, null)).toBe(still);
+    expect(largerPhoto(null, null)).toBeNull();
+  });
+});
