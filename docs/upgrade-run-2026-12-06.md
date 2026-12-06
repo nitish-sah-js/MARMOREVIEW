@@ -411,3 +411,29 @@ with more tile on an object traced to its pixels.
 - The project's git is untouched: branch `tile-scan`, HEAD `1714e5c`, nothing committed,
   nothing pushed. The owner's server on port 8000 ran throughout and was never restarted, so
   it still runs the code from before the run; every switch built today is off.
+
+## After the run: the owner's go-ahead (12:07 UTC)
+
+The owner read the final report and said to go on with what is best for the project. Read
+as his word for the recommendations just put to him, and for nothing beyond them:
+
+- **Frontend built** (`npm run build`; 200 tests pass). `frontend/dist` now holds the
+  Skirting checkbox's code; it shows nothing while the server's switch is off.
+- **Committed** on `tile-scan` as `0767684`: the run's 47 files. Not pushed. The owner's
+  own untracked files (`fall_image/`, `researchh/`, `docs/flaws.md`,
+  `docs/benchmark-2026-12-01.md`) are left out.
+- **A1's owed timing taken** with the GPU alone (the local server stopped for it): median
+  seconds per room, depth 2.11, label 0.21, planes 0.34, objects 5.00, alphas 0.54, quads
+  0.61, shading 1.60, drawn 0.57 (`20261206-173621.json`).
+- **The local server restarted** on port 8000 in its own minimized window, started with
+  `MARBLE_FLOOR_RECLAIM=on` and `MARBLE_WALL_MERGE_GUARD=on` in its environment. It answers
+  and serves the new build. The two switches act when a room is scanned: rooms already
+  scanned keep their scan (no rescan was run). Not verified from inside the running
+  process; and they hold for this process only: to keep them, the two lines go into the
+  settings file, which this run never reads or edits.
+- **Ruling 16:** the switches were turned on in the server's environment, not by changing
+  their default in `config.py`. Why: a changed default would reach the tests and could move
+  a reference image, and the deploy's own settings should say what is on. Cost if wrong:
+  the next server start without the two variables runs with them off again.
+- Left as they were: `MARBLE_SKIRTING` (parked), `MARBLE_LABEL_FALLBACK` (a deploy sets
+  it), the rescan of existing rooms, the room pictures under `storage/diag/`, any push.

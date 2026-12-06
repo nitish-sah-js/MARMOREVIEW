@@ -14,11 +14,11 @@ truth's edges and over the edges a person drew.
   the other changes in the tree at the time). Default switches, the default label model.
 - 36 of 36 rooms scored, none failed, the drawn variant failed on none. 128 s for the run
   with another process holding most of the GPU.
-- **Timing is still owed.** `--timing` (every step of an upload, in memory: the scan's
-  steps from its own log line, MoGe and Marigold timed on the photo) is built, but the
-  GPU was shared on 2026-12-06 (another process held 4 GB of the 6 GB), so no timing
-  number is recorded here. Run `--run --timing` with nothing else on the GPU and add the
-  numbers to the next dated baseline.
+- **Timing, taken later the same day with the GPU alone** (the local server stopped; `--run
+  --timing`, 36 rooms, `storage/benchmark/results/20261206-173621.json`). Median seconds per
+  room: depth 2.11, label 0.21, planes 0.34, **objects 5.00**, alphas 0.54, quads 0.61,
+  shading 1.60, drawn 0.57: about 11 s for an upload's steps, nearly half of it the
+  redrawing of object outlines (`objects.refine_objects`).
 
 ## The IoU is today's again
 

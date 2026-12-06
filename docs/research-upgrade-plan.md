@@ -90,7 +90,7 @@ reference images match, and the record is `docs/upgrade-run-2026-12-06.md`.
 
 | Part | What came out |
 |---|---|
-| A1, the benchmark | Repaired: it scores the outlines the room view draws, knows which edges a person drew, and holds twelve rooms back. Scores identical to 2026-12-01 in every room. Baseline: `docs/benchmark-2026-12-06.md`. Per-step timing is owed until the GPU is free. It found a one-pixel hairline of photo where the drawn floor meets a drawn wall, in 29 of 31 rooms. |
+| A1, the benchmark | Repaired: it scores the outlines the room view draws, knows which edges a person drew, and holds twelve rooms back. Scores identical to 2026-12-01 in every room. Baseline: `docs/benchmark-2026-12-06.md`. Per-step timing, GPU alone: about 11 s per upload (median), 5.0 s of it the object outlines. |
 | A2, the dropped walls | The cause is a step nobody had named: two flat surfaces within 150 mm are joined as one wall. In one room that is a plain bug; its fix is built behind `MARBLE_WALL_MERGE_GUARD`, off: wall score 0.594 to 0.731 there, the other 35 rooms identical. In the second room three rules work as designed on a column and a cistern box; nothing is built, it is your choice. |
 | A2, your window photo | `MARBLE_FLOOR_RECLAIM`, off. With it on, the floor's far edge across the bay is 2.2 px from one straight line in the room view, against 18.7 px today. 35 of 36 benchmark rooms identical; your photo's earlier upload scores 0.005 lower because its truth stops at the bay's mouth. Known limit: the scan's own mask gains about 190 px on the rubble strip at the window frame's foot; the room view's does not. |
 | A3, the licence lock | `MARBLE_LABEL_FALLBACK=off`: the non-commercial label model is never loaded. Set it before the server starts. |
