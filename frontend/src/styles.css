@@ -234,6 +234,12 @@ label.dot-size input[type="range"] { flex: 1; min-width: 0; margin: 0; padding: 
 .stepper button { flex: none; padding: 6px 10px; font-size: 13px; }
 .measure-presets { margin-top: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
 .measure-presets button { font-size: 12px; padding: 4px 2px; }
+/* The skirting's switch inside the room's adjustment panel (wall and floor). */
+.skirting-adjust { display: grid; gap: 4px; margin: 10px 0 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.skirting-adjust label.check { display: flex; align-items: center; gap: 8px; margin: 0; text-transform: none; color: var(--text); font-size: 13px; }
+.skirting-adjust label.check input { margin: 0; width: auto; flex: none; } /* `input { width: 100% }` pushed the word to the row's far end */
+.skirting-adjust small { margin: 0; }
+
 /* The countertop's slab edge inside the room's adjustment panel. */
 .slab-edge-adjust { display: grid; gap: 8px; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
 .slab-edge-adjust > strong { font-size: 14px; }

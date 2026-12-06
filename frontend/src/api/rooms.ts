@@ -2,6 +2,7 @@
 import { call, json, put } from "./client";
 import type {
   AddSurfaceParams,
+  ComposeAnswer,
   ComposeLayer,
   Kind,
   LoopParams,
@@ -23,8 +24,9 @@ export const rooms = {
     call<Scan>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}`, { method: "DELETE" }),
   saveSplits: (roomId: string, surfaceId: string, lines: [number, number, number, number][], parts: Record<string, string | null>) =>
     call<Scan>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/splits`, put({ lines, parts })),
-  compose: (roomId: string, layers: ComposeLayer[]) =>
-    call<{ image_url: string }>(`/api/rooms/${roomId}/compose`, json({ layers })),
+  /** `skirting` is sent only when given: the server's own default (on) stands for a caller that says nothing. */
+  compose: (roomId: string, layers: ComposeLayer[], skirting?: boolean) =>
+    call<ComposeAnswer>(`/api/rooms/${roomId}/compose`, json(skirting === undefined ? { layers } : { layers, skirting })),
   segment: (roomId: string, points: Pt[], labels: number[], surface: Kind) =>
     call<Segmentation>(`/api/rooms/${roomId}/segment`, json({ points, labels, surface })),
   /** A rough loop; the model draws the exact outline inside it. */

@@ -32,7 +32,7 @@ from .coverage import surface_alphas
 from .depth import RoomGeometry
 from .geometry import MIN_EDGE_QUAD_PX, MIN_QUAD_EDGE_PX, Plane, intrinsics, plane_from_fit, quad_is_valid
 from .labels import COUNTERTOP
-from .layout import ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes
+from .layout import ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes, reclaim_floor_walls
 from .objects import refine_objects
 from . import slab_edge
 
@@ -321,6 +321,7 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
         labels[promoted] = COUNTERTOP
     # Cleaned labels are used from here on and stored (manual surfaces cut with them too).
     labels, planes = absorb_floor_specks(image_bgr, labels, planes, geo)
+    labels, planes = reclaim_floor_walls(labels, planes, geo)  # MARBLE_FLOOR_RECLAIM, off by default
     labels, planes = drop_furniture_walls(labels, planes, geo)  # cabinets labelled wall
     t1 = time.perf_counter()
     labels = refine_objects(image_bgr, labels, refiner, geo, planes, protect=promoted, trace=trace)

@@ -8,7 +8,7 @@ two cannot drift apart.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 import cv2
@@ -16,7 +16,9 @@ import numpy as np
 
 from .. import storage
 from ..models import Marble, Room, session
-from ..pipeline import countertop, coverage, depth, geometry, labels, partition, scan, slab_edge, straighten
+from ..pipeline import (countertop, coverage, depth, geometry, labels, layout, level, partition, room_edges, scan,
+                        slab_edge, straighten)
+from ..pipeline import skirting as skirt
 from ..products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM
 from . import geometry_cache
 
@@ -38,6 +40,282 @@ def not_this_surface(label_map: np.ndarray | None, kind: str) -> np.ndarray | No
     codes = [labels.OBJECT] if kind in ("countertop", "counter_edge") else [labels.OBJECT, labels.COUNTERTOP]
     k = 2 * coverage.SAFETY_PX + 1
     return cv2.dilate(np.isin(label_map, codes).astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+
+
+@dataclass
+class Drawn:
+    """What the room view draws the plain walls and the floor with (`drawn_room`):
+    `outlines` by surface id (the surfaces being drawn), and with the skirting the walls'
+    `feet` (every wall in the room's frame, laid or not: what its band stands in and is
+    lit by) and their `bands` of the floor's tile as they are drawn, by wall id; a laid wall's
+    band is drawn right after its wall, covering `covers`, and in its `zones` (below the band's
+    top line, where the wall is its band: `skirting.over_wall`) over what was there before the
+    wall; or, where `after` names another wall, right after that one (a later wall laid over
+    part of it that the depth says is this wall's)."""
+    outlines: dict[str, np.ndarray]
+    feet: dict[str, np.ndarray] = field(default_factory=dict)
+    bands: dict[str, np.ndarray] = field(default_factory=dict)
+    covers: dict[str, np.ndarray] = field(default_factory=dict)
+    zones: dict[str, np.ndarray] = field(default_factory=dict)
+    after: dict[str, str] = field(default_factory=dict)
+
+
+def drawn_outlines(room_scan, surfaces, photo: np.ndarray, lines: np.ndarray | None,
+                   wall_planes: dict, geo: depth.RoomGeometry | None,
+                   skirting: str | None = None) -> dict[str, np.ndarray]:
+    """The alpha every plain wall and floor of `surfaces` is drawn with, by id
+    (`drawn_room`'s outlines; `skirting` as there, the room unmeasured)."""
+    return drawn_room(room_scan, surfaces, photo, lines, wall_planes, geo, skirting).outlines
+
+
+def room_floor(room_scan, geo: depth.RoomGeometry | None):
+    """The floor's plane fitted to the scan's floor labels and the room's points (the
+    model's mm), as `geometry_cache.room_down` fits it from the stored labels; None without."""
+    if geo is None or room_scan.labels is None:
+        return None
+    pts = layout._class_points(room_scan.labels, labels.FLOOR, geo)
+    fit = layout._fit_floor(pts, np.random.default_rng(0)) if len(pts) >= layout.MIN_POINTS else None
+    if fit is None:
+        return None
+    return layout.ScanPlane("floor", "floor", fit.normal, fit.distance, room_scan.labels == labels.FLOOR)
+
+
+def drawn_room(room_scan, surfaces, photo: np.ndarray, lines: np.ndarray | None, wall_planes: dict,
+               geo: depth.RoomGeometry | None, skirting: str | None = None, frames: dict | None = None,
+               floor=None) -> Drawn:
+    """The outlines the room view draws `surfaces` with (the compose's layers, in drawing
+    order), and the skirting's bands. `POST /api/rooms/{id}/compose` draws with these and
+    `scripts/benchmark.py` scores them, so the benchmark cannot score a room the app does
+    not draw.
+
+    `skirting`: None, today's outlines (`_outlines_as_before`). "on" / "off" (the
+    request's, under `MARBLE_SKIRTING`): the skirting's outlines (`_outlines_with_skirting`)
+    where it can do something - "off" with a plain wall laid, "on" with the floor laid -
+    and the room has depth points, a floor and walls in its frame; else today's. `frames`:
+    the walls' frames as the room is drawn (`level.wall_frames`, after
+    `roomscale.scaled_frames`); `floor`: the floor's plane (the model's mm). Without them
+    they are fitted here, in the model's mm (the benchmark's unmeasured room)."""
+    laid_walls = [s for s in surfaces if s.kind == "wall" and not s.group]
+    floor_laid = any(s.kind == "floor" for s in surfaces)
+    acts = (skirting == "off" and bool(laid_walls)) or (skirting == "on" and floor_laid)
+    if acts and geo is not None and wall_planes:
+        floor = floor if floor is not None else room_floor(room_scan, geo)
+        if frames is None and floor is not None:
+            frames = level.wall_frames(room_scan.surfaces, geo, floor, photo, wall_planes)
+        framed = [s for s in room_scan.surfaces if s.kind == "wall" and not s.group
+                  and s.id in (frames or {}) and s.id in wall_planes]
+        if floor is not None and framed:
+            return _outlines_with_skirting(room_scan, surfaces, photo, lines, wall_planes, geo, skirting,
+                                           frames, floor, framed)
+    return Drawn(_outlines_as_before(room_scan, surfaces, photo, lines, wall_planes, geo))
+
+
+def _wall_blocked(photo, label_map) -> np.ndarray:
+    """What no wall may be joined over: an object's (with the margin the scan keeps around
+    it) and a worktop's pixels."""
+    if label_map is None:
+        return np.zeros(photo.shape[:2], bool)
+    return coverage.object_alpha(photo, label_map, {labels.OBJECT, labels.COUNTERTOP}) > 0
+
+
+def _frame_line(frame) -> tuple:
+    """(plane, floor line's v) of a wall's frame."""
+    plane, origin = frame
+    return plane, origin[1]
+
+
+def _outlines_with_skirting(room_scan, surfaces, photo, lines, wall_planes, geo, mode, frames, floor,
+                            framed) -> Drawn:
+    """The skirting's outlines (the order of `docs/research-upgrade-plan.md` 5.3a): every
+    plain wall in the room's frame, laid or not, straightened, then closed down to its
+    floor line (`skirting.foot`), then joined to its neighbours (`level.join_walls`) and
+    seamed on their corners (`level.corner_seams`): those alphas are the walls' and their
+    bands'. With "on" each such wall's band (`skirting.band`; a wall that is not laid only
+    where its foot meets the laid floor's edge); the floor closed up to the laid walls'
+    feet and the bands (`skirting.under`)."""
+    shape = photo.shape[:2]
+    label_map = room_scan.labels
+    drawn_ids = [s.id for s in surfaces]
+    walls = [s for s in surfaces if s.kind == "wall" and not s.group]
+    walls += [s for s in framed if s.id not in drawn_ids]
+    forbid = not_this_surface(label_map, "wall")
+    alpha = {s.id: straighten.straighten_alpha(s.alpha, photo, lines, forbid) for s in walls}
+    objects = forbid if forbid is not None else np.zeros(shape, bool)
+    framed_ids = {s.id for s in framed}
+    # a wall whose frame misses where the photo shows it meeting the floor is drawn as before
+    # (the geometry misjudged it: its floor line, and a band on it, float off the wall's foot)
+    scan_floor = np.zeros(shape, np.float32)
+    for x in room_scan.surfaces:
+        if x.kind == "floor":
+            scan_floor = np.maximum(scan_floor, x.alpha)
+    for s in list(framed):
+        off = skirt.seam_offset(alpha[s.id], scan_floor, *_frame_line(frames[s.id]))
+        if off is not None and abs(off) > skirt.SEAM_TOL_MM:
+            framed_ids.discard(s.id)
+    framed = [s for s in framed if s.id in framed_ids]
+    on_walls: dict[str, np.ndarray | None] = {}
+
+    def on_wall(sid: str) -> np.ndarray | None:
+        """The pixels the depth puts on wall `sid`'s plane (`room_edges.on_plane`, the floor and
+        the other walls beside it); None for a wall without a plane."""
+        if sid not in on_walls:
+            fit = wall_planes.get(sid)
+            beside = [(floor.normal, floor.distance)] + [(p.normal, p.distance) for k, p in wall_planes.items()
+                                                         if k != sid]
+            on_walls[sid] = None if fit is None else room_edges.on_plane(
+                geo, fit.normal, fit.distance, shape, skirt.ON_WALL_TOL_FRAC * fit.distance, beside=beside)
+        return on_walls[sid]
+
+    for s in walls:
+        if s.id not in framed_ids:
+            continue
+        # objects and worktops with their margin, every other surface but the floor and the
+        # other walls in the frame: where two of those meet, `corner_seams` below draws their
+        # seam on the planes' line (blocked by each other's soft corner, at 0.5 each, neither
+        # foot was closed and the corner kept a hairline of the photo's skirting)
+        blocked = objects.copy()
+        for x in room_scan.surfaces:
+            if x.id != s.id and x.kind != "floor" and x.id not in framed_ids:
+                blocked |= x.alpha >= 0.5
+        plane, origin = frames[s.id]
+        alpha[s.id] = skirt.foot(alpha[s.id], plane, origin[1], blocked, on_wall(s.id))
+    hand_walls = {x.id for x in room_scan.surfaces if x.id in alpha and x.source == "hand"}
+    if len(alpha) > 1 and hand_walls:
+        blocked = _wall_blocked(photo, label_map)
+        for x in room_scan.surfaces:
+            if x.id not in alpha:
+                blocked |= x.alpha >= 0.5
+        alpha = level.join_walls(alpha, hand_walls, blocked)
+    if len(alpha) > 1:
+        alpha = level.corner_seams(alpha, wall_planes, geo, shape)
+    out = {s.id: alpha[s.id] for s in walls if s.id in drawn_ids}
+    floors = [s for s in surfaces if s.kind == "floor"]
+    for surf in floors:
+        out[surf.id] = straighten.straighten_alpha(surf.alpha, photo, lines, not_this_surface(label_map, surf.kind))
+    feet = {s.id: alpha[s.id] for s in framed}
+    bands: dict[str, np.ndarray] = {}
+    covers: dict[str, np.ndarray] = {}
+    zones: dict[str, np.ndarray] = {}
+    after: dict[str, str] = {}
+    if mode == "on" and floors:
+        edge = out[floors[0].id] >= 0.5
+        near = cv2.dilate(edge.astype(np.uint8), cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * level.gap_px(shape) + 1,) * 2)).astype(bool)
+        for s in framed:
+            plane, origin = frames[s.id]
+            b, zone, stand = skirt.band_parts(feet[s.id], plane, origin[1], skirt.HEIGHT_MM, skirt.FOOT_REACH_MM)
+            b, zone = b * stand[None, :], zone & stand[None, :]  # under a wall only
+            if s.id not in drawn_ids:  # a wall not laid: only where its foot meets the laid floor
+                b = b * ((b > 0) & near).any(0)[None, :]
+            # ... and only where it shows: at a corner the wall drawn first keeps the strip
+            # around the planes' line and the next is laid over it (`level.corner_seams`), so
+            # its foot runs on under the next wall, and a band cut from that foot and drawn
+            # after every wall lay on the next wall, past the corner (the gate's eb42). A laid
+            # wall's band is drawn right after its wall, so the next wall covers it (here it
+            # only leaves where that one is whole); a band of a wall not laid is drawn after
+            # every wall and leaves the later walls' share. Except where the depth says the
+            # pixel is this wall's and not the later one's: a misfitted plane (a narrow return,
+            # its points few) puts `corner_seams`' line off the corner, and the later wall,
+            # laid over this one's foot there, has no band of its own on it (the gate's 2a43,
+            # 37 columns): the band stays, drawn after that wall
+            order = list(alpha)
+            cover = None
+            if s.id in drawn_ids and b.any():
+                b, cover = skirt.over_wall(alpha[s.id], b, zone)
+            rows = np.nonzero((b > 0).any(1))[0]
+            y = slice(rows[0], rows[-1] + 1) if len(rows) else slice(0, 0)
+            for k in order[order.index(s.id) + 1:]:
+                a = np.clip(alpha[k][y], 0.0, 1.0)
+                if not (a > 0).any():
+                    continue
+                mine_s, theirs = on_wall(s.id), on_wall(k)
+                mine = (mine_s[y] & ~theirs[y]) if mine_s is not None and theirs is not None else np.zeros(a.shape, bool)
+                if s.id in drawn_ids:
+                    keep = (a < 0.99) | mine
+                    if k in drawn_ids and (mine & (a >= 0.99) & (b[y] > 0)).any():
+                        after[s.id] = k  # laid over by k where it stays: drawn after k
+                else:
+                    keep = np.where(mine, 1.0, 1.0 - a)
+                b[y] *= keep
+                if cover is not None:
+                    cover[y] *= keep
+            if b.any():
+                bands[s.id] = b.astype(np.float32)
+                if cover is not None:
+                    covers[s.id], zones[s.id] = cover, zone
+        # a band drawn after a later wall is drawn after that wall's own band too, and is the
+        # depth's answer where the two meet: the later band leaves where it covers (else a
+        # band no one sees costs a render: the gate's 2a43, 107 px under its neighbour's)
+        for sid, k in after.items():
+            if k in bands:
+                keep = (covers.get(sid, bands[sid]) < 0.99)
+                bands[k] = (bands[k] * keep).astype(np.float32)
+                if k in covers:
+                    covers[k] = covers[k] * keep
+                if not bands[k].any():
+                    bands.pop(k)
+                    covers.pop(k, None)
+                    zones.pop(k, None)
+    for surf in floors:  # the floor closed up to what is drawn over its edge
+        over = [out[s.id] for s in walls if s.id in drawn_ids] + list(bands.values())
+        if not over:
+            continue
+        blocked = not_this_surface(label_map, "floor")
+        blocked = np.zeros(shape, bool) if blocked is None else blocked.copy()
+        for x in room_scan.surfaces:
+            if x.kind != "floor" and (x.kind != "wall" or x.group):
+                blocked |= x.alpha >= 0.5
+        # ... and what the depth says is neither the floor nor a wall: a box the label model
+        # called wall stands between the floor and a foot, and is not the floor's to close over
+        # (the tolerance is the walls' at their distance: the floor's plane distance is the
+        # camera's height, not how far its points at the walls' feet are)
+        planes = [(floor.normal, floor.distance)] + [(p.normal, p.distance) for p in wall_planes.values()]
+        tol = skirt.ON_WALL_TOL_FRAC * max(p.distance for p in wall_planes.values())
+        blocked |= ~room_edges.on_any_plane(geo, planes, shape, tol)
+        out[surf.id] = skirt.under(out[surf.id], np.maximum.reduce(over), blocked)
+    return Drawn(out, feet, bands, covers, zones, after)
+
+
+def _outlines_as_before(room_scan, surfaces, photo: np.ndarray, lines: np.ndarray | None,
+                        wall_planes: dict, geo: depth.RoomGeometry | None) -> dict[str, np.ndarray]:
+    """The alpha every plain wall and floor of `surfaces` is drawn with, by id, without
+    the skirting.
+
+    Each outline is straightened (`straighten.straighten_alpha`, never onto what
+    `not_this_surface` forbids); then, before any wall is drawn, the crack of photo between
+    a hand-made wall and its neighbour is closed (`level.join_walls`) and the seam of two
+    walls that form a corner is put on the corner of their planes (`level.corner_seams`).
+    `surfaces` are the ones being drawn, in drawing order (the compose's layers);
+    `wall_planes` the plain walls' planes (`geometry_cache.wall_frames`), `geo` the room's
+    points. A worktop is drawn by `countertop.render_worktop` and a clad object's faces are
+    stored straightened: neither is here.
+
+    `POST /api/rooms/{id}/compose` draws with these and `scripts/benchmark.py` scores them,
+    so the benchmark cannot score a room the app does not draw."""
+    shape = photo.shape[:2]
+    label_map = room_scan.labels
+    wall_alpha = {surf.id: straighten.straighten_alpha(surf.alpha, photo, lines,
+                                                       not_this_surface(label_map, surf.kind))
+                  for surf in surfaces if surf.kind == "wall" and not surf.group}
+    hand_walls = {x.id for x in room_scan.surfaces if x.id in wall_alpha and x.source == "hand"}
+    if len(wall_alpha) > 1 and hand_walls:
+        # not an object's (with the margin the scan keeps around it), nor another surface's
+        blocked = (coverage.object_alpha(photo, label_map, {labels.OBJECT, labels.COUNTERTOP}) > 0
+                   if label_map is not None else np.zeros(shape, bool))
+        for x in room_scan.surfaces:
+            if x.id not in wall_alpha:
+                blocked |= x.alpha >= 0.5
+        wall_alpha = level.join_walls(wall_alpha, hand_walls, blocked)
+    if len(wall_alpha) > 1 and wall_planes:
+        # ... and the seam of two walls that form a corner drawn on the corner of their
+        # planes: only there do their joints coincide
+        wall_alpha = level.corner_seams(wall_alpha, wall_planes, geo, shape)
+    out = dict(wall_alpha)
+    for surf in surfaces:  # the floor
+        if surf.kind not in ("countertop", "counter_edge") and not surf.group and surf.id not in out:
+            out[surf.id] = straighten.straighten_alpha(surf.alpha, photo, lines,
+                                                       not_this_surface(label_map, surf.kind))
+    return out
 
 
 def corners(room_scan, shape, shift_mm: float = 0.0) -> dict[str, list[dict]]:

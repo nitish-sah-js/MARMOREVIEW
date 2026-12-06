@@ -46,10 +46,13 @@ export function RoomView(props: Props) {
     scanning,
     scanOk,
     selectedPart,
+    skirting,
+    skirtingAnswer,
     setChoosingFix,
     setKind,
     setPartTile,
     setSelectedPart,
+    setSkirting,
     setSplitting,
     setSplitTool,
     snapSplit,
@@ -368,6 +371,7 @@ export function RoomView(props: Props) {
             onChange={(look) => updateLayer(kind, { look })}
             edge={kind === "countertop" ? active.edge ?? productEdge(active.product) : undefined}
             onEdgeChange={(edge) => updateLayer(kind, { edge })}
+            skirting={kind !== "countertop" && skirtingAnswer !== "none" ? { on: skirting, onChange: setSkirting } : undefined}
           />
         )}
 

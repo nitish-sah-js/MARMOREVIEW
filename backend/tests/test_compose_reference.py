@@ -30,7 +30,8 @@ REFERENCE_DIR = Path(__file__).resolve().parent / "reference_compose"
 # The switches that move a pixel of the room view: the references show the defaults,
 # whatever the developer's own settings file says.
 SWITCHES = ("MARBLE_SLAB_EDGE", "MARBLE_GLOSS", "MARBLE_SHADING_MODE", "MARBLE_MIP",
-            "MARBLE_STRAIGHTEN", "MARBLE_EDGE_REFINE", "MARBLE_BAND")
+            "MARBLE_STRAIGHTEN", "MARBLE_EDGE_REFINE", "MARBLE_BAND", "MARBLE_FLOOR_RECLAIM",
+            "MARBLE_WALL_MERGE_GUARD", "MARBLE_SKIRTING")
 
 
 @pytest.fixture(autouse=True)

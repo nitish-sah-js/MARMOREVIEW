@@ -119,6 +119,46 @@ describe("the room link", () => {
   });
 });
 
+describe("the room link's skirting", () => {
+  const layers: StoredLayer[] = [{ k: "wall", p: "b1", t: "all", l: look }];
+  const id = "0123456789abcdef";
+
+  it("is today's string with the skirting on, and says so before the layers when it is off", () => {
+    const today = `#room=${id}&kind=wall&layers=${encodeURIComponent(JSON.stringify(layers))}`;
+    expect(roomLink(id, "wall", layers)).toBe(today);
+    expect(roomLink(id, "wall", layers, true)).toBe(today);
+    const off = roomLink(id, "wall", layers, false);
+    expect(off).toBe(`#room=${id}&kind=wall&skirting=off&layers=${encodeURIComponent(JSON.stringify(layers))}`);
+    expect(off.indexOf("&skirting=off")).toBeLessThan(off.indexOf("&layers="));
+  });
+
+  it("reads a link made before the stage as on, off as off, and anything else as on", () => {
+    const old = `#room=${id}&kind=wall&layers=${encodeURIComponent(JSON.stringify(layers))}`;
+    expect(parseRoomLink(old)?.skirting).toBe(true);
+    expect(parseRoomLink(`#room=${id}`)?.skirting).toBe(true);
+    expect(parseRoomLink(roomLink(id, "wall", layers, false))?.skirting).toBe(false);
+    expect(parseRoomLink(`#room=${id}&kind=wall&skirting=off`)?.skirting).toBe(false);
+    // a hand-edited value still opens the room, with the skirting on
+    const banana = parseRoomLink(`#room=${id}&kind=wall&skirting=banana&layers=${encodeURIComponent(JSON.stringify(layers))}`);
+    expect(banana?.id).toBe(id);
+    expect(banana?.layers[0].p).toBe("b1");
+    expect(banana?.skirting).toBe(true);
+    expect(parseRoomLink(`#room=${id}&skirting=on`)?.skirting).toBe(true);
+  });
+
+  it("does not read the switch out of the layers' own text", () => {
+    // a layer whose text holds "&skirting=off" (encoded, as roomLink writes it): the link says nothing of it
+    const odd: StoredLayer[] = [{ k: "wall", p: "x&skirting=off", t: "all&skirting=off", l: look }];
+    const on = parseRoomLink(roomLink(id, "wall", odd));
+    expect(on?.skirting).toBe(true);
+    expect(on?.layers).toEqual(odd);
+    // and when it is really off, the layers are still whole
+    const off = parseRoomLink(roomLink(id, "wall", odd, false));
+    expect(off?.skirting).toBe(false);
+    expect(off?.layers).toEqual(odd);
+  });
+});
+
 describe("the tile link", () => {
   it("names the tile and the section", () => {
     const link = tileLink("0123456789abcdef", "wall");

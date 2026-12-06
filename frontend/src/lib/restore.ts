@@ -23,22 +23,28 @@ export interface RoomLink {
   id: string;
   kind: Kind | null;
   layers: StoredLayer[];
+  /** The skirting is on, unless the link says `&skirting=off` (any other value, or none: on).
+   *  Optional so a link built by hand (a test's) stands; `parseRoomLink` always says. */
+  skirting?: boolean;
 }
 
-/** The room's link: the room and its layers, so a reload (or the link) reopens it. */
-export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[]): string {
-  return `#room=${roomId}&kind=${kind}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
+/** The room's link: the room and its layers, so a reload (or the link) reopens it.
+ *  The skirting is written only when it is off, so a link with it on is what it always was. */
+export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[], skirting = true): string {
+  const off = skirting ? "" : "&skirting=off";
+  return `#room=${roomId}&kind=${kind}${off}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
 }
 
-export function parseRoomLink(hash: string): RoomLink | null {
-  const m = hash.match(/^#room=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?(?:&layers=(.*))?$/);
+export function parseRoomLink(hash: string): (RoomLink & { skirting: boolean }) | null {
+  const m = hash.match(/^#room=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?(?:&skirting=([^&]*))?(?:&layers=(.*))?$/);
   if (!m) return null;
   const kind = (m[2] as Kind | undefined) ?? null;
+  const skirting = m[3] !== "off";
   try {
-    const layers = m[3] ? (JSON.parse(decodeURIComponent(m[3])) as StoredLayer[]) : [];
-    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [] };
+    const layers = m[4] ? (JSON.parse(decodeURIComponent(m[4])) as StoredLayer[]) : [];
+    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [], skirting };
   } catch {
-    return { id: m[1], kind, layers: [] };
+    return { id: m[1], kind, layers: [], skirting };
   }
 }
 

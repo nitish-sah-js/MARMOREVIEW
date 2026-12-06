@@ -3,7 +3,9 @@
  * The page itself (`pages/RoomView.tsx`) only renders what this hands it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type ComposeLayer, type EdgeSettings, type Kind, type Look, type Marble, type Room, type ScanSurface } from "../api";
+import {
+  api, type ComposeLayer, type EdgeSettings, type Kind, type Look, type Marble, type Room, type ScanSurface, type SkirtingState,
+} from "../api";
 import { useAuth } from "../auth";
 import { type SplitTool } from "../components/SplitEditor";
 import { undoRedoKey } from "../lib/keys";
@@ -35,7 +37,7 @@ export interface Props {
   products: Marble[];
   initial: { product: Marble; kind: Kind };
   /** Reopen this room (from its link) instead of asking for a photo. */
-  restore?: { room: Room; layers: StoredLayer[] } | null;
+  restore?: { room: Room; layers: StoredLayer[]; skirting?: boolean } | null;
   onFix: (room: Room, surface: ScanSurface | undefined, kind: Kind) => void;
   /** A scan changed by the manual editor; applied to the current room. */
   scanPatch?: ScanPatch | null;
@@ -100,6 +102,11 @@ export function useRoomView(props: Props) {
   });
   const [kind, setKind] = useState<Kind>(initial.kind);
   const [result, setResult] = useState<string | null>(null);
+  // The skirting: on for every new room, sent with every compose, kept in the room's link. What the
+  // compose last said of it ("on" / "off" as drawn, "none" where the switch can do nothing, also
+  // when the server sends no such key) decides whether the checkbox is shown at all.
+  const [skirting, setSkirting] = useState(restore?.skirting ?? true);
+  const [skirtingAnswer, setSkirtingAnswer] = useState<SkirtingState>("none");
   const [composing, setComposing] = useState(false);
   const [error, setError] = useState<string | null>(null); // photo / scan problems
   const [composeError, setComposeError] = useState<string | null>(null);
@@ -179,7 +186,7 @@ export function useRoomView(props: Props) {
         const l = layers[k];
         return l ? [{ k, p: l.product.id, t: l.target, l: l.look, e: l.edge }] : [];
       });
-      const link = roomLink(room.id, kind, stored);
+      const link = roomLink(room.id, kind, stored, skirting);
       // The seller's own page and the admin's are separate: do not steal their hash.
       if (here !== link && !here.startsWith("#seller") && !here.startsWith("#admin")) {
         window.history.replaceState(null, "", link);
@@ -187,7 +194,7 @@ export function useRoomView(props: Props) {
     } else if (here.startsWith("#room=")) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
-  }, [room, layers, kind]);
+  }, [room, layers, kind, skirting]);
 
   const scanOk = room?.scan.status === "ok";
   const surfacesOf = (k: Kind): ScanSurface[] => (room ? room.scan.surfaces.filter((s) => s.kind === k) : []);
@@ -221,24 +228,29 @@ export function useRoomView(props: Props) {
     if (!room || composeLayers.length === 0) {
       setComposing(false);
       setResult(null);
+      setSkirtingAnswer("none");
       return;
     }
     setComposing(true);
     const timer = setTimeout(async () => {
       try {
-        const { image_url } = await api.compose(room.id, composeLayers);
+        const { image_url, skirting: said } = await api.compose(room.id, composeLayers, skirting);
         if (!(await preloadImage(image_url))) throw new Error("The result image could not be loaded");
         if (seq !== requestSeq.current) return;
         setResult(image_url);
+        setSkirtingAnswer(said === "on" || said === "off" ? said : "none");
         setComposeError(null);
       } catch (e) {
-        if (seq === requestSeq.current) setComposeError((e as Error).message);
+        if (seq === requestSeq.current) {
+          setComposeError((e as Error).message);
+          setSkirtingAnswer("none");
+        }
       } finally {
         if (seq === requestSeq.current) setComposing(false);
       }
     }, COMPOSE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [room, composeKey]); // composeKey stands for composeLayers
+  }, [room, composeKey, skirting]); // composeKey stands for composeLayers
 
   async function onPhoto(file: File | undefined) {
     if (!file || scanning) return;
@@ -251,6 +263,7 @@ export function useRoomView(props: Props) {
       setPhoto(URL.createObjectURL(blob));
       setRoom(null);
       setResult(null);
+      setSkirting(true); // a new room starts with the skirting on
       setScanning(true);
       const created = await api.createRoom(form);
       if (seq === photoSeq.current) setRoom(created);
@@ -266,6 +279,7 @@ export function useRoomView(props: Props) {
     setPhoto(null);
     setRoom(null);
     setResult(null);
+    setSkirting(true);
     setError(null);
     setComposeError(null);
     setScanning(false);
@@ -482,10 +496,13 @@ export function useRoomView(props: Props) {
     scanning,
     scanOk,
     selectedPart,
+    skirting,
+    skirtingAnswer,
     setChoosingFix,
     setKind,
     setPartTile,
     setSelectedPart,
+    setSkirting,
     setSplitting,
     setSplitTool,
     snapSplit,

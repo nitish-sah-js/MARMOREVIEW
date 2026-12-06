@@ -422,12 +422,27 @@ Model licences (checked 2026-10-28 from the LICENSE files / Hugging Face model c
   model). Check the model card's licence before a commercial deploy.
 - SegFormer-B5 (`nvidia/segformer-*`, only the fallback / opt-in label model): NVIDIA
   Source Code License for SegFormer – non-commercial ("research or evaluation purposes
-  only").
+  only"). `MARBLE_LABEL_FALLBACK=off` makes it unreachable (see the switch above).
 - OneFormer Swin-L (`shi-labs/oneformer_ade20k_swin_large`): MIT (model card).
 - SAM 2.1 (`facebook/sam2.1-hiera-small`, `sam2` package): Apache-2.0.
 - MoGe-2 (`Ruicheng/moge-2-vitl-normal`, `moge` package): MIT.
+
+Four licence questions that are **not settled** (none of the lines above clears
+anything; each needs a person who can answer for it before the first paying seller
+uses a deploy):
+1. **OneFormer** (labels every upload): its code and model card say MIT, but the
+   ADE20K site says its data is for non-commercial research, and a dataset card says
+   BSD-3. Does the data's licence reach the weights?
+2. **SegFormer-B5**: non-commercial, and picked automatically when the chosen label
+   model fails to load. Is `MARBLE_LABEL_FALLBACK=off` set, and in the deployed code?
+3. **Mask2Former** (opt-in): its model zoo says CC BY-NC 4.0 while its model card
+   says "other". Is it ever chosen on a commercial deploy?
+4. **Marigold** (lighting): CreativeML Open RAIL++-M allows commercial use under its
+   use restrictions, which must be passed on. Has the model card been read, and are the
+   restrictions passed on, before the deploy?
 - Mask2Former (`facebook/mask2former-swin-large-ade-semantic`, opt-in): the model card
-  says only "other"; not checked further.
+  says "other"; the Mask2Former model zoo says CC BY-NC 4.0, so treat it as
+  non-commercial until somebody who can answer for it says otherwise.
 
 Speed on a warm server (RTX 4050 laptop, 6 GB; `backend/scripts/bench_scan.py`,
 1600 px photos, with the depth gate; measured 2026-10-28 with the earlier lighting
@@ -515,7 +530,16 @@ Env vars:
   `nvidia/segformer-b5-finetuned-ade-640-640` (SegFormer-B5, ~0.1 s, ~0.8 GB; the
   previous default; other SegFormer ADE20K checkpoints work too). If the chosen
   model fails to load or to label a small test image, SegFormer-B5 is used (with a
-  warning in the log).
+  warning in the log) - unless the licence lock below is set.
+- `MARBLE_LABEL_FALLBACK` – the licence lock. **On by default** (today's behaviour: a
+  failed label model falls back to SegFormer-B5). `off` (also `0`, `false`, `no`):
+  SegFormer-B5 is non-commercial, so it is never loaded, neither as the fallback nor
+  as the chosen model (`MARBLE_LABEL_MODEL` naming SegFormer, or any id that is not
+  Mask2Former or OneFormer, gives no labeller); a failed label model then means the
+  scan says "unavailable" and the manual tools still work. **A commercial deploy
+  sets it to `off`.** Read each time a label model is loaded, but the result is kept
+  for the life of the server process (like `MARBLE_LABELER`), so set it before the
+  server starts.
 - `MARBLE_INTRINSIC` – light the tile with the Marigold lighting model's shading; **on
   by default** (`auto`). `off`: new uploads do not create model shading and any cached
   `shading.npy` is ignored, so the tile is lit from the blurred photo instead. A
@@ -538,6 +562,21 @@ Env vars:
 - `MARBLE_BAND` – off by default; `MARBLE_BAND=on` re-tones the rim of old surface
   around objects in the room view to the new tile (experimental: it can roughen
   edges that were clean, see `docs/acceptance-edges.md`);
+- `MARBLE_FLOOR_RECLAIM` – off by default; `on` gives the floor back the pieces the
+  label model called wall that lie level on the floor's plane with no wall rising from
+  them (the bright floor of a window bay). Read on every scan;
+- `MARBLE_WALL_MERGE_GUARD` – off by default; `on` keeps a wall its own plane where the
+  scan would join it to a near-parallel surface (a box 12 cm in front of it) as one plane
+  that fits neither. Read on every scan;
+- `MARBLE_SKIRTING` – off by default; `on` lets the room view draw a skirting: a 100 mm
+  strip of the floor's tile standing upright along the foot of each wall
+  (`pipeline/skirting.py`), which the compose request turns on or off (`skirting`, on
+  when left out; off carries the wall's tile down to the floor line). Either way the
+  walls are closed down to their floor line and the floor under them. A wall whose
+  frame does not meet the floor where the photo shows it (more than 50 mm off) is left
+  as it was, and there is no band where no wall stands above it (a door's threshold). While the switch
+  is off the room view is drawn as before, whatever the request says. Read on every
+  compose; the benchmark's drawn outlines follow it (its result records `skirting`);
 - `MARBLE_GLOSS` – the soft reflection: `on` (default) is the finish's own
   strength, `off` is none, a number in [0, 1] is a multiplier of it;
 - `MARBLE_SHADING_MODE` – how the room's light is applied to the tile: `full`
@@ -582,7 +621,8 @@ Env vars:
   the scan's replaced alpha, scanned and corrected label maps (pixels the user circled
   in with *Add* count as the surface even where the scan said object), the loops and
   their masks for a later SAM fine-tune, `manifest.jsonl`;
-  `--kind`, `--since`, `--out`). `backend/scripts/finetune_labeler.py <dataset>`
+  `--kind`, `--since`, `--out`, `--exclude-rooms scripts/benchmark_holdout.json` to leave
+  out the benchmark's holdout rooms). `backend/scripts/finetune_labeler.py <dataset>`
   fine-tunes the label model on it (backbone frozen by default, fits a 6 GB GPU; loss on
   the app's 6 codes, edges weighted up; held-out rooms scored before and after, in
   `report.json`) and saves to `storage/models/<family>-finetuned-<time>/`; point
@@ -599,6 +639,17 @@ Env vars:
   `--compare A.json B.json` gives the difference between two runs, for example with
   and without a fine-tuned `MARBLE_LABEL_MODEL`. Train the label model only where
   the benchmark charges the errors to it.
+  It also measures the edges, each on the scan's alphas and on the alphas the room view
+  draws (`services/drawing.py`'s `drawn_outlines`, the compose's own call): the outline
+  within 1, 2 and 3 px, the floor/wall seam (distance, gap, climb), the untiled halo
+  around objects and its counterweight, object pixels that got tile. Every edge number
+  is given over all edges and over the edges a person drew (from the fix records in
+  `storage/training/`; "too few to judge" under 100 px); summaries are medians and, in
+  `--compare`, counts of rooms that moved. `--split holdout` / `--split tuning` runs one
+  half of `backend/scripts/benchmark_holdout.json` (12 rooms nothing is tuned on; the
+  fine-tune refuses to train on them); `--timing` times every step of an upload in
+  memory. The baseline is `docs/benchmark-2026-12-06.md`.
+- **The straight-edge probe** (`backend/scripts/edge_probe.py --split tuning --out storage/diag/edge-probe`, read-only) measures how far each drawn outline wobbles, what lies across it and which step made the wobble; the result is `docs/edge-probe-2026-12-06.md`.
 
 The models run on CUDA when available (the label model and the lighting model in
 fp16) and on the CPU otherwise (slow, no 10 s promise). The server loads all four at
@@ -654,7 +705,7 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 | POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
 | GET | `/api/rooms/{id}` | the room (photo, size) with its current scan: reopening a room from its link |
 | GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`..., `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
-| POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?, thickness_mm?, overhang_mm?, edge_profile?}]}` (1-3 layers, each surface in one layer; a countertop brings its front edge; the optional edge fields are a room-preview override) -> `image_url`; 409 without a scan, 400 if the product is not offered for a surface or the caller may not use it |
+| POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?, thickness_mm?, overhang_mm?, edge_profile?}], skirting?}` (1-3 layers, each surface in one layer; a countertop brings its front edge; the optional edge fields are a room-preview override; `skirting`, true when left out, is read only with `MARBLE_SKIRTING` on) -> `{image_url, skirting}` (`skirting`: `on`, `off`, or `none` when the switch is off or the room has no walls in its frame); 409 without a scan, 400 if the product is not offered for a surface or the caller may not use it |
 | POST | `/api/rooms/{id}/scan/surfaces` | `{kind, mask_id, quad, quad_width_mm, quad_height_mm?, replaces?, clad?, width_set?}`: add a hand-selected surface (from `/segment`) to the scan, or replace one of the same kind; cut against the scan's objects -> the new scan. `width_set: true`: the customer typed or measured `quad_width_mm`, and it sets the scale of the whole room (every surface is drawn with it; 400 when it is more than 5 times, or less than a fifth of, what the photo shows); without it the width is the editor's own estimate and the surface is saved at the room's measure. `clad: true` (walls only): the selection is an object (a box, a pillar) and is saved as one surface per face, each on its own plane from the depth points, grouped as one "Box N" (each surface's `group`); replacing any face replaces the whole object. The response adds `clad: {group, faces}`, or `{faces: 1, reason: "one_plane" \| "no_depth"}` when it was saved as one surface |
 | POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` -> mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback` / `manual`), `focal_px` |
 | POST | `/api/rooms/{id}/segment/loop` | `{polygon, mode: redraw/add/cut, base_mask_id?, surface, snap?}` (`snap: false` = apply the shape exactly): edit a selection with a rough loop (add / cut need `base_mask_id`) -> the same answer as `/segment`; the new mask records its parent, so the save knows what was added / cut |

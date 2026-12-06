@@ -5,7 +5,9 @@ folded into the few codes the room scan needs (probabilities summed per code, th
 argmax over codes). Three models are supported (`MARBLE_LABEL_MODEL`,
 by checkpoint id): OneFormer Swin-L (default), Mask2Former Swin-L and SegFormer-B5.
 Optional: without a model the caller falls back to the classical path (`get_labeler()`
-returns None); if the chosen model fails to load or run, SegFormer is tried instead.
+returns None); if the chosen model fails to load or run, SegFormer is tried instead -
+unless the licence lock `MARBLE_LABEL_FALLBACK=off` is set (SegFormer is non-commercial):
+then SegFormer is never loaded and a failed model means no labeller.
 """
 from __future__ import annotations
 
@@ -16,6 +18,8 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+from . import config
 
 log = logging.getLogger(__name__)
 
@@ -423,13 +427,24 @@ def _working(lab: _Labeler) -> _Labeler:
 
 def _load_labeler(model_id: str) -> _Labeler | None:
     """The model of `model_id`; if it fails to load or run, SegFormer-B5; None if
-    neither works."""
+    neither works. With the licence lock (`MARBLE_LABEL_FALLBACK=off`) SegFormer, the
+    non-commercial model, is never loaded: not as the fallback, and not when the chosen
+    id is one (any id that is not Mask2Former or OneFormer is taken as SegFormer)."""
     cls = labeler_class(model_id)
+    locked = not config.label_fallback_enabled()
+    if locked and cls is SegformerLabeler:
+        log.warning("Label model %s is SegFormer (non-commercial) and MARBLE_LABEL_FALLBACK=off; "
+                    "no labeller", model_id)
+        return None
     try:
         return _working(cls(model_id))
     except Exception as e:  # missing package, no network for weights, ...
         if cls is SegformerLabeler:
             log.warning("Semantic labeller unavailable (%s)", e)
+            return None
+        if locked:
+            log.warning("Label model %s unavailable (%s); MARBLE_LABEL_FALLBACK=off, so no "
+                        "SegFormer fallback and no labeller", model_id, e)
             return None
         log.warning("Label model %s unavailable (%s); falling back to SegFormer", model_id, e)
     try:

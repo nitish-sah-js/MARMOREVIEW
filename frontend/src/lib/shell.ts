@@ -39,6 +39,7 @@ export interface ScanPatch {
 interface Restored {
   room: Room;
   layers: StoredLayer[];
+  skirting: boolean;
   n: number;
 }
 
@@ -66,7 +67,7 @@ export type ShellAction =
   | { type: "fix"; room: Room; surface?: ScanSurface; kind: Kind }
   | { type: "fixCancel" }
   | { type: "fixDone"; scan: Scan; roomId: string; kind: Kind }
-  | { type: "restore"; room: Room; layers: StoredLayer[]; product: Marble; kind: Kind }
+  | { type: "restore"; room: Room; layers: StoredLayer[]; skirting?: boolean; product: Marble; kind: Kind }
   | { type: "openTile"; product: Marble; kind: Kind }
   | { type: "roomDeleted"; id: string };
 
@@ -128,7 +129,7 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
         ...state,
         fixing: null, // an editor open on the room shown before belongs to that room
         ownTile: false,
-        restore: { room: action.room, layers: action.layers, n: (state.restore?.n ?? 0) + 1 },
+        restore: { room: action.room, layers: action.layers, skirting: action.skirting ?? true, n: (state.restore?.n ?? 0) + 1 },
         picked: { product: action.product, kind: action.kind },
         browsing: false,
       };

@@ -200,6 +200,7 @@ Compose, `POST /api/rooms/{id}/compose` (`api/compose.py`):
 | Frontend | `cd frontend && npm run build && npm run test` | Any frontend change |
 | Route fixture | `cd backend && FREEZE_ROUTES=1 .venv/Scripts/python -m pytest -q tests/test_routes_fixture.py` | After adding, removing or changing a route |
 | Parity fixture | `cd backend && .venv/Scripts/python scripts/make_parity.py` | After changing maths the browser mirrors (homography, partition) |
+| Real-room benchmark | `cd backend && .venv/Scripts/python scripts/benchmark.py --run --split holdout`, then `--compare A.json B.json` | Any change judged on real rooms (a model, a threshold, the drawn outlines). Loads the models: nothing else on the GPU. Judge on the holdout (`scripts/benchmark_holdout.json`), never tune on it |
 
 ## Scaling limits
 

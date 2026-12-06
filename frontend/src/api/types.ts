@@ -165,6 +165,15 @@ export interface ComposeLayer {
   edge_profile?: EdgeProfile;
 }
 
+/** What the compose says of the skirting: as drawn, or "none" where the switch can do nothing
+ *  (a server that sends no such key is read the same way). */
+export type SkirtingState = "on" | "off" | "none";
+
+export interface ComposeAnswer {
+  image_url: string;
+  skirting?: SkirtingState;
+}
+
 export interface AddSurfaceParams {
   kind: Kind;
   mask_id: string;

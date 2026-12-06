@@ -24,6 +24,7 @@ import re
 import shutil
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -134,3 +135,58 @@ def remove(room_id: str) -> bool:
 def count() -> int:
     d = root() / "rooms"
     return sum(1 for p in d.glob("*/meta.json")) if d.exists() else 0
+
+
+def _gray(p: Path, shape) -> np.ndarray | None:
+    """A recorded mask (bool), or None when it is missing or not this photo's size."""
+    if not p.exists():
+        return None
+    m = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+    return m >= 128 if m is not None and m.shape == tuple(shape) else None
+
+
+def _when(stamp: str | None) -> datetime | None:
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z") if stamp else None
+    except ValueError:
+        return None
+
+
+def person_drawn(room_id: str, shape: tuple[int, int], until: str | None = None,
+                 training: Path | None = None) -> tuple[dict[str, np.ndarray], int]:
+    """Where a person drew the room's outline, per kind: the pixels within 1 px of what
+    their own edits changed, read from the fix records (`training.log_fix`:
+    `storage/training/{room}/fixes/*/`) made up to `until` (the freeze's time).
+
+    A fix changed `added.png` (what add loops, an exact redraw or an edge's fill put in),
+    `cut.png` (what cut loops or an edge's trim took out) and, when it started from the
+    scan's outline (`start.png`), whatever its final selection (`mask.png`) has that the
+    start had not, or lost (a snapped redraw records neither). An edge of the truth within
+    1 px of those pixels was drawn by a person; the rest is the outline the fix started
+    from, the scan's own. Returns ({kind: bool mask}, the number of fix records read).
+    A room deleted from the app has no records left: nothing counts as drawn."""
+    out = {k: np.zeros(shape, bool) for k in KINDS}
+    root = (training or storage.root() / "training") / room_id / "fixes"
+    limit = _when(until)
+    n = 0
+    for fix in sorted(root.glob("*")) if root.exists() else []:
+        try:
+            meta = json.loads((fix / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # an unfinished record
+        kind = meta.get("kind")
+        when = _when(meta.get("time"))
+        if kind not in out or (limit is not None and when is not None and when > limit):
+            continue
+        n += 1
+        changed = np.zeros(shape, bool)
+        for name in ("added.png", "cut.png"):
+            m = _gray(fix / name, shape)
+            if m is not None:
+                changed |= m
+        start, mask = _gray(fix / "start.png", shape), _gray(fix / "mask.png", shape)
+        if start is not None and mask is not None:
+            changed |= start ^ mask
+        out[kind] |= changed
+    near = np.ones((3, 3), np.uint8)
+    return {k: cv2.dilate(m.astype(np.uint8), near).astype(bool) for k, m in out.items()}, n

@@ -20,7 +20,7 @@ import numpy as np
 from .depth import RoomGeometry
 from .geometry import CAMERA_HEIGHT_RANGE_MM, MIN_PLANE_INLIERS, intrinsics, sample_points
 from .labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
-from . import slab_edge
+from . import config, slab_edge
 
 # Inlier bands are relative to the plane's distance: a monocular depth error of e % moves
 # a point off its plane by e % of the plane's distance, whatever the viewing angle.
@@ -43,6 +43,16 @@ MIN_WALL_FRACTION = 0.05
 WALL_TO_FLOOR_DEG = 10.0  # walls: normal within 10° of perpendicular to the floor normal
 WALL_MAX_SIN_Y = np.sin(np.radians(35))  # walls without a floor: |n_y| < sin 35°
 MERGE_DEG, MERGE_MM, MERGE_FRAC = 8.0, 150.0, 0.04  # |Δd| < max(150 mm, 4 % of d)
+# With MARBLE_WALL_MERGE_GUARD: where the joined plane keeps under MERGE_KEEP_LARGER of the
+# larger part's own points and the smaller part stands clear of the larger's plane (a step: its
+# nearest points, the 5th percentile, more than MERGE_STEP_BANDS bands off it; a slice of a bent
+# wall starts at the wall), the larger part keeps its own plane. Measured on the 36 benchmark
+# rooms (docs/trace-dropped-walls-2026-12-06.md, 2a): of the 8 merges, 6 kept >= 99.3 % of the
+# larger part; c096dcf65c3143b2 (a cistern box 119 mm before a wall) kept 37 %, its box 9.6 % of
+# the distance off the wall (5 bands); 4c366313fc844257 (one wall in a bent depth map) kept 48 %,
+# its slice 1.9 % off (1.2 bands): joined, that wall meets the floor on the right line.
+MERGE_KEEP_LARGER = 0.9
+MERGE_STEP_BANDS = 3.0
 
 LEVEL_DEG = 10.0  # ceiling / countertop normals within 10° of the floor normal
 MAX_TILT_DEG = 75.0  # horizontal planes without a floor (as in geometry.plane_from_points)
@@ -171,6 +181,18 @@ SPECK_MIN_POINTS = 4  # distinct valid grid points for the plane test to mean an
 SPECK_MAX_DCOLOR_FEW_POINTS = 6.0  # ...with fewer (but some) only a near-invisible speck is floor
 SPECK_RING_PX = 5  # the floor it must look like: label pixels this close around it
 SPECK_MAX_DCOLOR = 12.0  # mean colour vs the ring's median, 8-bit Lab units (above)
+
+# Floor the label model called wall (`reclaim_floor_walls`, MARBLE_FLOOR_RECLAIM, off by
+# default). In the owner's window room (eb42e3d4445f4607, 2026-12-06) it called 26 % of a
+# bay's bright floor "wall": pieces on the floor's plane that no wall owns, left bare. A
+# piece is floor when it is level and no wall rises from it. Measured on that room's bay
+# pieces and, with every wall plane taken away (each wall's foot then a candidate), on the
+# feet of the walls of the 36 benchmark rooms:
+RECLAIM_MIN_POINTS = 25  # distinct valid grid points to judge a piece (the bay's smallest had 31)
+# At most this share of the pixels right above a piece is wall-labelled: the bay's pieces had
+# 0-0.28 on the stored labels (one touches a reveal's foot), 0.19 on OneFormer's live labels;
+# the walls' feet that looked level had 0.46-1.0 stored, 0.81-1.0 live.
+RECLAIM_MAX_RISE = 1 / 3
 
 
 @dataclass
@@ -406,6 +428,7 @@ def _fit_walls(pts: np.ndarray, floor_n, band, rng) -> list[_Fit]:
         found.append((res[0], remaining[res[1]]))
         remaining = remaining[~res[1]]
 
+    guard = config.wall_merge_guard_enabled()
     merged = True
     while merged:  # merge near-identical planes (one wall split in two)
         merged = False
@@ -414,6 +437,13 @@ def _fit_walls(pts: np.ndarray, floor_n, band, rng) -> list[_Fit]:
                 if _same_plane(found[i][0], found[j][0]):
                     union = np.vstack([found[i][1], found[j][1]])
                     fit = _refine(union, np.ones(len(union), bool), band)
+                    if fit is not None and guard:
+                        larger, smaller = ((found[i], found[j]) if len(found[i][1]) >= len(found[j][1])
+                                           else (found[j], found[i]))
+                        step = np.percentile(larger[0].residual(smaller[1]), 5) / larger[0].distance
+                        if (fit.inliers(larger[1]).mean() < MERGE_KEEP_LARGER
+                                and step > MERGE_STEP_BANDS * larger[0].band):
+                            fit = larger[0]  # a step joined to the wall: keep the wall's own
                     if fit is not None:
                         found[i] = (fit, union)
                         del found[j]
@@ -1490,6 +1520,93 @@ def absorb_floor_specks(image_bgr: np.ndarray, labels: np.ndarray, planes: list[
         sel = ok.copy()
         sel[ok] = on_px[gy[ok] * geo.valid.shape[1] + gx[ok]]
         support[ys[sel], xs[sel]] = True
+    if out is labels:
+        return labels, planes
+    return out, [replace(p, support=support) if p is floor else p for p in planes]
+
+
+def _sight_slope(grid: np.ndarray, geo: RoomGeometry, floor: ScanPlane) -> float:
+    """How steep a piece is along the lines of sight, in degrees from level: in each column
+    of the point grid its top and its bottom point, their height difference over their
+    horizontal distance, summed over the columns (`grid`: the piece's flat grid indices).
+    A level area runs away from the camera without rising; an upright strip rises without
+    running (and a plane fitted to a strip along two walls' feet is level: it is fitted to
+    an L of points). 90 when no column has two points."""
+    i, j = np.divmod(grid, geo.valid.shape[1])
+    order = np.lexsort((i, j))
+    i, j = i[order], j[order]
+    first = np.r_[True, j[1:] != j[:-1]]
+    last = np.r_[j[1:] != j[:-1], True]
+    two = i[first] != i[last]
+    if not two.any():
+        return 90.0
+    v = (geo.points[i[first][two], j[first][two]].astype(np.float64)
+         - geo.points[i[last][two], j[last][two]].astype(np.float64))
+    rise = v @ floor.normal
+    run = np.linalg.norm(v - rise[:, None] * floor.normal, axis=1)
+    return float(np.degrees(np.arctan2(np.abs(rise).sum(), run.sum())))
+
+
+def reclaim_floor_walls(labels: np.ndarray, planes: list[ScanPlane],
+                        geo: RoomGeometry | None) -> tuple[np.ndarray, list[ScanPlane]]:
+    """Relabel FLOOR, and add to the floor's support, the wall-labelled pieces that are the
+    floor (MARBLE_FLOOR_RECLAIM, `config.floor_reclaim_enabled`; off: the input itself).
+
+    A piece is a connected part of the wall-labelled pixels that no wall plane supports and
+    whose point is on the floor's plane within the floor's own support band (max(
+    SUPPORT_TOL_FRAC, band) of its distance: what `_PixelPoints.assign` gave the floor, and
+    what the depth gate keeps whole). It is floor when it touches the floor's support, has
+    RECLAIM_MIN_POINTS valid grid points, and is a level area, not an upright strip: the
+    plane fitted to its points and its slope along the lines of sight (`_sight_slope`) are
+    within LEVEL_DEG of level, and at most RECLAIM_MAX_RISE of the pixels right above it are
+    wall-labelled (a wall's foot is within the floor's band too, and a depth model that
+    rounds the corner lays it flat; the wall rising from it says what it is). An OBJECT
+    pixel is never touched, nor a wall's support. Without the switch, depth or a floor
+    plane nothing changes. Returns the labels (a copy if changed) and the planes."""
+    if not config.floor_reclaim_enabled() or geo is None:
+        return labels, planes
+    floor = next((p for p in planes if p.id == "floor"), None)
+    if floor is None:
+        return labels, planes
+    free = labels == WALL
+    for p in planes:
+        if p.kind == "wall":
+            free &= ~p.support
+    if not free.any():
+        return labels, planes
+    pix = _PixelPoints(geo, labels.shape)
+    rel = np.full(geo.valid.shape, np.inf)
+    rel[geo.valid] = np.abs(geo.points[geo.valid].astype(np.float64) @ floor.normal
+                            - floor.distance) / floor.distance
+    on = (rel < max(SUPPORT_TOL_FRAC, floor.band))[pix.iy[:, None], pix.ix[None, :]]
+    count, comp, stats, _ = cv2.connectedComponentsWithStats((free & on).astype(np.uint8), connectivity=8)
+    h, w = labels.shape
+    k3 = np.ones((3, 3), np.uint8)
+    out, support = labels, floor.support
+    for c in range(1, count):
+        x, y, bw, bh = stats[c, :4]
+        x0, y0, x1, y1 = max(x - 1, 0), max(y - 1, 0), min(x + bw + 1, w), min(y + bh + 1, h)
+        m = comp[y0:y1, x0:x1] == c
+        if not (cv2.dilate(m.astype(np.uint8), k3).astype(bool) & floor.support[y0:y1, x0:x1]).any():
+            continue  # not beside the floor
+        ys, xs = np.nonzero(m)
+        ys, xs = ys + y0, xs + x0
+        grid = np.unique(pix.iy[ys] * geo.valid.shape[1] + pix.ix[xs])
+        if len(grid) < RECLAIM_MIN_POINTS:
+            continue  # too few points to judge: as today
+        pts = geo.points.reshape(-1, 3)[grid].astype(np.float64)
+        normal = np.linalg.svd(pts - pts.mean(0), full_matrices=False)[2][2]
+        if _angle(normal, floor.normal) >= LEVEL_DEG or _sight_slope(grid, geo, floor) >= LEVEL_DEG:
+            continue  # not a level area: an upright strip, a ramp, a step's edge
+        above = np.zeros_like(m)
+        above[:-1] = m[1:]
+        above &= ~m  # the pixels right above the piece
+        if not above.any() or (labels[y0:y1, x0:x1][above] == WALL).mean() > RECLAIM_MAX_RISE:
+            continue  # a wall rises from it: its foot
+        if out is labels:
+            out, support = labels.copy(), support.copy()
+        out[ys, xs] = FLOOR
+        support[ys, xs] = True
     if out is labels:
         return labels, planes
     return out, [replace(p, support=support) if p is floor else p for p in planes]

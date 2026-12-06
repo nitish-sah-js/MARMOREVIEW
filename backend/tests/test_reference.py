@@ -26,7 +26,8 @@ from app.pipeline.texture import build_texture
 from .render_cases import CASES, VARIANTS, render_case
 
 REFERENCE_DIR = Path(__file__).resolve().parent / "reference"
-SWITCHES = ("MARBLE_SLAB_EDGE", "MARBLE_GLOSS", "MARBLE_SHADING_MODE", "MARBLE_MIP")
+SWITCHES = ("MARBLE_SLAB_EDGE", "MARBLE_GLOSS", "MARBLE_SHADING_MODE", "MARBLE_MIP", "MARBLE_FLOOR_RECLAIM",
+            "MARBLE_WALL_MERGE_GUARD", "MARBLE_SKIRTING")
 
 
 @pytest.fixture(autouse=True)

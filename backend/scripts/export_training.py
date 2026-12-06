@@ -30,6 +30,11 @@ but not perfect: touch up a sample of masks by hand before training edge models.
     cd backend
     .venv/Scripts/python scripts/export_training.py                      # -> storage/datasets/<time>/
     .venv/Scripts/python scripts/export_training.py --kind wall --since 2026-11-01 --out D:/data/walls
+    .venv/Scripts/python scripts/export_training.py --exclude-rooms scripts/benchmark_holdout.json
+
+`--exclude-rooms` leaves out every fix of the rooms a file names: the benchmark's holdout
+(`scripts/benchmark_holdout.json`, its `holdout` list) or a JSON list of room ids. A model
+trained on a room the benchmark judges it with would be judged on what it learned.
 """
 from __future__ import annotations
 
@@ -77,9 +82,20 @@ def fixed_labels(auto: np.ndarray, mask: np.ndarray, before: np.ndarray | None, 
     return out
 
 
-def export(storage: Path, out: Path, kind: str | None = None, since: str | None = None) -> list[dict]:
-    """Write the dataset to `out`; returns the manifest rows."""
-    rows, skipped = [], 0
+def excluded_rooms(path: Path) -> set[str]:
+    """The room ids a file names: a holdout file (`{"holdout": [...]}`) or a JSON list."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    ids = data["holdout"] if isinstance(data, dict) else data
+    if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+        raise SystemExit(f"{path}: expected a list of room ids (or a holdout file)")
+    return set(ids)
+
+
+def export(storage: Path, out: Path, kind: str | None = None, since: str | None = None,
+           exclude: set[str] | None = None) -> list[dict]:
+    """Write the dataset to `out`, without the fixes of the rooms in `exclude`; returns the
+    manifest rows."""
+    rows, skipped, left_out = [], 0, 0
     out.mkdir(parents=True, exist_ok=True)
     for fix in sorted((storage / "training").glob("*/fixes/*")):
         meta_p = fix / "meta.json"
@@ -88,6 +104,9 @@ def export(storage: Path, out: Path, kind: str | None = None, since: str | None 
             continue
         meta = json.loads(meta_p.read_text(encoding="utf-8"))
         if (kind and meta["kind"] != kind) or (since and meta["time"][:10] < since):
+            continue
+        if exclude and meta["room_id"] in exclude:
+            left_out += 1
             continue
         image_p = storage / "rooms" / meta["room_image"]
         mask = _read_gray(fix / "mask.png")
@@ -130,19 +149,24 @@ def export(storage: Path, out: Path, kind: str | None = None, since: str | None 
             f.write(json.dumps(row) + "\n")
     if skipped:
         print(f"skipped {skipped} incomplete record(s)")
+    if exclude is not None:
+        print(f"left out {left_out} fix(es) of the {len(exclude)} excluded room(s)")
     return rows
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     default_storage = Path(os.environ.get("MARBLE_STORAGE", BACKEND / "storage"))
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--storage", type=Path, default=default_storage, help="the server's storage folder")
     ap.add_argument("--out", type=Path, help="output folder (default <storage>/datasets/<time>)")
     ap.add_argument("--kind", choices=sorted(CODES), help="only fixes of this surface kind")
     ap.add_argument("--since", help="only fixes on or after this date (YYYY-MM-DD)")
-    a = ap.parse_args()
+    ap.add_argument("--exclude-rooms", type=Path, metavar="FILE",
+                    help="leave out these rooms' fixes: a holdout file (scripts/benchmark_holdout.json) "
+                         "or a JSON list of room ids")
+    a = ap.parse_args(argv)
     out = a.out or a.storage / "datasets" / time.strftime("%Y%m%d-%H%M%S")
-    rows = export(a.storage, out, a.kind, a.since)
+    rows = export(a.storage, out, a.kind, a.since, excluded_rooms(a.exclude_rooms) if a.exclude_rooms else None)
     by_kind = {k: sum(r["kind"] == k for r in rows) for k in CODES}
     print(f"{len(rows)} sample(s) -> {out}  ({', '.join(f'{k} {n}' for k, n in by_kind.items())}; "
           f"{sum(r['action'] == 'replaced' for r in rows)} replaced, {sum(r['action'] == 'added' for r in rows)} added)")

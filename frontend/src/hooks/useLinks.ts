@@ -31,7 +31,9 @@ export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>):
           const open = (choice: RestoreChoice) => {
             if (!choice.product || !choice.kind) return false;
             setNotice(null);
-            dispatch({ type: "restore", room, layers: choice.layers, product: choice.product, kind: choice.kind });
+            dispatch({
+              type: "restore", room, layers: choice.layers, skirting: link.skirting, product: choice.product, kind: choice.kind,
+            });
             return true;
           };
           if (open(pickRestore(mine, link))) return;

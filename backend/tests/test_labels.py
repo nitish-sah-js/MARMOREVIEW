@@ -398,3 +398,194 @@ def test_class_names_match_any_synonym():
     ids = labels.class_ids({7: "ashcan, trash can, garbage can", 8: "sofa, couch", 9: "sink"},
                            labels.FIXTURE_NAMES)
     assert list(ids) == [7, 9]
+
+
+# ---------------------------------------------------------------- the licence lock
+# MARBLE_LABEL_FALLBACK=off: a commercial deploy never reaches the non-commercial
+# SegFormer, not as the fallback of a failed model and not as the chosen one.
+
+
+class _Made:
+    """Stub labellers that record what was built and what was run."""
+
+    def __init__(self):
+        self.built: list[tuple[str, str]] = []
+        self.ran: list[str] = []
+
+    def broken(self, tag):
+        made = self
+
+        class Broken:
+            name = tag
+
+            def __init__(self, model_id):
+                made.built.append((tag, model_id))
+                raise OSError("no weights")
+
+        return Broken
+
+    def fine(self, tag):
+        made = self
+
+        class Fine:
+            name = tag
+
+            def __init__(self, model_id):
+                made.built.append((tag, model_id))
+
+            def label(self, image_bgr):
+                made.ran.append(tag)
+                return np.zeros(image_bgr.shape[:2], np.uint8)
+
+        return Fine
+
+    def loads_but_breaks(self, tag):
+        made = self
+
+        class LoadsButBreaks:
+            name = tag
+
+            def __init__(self, model_id):
+                made.built.append((tag, model_id))
+
+            def label(self, image_bgr):
+                raise TypeError("unexpected keyword argument (stub)")
+
+        return LoadsButBreaks
+
+
+def _fresh_singleton(monkeypatch, model_id):
+    monkeypatch.setenv("MARBLE_LABELER", "auto")
+    monkeypatch.setattr(labels, "_labeler", None)
+    monkeypatch.setattr(labels, "_failed", False)
+    monkeypatch.setattr(labels, "LABEL_MODEL_ID", model_id)
+
+
+def test_lock_off_failed_model_gives_no_labeler_and_never_builds_segformer(monkeypatch):
+    made = _Made()
+    monkeypatch.setenv("MARBLE_LABEL_FALLBACK", "off")
+    _fresh_singleton(monkeypatch, labels.MASK2FORMER_ID)
+    monkeypatch.setattr(labels, "Mask2FormerLabeler", made.broken("mask2former"))
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    assert labels.get_labeler() is None
+    assert made.built == [("mask2former", labels.MASK2FORMER_ID)]  # SegFormer never even built
+    assert made.ran == []
+
+
+def test_lock_off_model_failing_its_first_forward_gives_no_labeler(monkeypatch):
+    made = _Made()
+    monkeypatch.setenv("MARBLE_LABEL_FALLBACK", "off")
+    monkeypatch.setattr(labels, "OneFormerLabeler", made.loads_but_breaks("oneformer"))
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    assert labels._load_labeler(labels.ONEFORMER_ID) is None
+    assert made.built == [("oneformer", labels.ONEFORMER_ID)]
+    assert made.ran == []
+
+
+def test_lock_off_refuses_segformer_chosen_by_checkpoint_id(monkeypatch):
+    made = _Made()
+    monkeypatch.setenv("MARBLE_LABEL_FALLBACK", "off")
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    assert labels._load_labeler(labels.SEGFORMER_ID) is None
+    # a checkpoint id the labeller class does not know is taken as SegFormer: refused too
+    assert labels._load_labeler("somebody/some-ade20k-checkpoint") is None
+    assert made.built == [] and made.ran == []
+
+
+def test_lock_off_refuses_segformer_chosen_through_get_labeler(monkeypatch):
+    made = _Made()
+    monkeypatch.setenv("MARBLE_LABEL_FALLBACK", "off")
+    _fresh_singleton(monkeypatch, labels.SEGFORMER_ID)
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    assert labels.get_labeler() is None
+    assert made.built == []
+
+
+@pytest.mark.parametrize("value", ["off", "OFF", " off ", "0", "false", "no"])
+def test_lock_off_spellings(monkeypatch, value):
+    made = _Made()
+    monkeypatch.setenv("MARBLE_LABEL_FALLBACK", value)
+    monkeypatch.setattr(labels, "Mask2FormerLabeler", made.broken("mask2former"))
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    assert labels._load_labeler(labels.MASK2FORMER_ID) is None
+    assert [tag for tag, _ in made.built] == ["mask2former"]
+
+
+def test_lock_off_leaves_a_working_chosen_model_alone(monkeypatch):
+    made = _Made()
+    monkeypatch.setenv("MARBLE_LABEL_FALLBACK", "off")
+    monkeypatch.setattr(labels, "OneFormerLabeler", made.fine("oneformer"))
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    lab = labels._load_labeler(labels.ONEFORMER_ID)
+    assert lab is not None and lab.name == "oneformer"
+    assert made.built == [("oneformer", labels.ONEFORMER_ID)]
+
+
+@pytest.mark.parametrize("value", [None, "", "on", "auto", "1"])
+def test_lock_at_its_default_keeps_the_segformer_fallback(monkeypatch, value):
+    made = _Made()
+    if value is None:
+        monkeypatch.delenv("MARBLE_LABEL_FALLBACK", raising=False)
+    else:
+        monkeypatch.setenv("MARBLE_LABEL_FALLBACK", value)
+    _fresh_singleton(monkeypatch, labels.MASK2FORMER_ID)
+    monkeypatch.setattr(labels, "Mask2FormerLabeler", made.broken("mask2former"))
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    lab = labels.get_labeler()
+    assert lab is not None and lab.name == "segformer"
+    assert made.built == [("mask2former", labels.MASK2FORMER_ID), ("segformer", labels.SEGFORMER_ID)]
+
+
+def test_lock_at_its_default_still_allows_segformer_by_id(monkeypatch):
+    made = _Made()
+    monkeypatch.delenv("MARBLE_LABEL_FALLBACK", raising=False)
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    lab = labels._load_labeler(labels.SEGFORMER_ID)
+    assert lab is not None and lab.name == "segformer"
+
+
+# The scan through the API: the lock decides between "unavailable" and a scan made by
+# the fallback. Both runs have the geometry (a stub) and a failing chosen model, so the
+# only difference between them is the switch.
+from .test_api import _jpg, client  # noqa: E402,F401  (the API tests' own client)
+
+
+def _room_with_failing_chosen_model(client, monkeypatch, made):
+    from app.pipeline import depth
+
+    from . import synthetic as syn
+
+    s = syn.Scene(pitch_deg=25, yaw_deg=10)
+
+    class _StubEstimator:
+        name = "stub"
+
+        def estimate(self, image_bgr, focal_px=None):
+            return s.geometry(stride=4)
+
+    _fresh_singleton(monkeypatch, labels.MASK2FORMER_ID)
+    monkeypatch.setattr(labels, "Mask2FormerLabeler", made.broken("mask2former"))
+    monkeypatch.setattr(labels, "SegformerLabeler", made.fine("segformer"))
+    monkeypatch.setattr(depth, "get_estimator", lambda: _StubEstimator())
+    return client.post("/api/rooms", files={"image": ("r.jpg", _jpg(s.image), "image/jpeg")})
+
+
+def test_lock_off_the_scan_through_the_api_is_unavailable(client, monkeypatch):
+    made = _Made()
+    monkeypatch.setenv("MARBLE_LABEL_FALLBACK", "off")
+    r = _room_with_failing_chosen_model(client, monkeypatch, made)
+    assert r.status_code == 200, r.text
+    room = r.json()
+    assert room["scan"] == {"status": "unavailable", "surfaces": []}
+    assert client.get(f"/api/rooms/{room['id']}/scan").json() == {"status": "unavailable", "surfaces": []}
+    assert made.built == [("mask2former", labels.MASK2FORMER_ID)] and made.ran == []
+
+
+def test_lock_at_its_default_the_scan_through_the_api_runs_on_the_fallback(client, monkeypatch):
+    made = _Made()
+    monkeypatch.delenv("MARBLE_LABEL_FALLBACK", raising=False)
+    r = _room_with_failing_chosen_model(client, monkeypatch, made)
+    assert r.status_code == 200, r.text
+    # the fallback labelled the photo (what it found is not this test's business)
+    assert "segformer" in made.ran
+    assert ("segformer", labels.SEGFORMER_ID) in made.built

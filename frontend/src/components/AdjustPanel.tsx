@@ -14,6 +14,8 @@ interface Props {
   /** Countertop-only room preview of the product's slab edge. */
   edge?: EdgeSettings;
   onEdgeChange?: (edge: EdgeSettings) => void;
+  /** The skirting's switch: given for a wall and a floor, once a compose has said it can do something. */
+  skirting?: { on: boolean; onChange: (on: boolean) => void };
 }
 
 function clamp(value: number, min: number, max: number, fallback: number): number {
@@ -85,7 +87,7 @@ function MmStepper({ label, noun, value, min, max, presets, onCommit }: MmSteppe
 }
 
 /** Laying options, tucked away: pattern, direction, joint width and colour. */
-export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange }: Props) {
+export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirting }: Props) {
   const set = (patch: Partial<Look>) => onChange({ ...look, ...patch });
   const setEdge = (patch: Partial<EdgeSettings>) => edge && onEdgeChange?.({ ...edge, ...patch });
   return (
@@ -128,6 +130,17 @@ export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange }: Pro
               Joint colour
               <input type="color" value={look.grout_color} onChange={(e) => set({ grout_color: e.target.value })} />
             </label>
+          </div>
+        )}
+        {skirting && (
+          <div className="skirting-adjust">
+            <label className="check">
+              <input type="checkbox" checked={skirting.on} onChange={(e) => skirting.onChange(e.target.checked)} />
+              Skirting
+            </label>
+            <small className="hint">
+              A strip of the floor's tile along the foot of the walls. Off: the wall's tile runs down to the floor.
+            </small>
           </div>
         )}
         {edge && onEdgeChange && (

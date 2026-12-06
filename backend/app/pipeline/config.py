@@ -48,6 +48,15 @@ def preload_enabled() -> bool:
     return flag("MARBLE_PRELOAD", True)
 
 
+def label_fallback_enabled() -> bool:
+    """`MARBLE_LABEL_FALLBACK` (on by default): when the chosen label model fails to
+    load or to label a test image, SegFormer-B5 is tried instead. `off` (also `0`,
+    `false`, `no`) is the licence lock for a commercial deploy: SegFormer is non-commercial,
+    so with the lock off it is never loaded, neither as the fallback nor as the chosen
+    model, and a failed label model means no labeller (the scan says "unavailable")."""
+    return flag("MARBLE_LABEL_FALLBACK", True)
+
+
 def slab_edge_enabled() -> bool:
     """The slab-edge rendering. Off only as an explicit rollback switch."""
     return flag("MARBLE_SLAB_EDGE", True)
@@ -59,6 +68,30 @@ def band_enabled() -> bool:
     damages edges the scan had already drawn cleanly (docs/acceptance-edges.md). Only `on`, `1`,
     `true` or `yes` turns it on; a blank or unknown value is off."""
     return _env("MARBLE_BAND", "off") in ("on", "1", "true", "yes")
+
+
+def floor_reclaim_enabled() -> bool:
+    """Giving the floor back the pieces the label model called wall that are the floor
+    (`layout.reclaim_floor_walls`: the bright floor of a window bay). Off by default; only
+    `on`, `1`, `true` or `yes` turns it on, a blank or unknown value is off."""
+    return _env("MARBLE_FLOOR_RECLAIM", "off") in ("on", "1", "true", "yes")
+
+
+def wall_merge_guard_enabled() -> bool:
+    """The walls' merge guard (`layout._fit_walls`): two near-parallel wall planes are joined
+    only if the joined plane keeps the larger one's points, else the larger keeps its own plane
+    (a box set in front of a near wall was joined to it as a plane that fitted neither). Off by
+    default; only `on`, `1`, `true` or `yes` turns it on, a blank or unknown value is off."""
+    return _env("MARBLE_WALL_MERGE_GUARD", "off") in ("on", "1", "true", "yes")
+
+
+def skirting_enabled() -> bool:
+    """The skirting in the room view (`pipeline/skirting.py`): a strip of the floor's tile
+    along the foot of the walls, which the request (`ComposeIn.skirting`) turns on or off.
+    While this is off the compose draws what it drew before the skirting, whatever the
+    request says. Off by default; only `on`, `1`, `true` or `yes` turns it on, a blank or
+    unknown value is off."""
+    return _env("MARBLE_SKIRTING", "off") in ("on", "1", "true", "yes")
 
 
 def gloss_multiplier() -> float:

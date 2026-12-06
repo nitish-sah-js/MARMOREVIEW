@@ -50,7 +50,8 @@ MANIFEST = REFERENCE_DIR / "manifest.json"
 
 # The switches the reference must not depend on (their defaults are today's
 # behaviour; the reference shows that).
-SWITCHES = ("MARBLE_SLAB_EDGE", "MARBLE_GLOSS", "MARBLE_SHADING_MODE", "MARBLE_MIP")
+SWITCHES = ("MARBLE_SLAB_EDGE", "MARBLE_GLOSS", "MARBLE_SHADING_MODE", "MARBLE_MIP", "MARBLE_FLOOR_RECLAIM",
+            "MARBLE_WALL_MERGE_GUARD", "MARBLE_SKIRTING")
 
 
 

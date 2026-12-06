@@ -7,8 +7,10 @@ result, so they do not depend on how the cut is made:
 
 - `untiled_weight`: how much of the ring within 4 px outside the object's final OBJECT
   pixels is still not tiled: the sum of 1 - (the alphas of every surface but the
-  ceiling) over the ring's pixels that are labelled floor, wall or countertop;
-- `halo`: `blocked_px + untiled_weight`.
+  ceiling) over the ring's pixels that are labelled floor, wall or countertop
+  (`scripts/benchmark.py`'s `untiled_weight`, the benchmark's `rim`: one definition);
+- `halo`: `blocked_px + untiled_weight`. The benchmark's own `halo` is anchored on the
+  label model's outline instead, so growing an object cannot lower it.
 
 Then the room's totals. One image per object goes to `--out`, named `<room>-<index>.png`:
 the photo's crop at 4x, the final OBJECT outline in red and the label model's outline
@@ -35,6 +37,7 @@ import numpy as np
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "scripts"))
 
 import logging  # noqa: E402
 
@@ -45,29 +48,21 @@ logging.basicConfig(level=logging.INFO)
 from app import models, storage  # noqa: E402
 from app.services.geometry_cache import load_geometry  # noqa: E402
 from app.pipeline import labels, objects, scan  # noqa: E402
-from app.pipeline.labels import COUNTERTOP, FLOOR, OBJECT, WALL  # noqa: E402
+from app.pipeline.labels import OBJECT  # noqa: E402
+from benchmark import RING_PX, untiled_weight  # noqa: E402  (the rim: one definition)
 
-RING_PX = 4  # how far outside an object's final pixels the rim is looked for
 ZOOM = 4  # the picture's crop scale
 COLUMNS = ("label_px", "proposed_px", "cut_px", "dropped_px", "released_px", "blocked_px",
            "added_px", "untiled_weight", "halo")
 
 
-def untiled_weight(room_scan: scan.RoomScan, roi, pad: int = RING_PX + 2) -> float:
-    """The not-yet-tiled weight of surface pixels within RING_PX outside the object in `roi`."""
-    lab = room_scan.labels
-    h, w = lab.shape
-    x0, y0, x1, y1 = roi
-    x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
-    obj = lab[y0:y1, x0:x1] == OBJECT
-    ring = cv2.dilate(obj.astype(np.uint8), cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE, (2 * RING_PX + 1, 2 * RING_PX + 1))).astype(bool) & ~obj
-    ring &= np.isin(lab[y0:y1, x0:x1], (FLOOR, WALL, COUNTERTOP))
-    tiled = np.zeros(obj.shape, np.float32)
+def tiled_of(room_scan: scan.RoomScan) -> np.ndarray:
+    """Every surface's alpha but the ceiling's, added up."""
+    tiled = np.zeros(room_scan.labels.shape, np.float32)
     for s in room_scan.surfaces:
         if s.kind != "ceiling":
-            tiled += np.asarray(s.alpha, np.float32)[y0:y1, x0:x1]
-    return float((1.0 - np.clip(tiled, 0, 1))[ring].sum())
+            tiled += np.asarray(s.alpha, np.float32)
+    return tiled
 
 
 def picture(photo, before_codes, room_scan, roi) -> np.ndarray:
@@ -96,9 +91,10 @@ def measure_room(room, labeler, out_dir: Path) -> list[dict]:
     if room_scan.status != "ok":
         raise RuntimeError(f"the scan says {room_scan.status}")
     rows = []
+    tiled = tiled_of(room_scan)
     for i, t in enumerate(trace):
         row = dict(t, roi=list(map(int, t["roi"])), index=i)
-        row["untiled_weight"] = round(untiled_weight(room_scan, t["roi"]), 1)
+        row["untiled_weight"] = round(untiled_weight(room_scan.labels, tiled, t["roi"]), 1)
         row["halo"] = round(row["blocked_px"] + row["untiled_weight"], 1)
         rows.append(row)
         cv2.imwrite(str(out_dir / f"{room.id}-{i}.png"), picture(photo, codes, room_scan, t["roi"]))

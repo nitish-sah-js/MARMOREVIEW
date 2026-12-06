@@ -47,7 +47,15 @@ the layers, the error / state / naming rules, the gates).
   charges each wrong pixel to the label model's own output (`codes`, before the scan relabels
   anything) or to the steps after it. Do not judge that split from `training/*/auto/labels.png`:
   it is the scan's label map *after* its own relabelling, and the fixes before scan version 3 have
-  no `classes.png` to recover the model's own output from.
+  no `classes.png` to recover the model's own output from. The edge measures (outline at 1/2/3 px,
+  seam / gap / climb, halo / rim / object eroded) are given on the scan's alphas *and* on the drawn
+  ones (`services/drawing.py`'s `drawn_outlines`, which `api/compose.py` draws with: change one,
+  you change both), and over all edges *and* over the edges a person drew
+  (`app/benchmark.person_drawn`, from `training/{room}/fixes/*`; a kept edge is the old scan's
+  own outline). `--split holdout|tuning` reads `scripts/benchmark_holdout.json` (never tune on
+  its 12 rooms; `export_training.py --exclude-rooms` and `finetune_labeler.py` read it too);
+  `--timing` times an upload's steps (GPU alone). Baseline: `docs/benchmark-2026-12-06.md`.
+- The straight-edge probe (read-only; per drawn outline: its wobble, what is across it, which step made it): `cd backend && .venv/Scripts/python scripts/edge_probe.py --split tuning --out storage/diag/edge-probe` (or `--rooms <ids>`); result in `docs/edge-probe-2026-12-06.md`.
 - The render path's reference images: `cd backend && .venv/Scripts/python scripts/freeze_reference.py`
   (writes them), `--check` (compares), `--update` (re-freezes after a deliberate change).
 - The countertop's diagnosis: `cd backend && .venv/Scripts/python scripts/diagnose_top.py --list-rooms`,
@@ -181,6 +189,49 @@ The modules, from the endpoints down to `pipeline/`:
   with `MARBLE_BAND=on`) and touches no alpha. `codes` is by kind, so an unlaid wall or split part
   beside a laid one, within reach, can be re-toned too (known, left). A bare surface or an unlaid worktop has no sure tile near it and keeps its photo;
   a clad object's faces are not in `codes`. The editor's `/api/render` does not run it.
+- `skirting.py` **the skirting** (`MARBLE_SKIRTING`, **default off**; `config.skirting_enabled()`): a
+  strip of the floor's tile, `HEIGHT_MM` (100 real mm) tall, standing upright along the foot of each
+  wall. A wall is its frame (`level.wall_frames` after `roomscale.scaled_frames`): the frame's grid
+  origin `v` is its floor line and its `v` axis gravity, so a height is `floor_v - v`. `foot` closes
+  the wall's alpha down to that line, from its own outline where that comes within `FOOT_REACH_MM`,
+  walking each pixel's own upright (constant `u`, not the photo's column: it leans), only through
+  pixels on the wall's plane (`room_edges.on_plane`) and not blocked; it only adds. `band` is the
+  foot within the height above the line (both edges the lines' own, anti-aliased), taken down to
+  `FOOT_REACH_MM` under the line too (the planes' line is a few mm off the photo's seam: cut at it,
+  the wall's tile showed as a strip under the band), and only in the columns where the wall's outline
+  stands `STAND_MM` above it (`standing`: no band across a door's or a French window's threshold).
+  `under` closes the floor up to the feet and bands, straight up the columns, never sideways (a box
+  the label model called wall is not blocked: closed with a disk the floor went onto its lowest rows).
+  A wall whose frame's floor line misses where the photo shows it meeting the floor by more than
+  `SEAM_TOL_MM` (`seam_offset`, the median over its seam's columns: a wall seen through a doorway,
+  98 mm off on a real room) is misjudged by the geometry: no foot and no band, drawn as before.
+  `room_edges.py` `on_plane`: the pixels whose depth cell (its up to 4 grid points) has a point on
+  the plane and none off it (`beside` planes are no evidence against: the floor at a wall's foot);
+  `on_any_plane` the union over several planes, each with the others beside it, in one pass.
+  **Where they run**: `drawing.drawn_room` (`drawn_outlines` returns its outlines), so the room view
+  and `scripts/benchmark.py` (`drawn_alphas(..., skirting)`, "on" when the switch is) draw and score
+  the same outlines. With `skirting` None (switch off, or no frame / floor / depth) it is today's
+  `_outlines_as_before`, untouched; "off" with a plain wall laid, "on" with the floor laid run
+  `_outlines_with_skirting`: every framed plain wall (laid or not) straightened, `foot`,
+  `join_walls`, `corner_seams`; "on" makes each wall's band (an unlaid wall's only where its foot
+  meets the laid floor); the floor `under` them. A neighbouring framed wall does not block a foot
+  (`corner_seams` draws that seam). The compose draws the bands with the floor layer's product laid
+  straight, unrotated, its grout, origin `(frame u, floor_v - HEIGHT_MM)`, lit from the photo with the
+  wall's foot as `light_ref`, `reflect=False`. **A laid wall's band is drawn right after its wall**,
+  so the next wall is laid over it at a corner (drawn after every wall, the first wall's band ran on
+  under the next one's strip, `corner_seams`, past the corner), except where the depth says a pixel the
+  next wall took is the first wall's and not the next one's (`room_edges.on_plane`; a misfitted plane
+  puts `corner_seams`' line off the corner: 2a43's narrow return took 37 columns of the back wall's
+  foot): there the band stays, drawn right after that next wall and its own band (`Drawn.after`), and
+  the next wall's band leaves where it covers; below the band's top line (its zone)
+  the band is the wall (`over_wall`): it is laid over the image as it was before the wall, at the
+  coverage the two had together (a + b - ab; the wall and the band ending on one soft edge kept
+  c(1 - c) of the wall's tile, a light line at the floor), and the wall itself is drawn as without
+  the band (its light unchanged). An unlaid wall's band is drawn after the plain walls, before a clad
+  object's faces or a worktop; band pixels count as `tiled` for `band.retone`. The answer says
+  `"skirting": "on" | "off" | "none"`. A skirting the label model calls object gets no band (D10).
+  Without the decomposed shading the band takes its own mean light (the fallback blurs 900 mm within
+  the mask), a step from the wall's tile above it.
 - `countertop.py` **the one place a worktop is drawn** (`render_worktop`): its top and
   all its faces as one slab (`SlabSpec`: thickness, overhang, profile). Used by
   `api.compose.compose`, the editor's `/api/render`, `tests/render_cases.py` (the reference
@@ -298,7 +349,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `semantic_scores` = class prob × mask prob); `code_scores` sums them per code
   (`class_lut`), then `upsampled_argmax` upsamples the 6 code scores in row bands.
 - `layout.py` `fit_room_planes` labels + points → `ScanPlane`s (floor, ceiling, walls
-  left to right, countertop top + `-edge`); `_edge_top_strips` recovers the
+  left to right, countertop top + `-edge`); `_fit_walls` joins near-parallel wall planes as one
+  (a wall the search split), and with `MARBLE_WALL_MERGE_GUARD=on` (off by default) the larger
+  keeps its own plane where the joined one keeps under `MERGE_KEEP_LARGER` of its points and the
+  other stands clear of it (a step, `MERGE_STEP_BANDS`: a box 12 cm before a bathroom wall was
+  joined to it as a plane that fitted neither; a bent wall's slices stay joined); `_edge_top_strips` recovers the
   horizontal top between a detected front edge and the fitted wall boundary when
   the semantic model called a far L-shaped arm `object`. It accepts only broad
   horizontal components, never a vertical side/end face. A countertop's **front
@@ -336,7 +391,13 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   default**: it does not hold up on real kitchens (2026-11-14: where the labeller
   found no counter there is no height to promote at, and where it did, the promoted
   band was the window sill next to the worktop); `absorb_floor_specks` gives
-  floor-like OBJECT specks on the floor plane back to the floor; `drop_furniture_walls`
+  floor-like OBJECT specks on the floor plane back to the floor; `reclaim_floor_walls`
+  (`MARBLE_FLOOR_RECLAIM`, **off by default**) does the same for WALL-labelled pieces no
+  wall plane supports: on the floor's plane within its support band, touching the floor,
+  level both by a plane fit and along the lines of sight (`_sight_slope`, `LEVEL_DEG`), and
+  at most `RECLAIM_MAX_RISE` of the pixels right above them wall-labelled (a wall's foot is
+  in the floor's band too, and the depth model lays a rounded corner flat; the wall rising
+  from it is what tells). Never an OBJECT pixel, never a wall's support; `drop_furniture_walls`
   removes "walls" in front of another wall that rises > 300 mm higher (cabinets labelled
   wall) and wall pieces below the countertop (else 900 mm) apart from the wall's largest
   piece (open shelves under a counter), turning their pixels into OBJECT.
@@ -423,7 +484,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   surface keeps a replaced surface's splits.
 - `POST /api/rooms/{id}/compose` renders layers of scan surfaces: per surface
   `straighten_alpha`, then `drawing.parts` (split or whole), each with
-  `render_surface(..., alpha, plane, ..., offset_mm, covered=OBJECT labels)`;
+  `render_surface(..., alpha, plane, ..., offset_mm, covered=OBJECT labels)`; the body's optional
+  `skirting` (true when left out; read only with `MARBLE_SKIRTING` on, `skirting.py` above) and the
+  answer's `skirting` (`on` / `off` / `none`) beside `image_url`;
   `POST .../scan/surfaces` adds or replaces a hand-made surface (alpha cut by the stored
   labels); `GET /api/rooms/{id}` returns a room with its scan (the room link).
 - `slab_edge.py` owns the slab's edge: the seam between a worktop's top and its front
@@ -846,12 +909,14 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   more than one worker each has its own; a deployment behind a load balancer
   needs a shared limiter (Redis) to make the limit mean what it says.
 - **Env vars have three lifetimes.** Read per call (`monkeypatch.setenv` works):
-  everything in `pipeline/config.py` (`BAND` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
+  everything in `pipeline/config.py` (`BAND`, `FLOOR_RECLAIM`, `WALL_MERGE_GUARD` and `SKIRTING` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
   `LABEL_FOLDING`, the training logs, the rate limits, `ALLOWED_ORIGINS`,
   `SECURE_COOKIES`. Captured at import (restart): `STORAGE`, `MOGE_MODEL`,
   `LABEL_MODEL`, `SAM_MODEL`, `WORKTOPS`, `PROMOTE_COUNTERS`.
   Latched on first model load in a singleton (a failed load is never retried;
   restart): `GEOMETRY`, `LABELER`, `MOGE_PARK`, and the intrinsic decomposer itself.
+  `LABEL_FALLBACK` (the licence lock) is read per call in `labels._load_labeler`, but the
+  labeller it returns is latched like `LABELER`, so it holds from the first load.
 - **The tile under the band is a local mean, not its pattern.** `band.retone` re-tones the rim
   to the Gaussian mean of the laid tile near it, so a joint or a vein that crosses the band is not
   continued there (a plain tile shows a smooth strip, a patterned one loses its lines for a few px),
@@ -911,7 +976,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   (`DELETE /api/admin/rooms/{id}`); there is no cleanup path for renders.
 - `export_training.py` copies customer room photos into datasets: treat retention and
   privacy explicitly. The SegFormer fallback is non-commercial and is picked
-  automatically when the chosen label model fails; there is no `LICENSE` for the
+  automatically when the chosen label model fails, unless `MARBLE_LABEL_FALLBACK=off`
+  (the lock a commercial deploy sets: no SegFormer at all, scan "unavailable"); there is no `LICENSE` for the
   product code - see the README's model-licence section before a commercial deploy.
 - Diagnostic scripts write to the server's storage (`bench_scan.py` adds products,
   `diagnose_top.py --rescan` replaces a scan): point `MARBLE_STORAGE` elsewhere
