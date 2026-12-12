@@ -38,6 +38,38 @@ def test_seamless_wraps_smoothly():
     assert wrap < 3 * inner + 1
 
 
+def test_continuous_texture_has_no_joints():
+    """A continuous slab is one seamless sheet: no grout is painted on it.
+
+    The browser's grid preview mirrors this (homography.gridSegments draws no
+    joints for a continuous layout), so both are pinned here.
+    """
+    marble = syn.make_marble()
+    straight = build_texture(marble, 600, 600, "straight", grout_mm=8, grout_color=(0, 0, 0))
+    cont = build_texture(marble, 600, 600, "continuous", grout_mm=8, grout_color=(0, 0, 0))
+    # The straight layout paints its joints in the grout colour...
+    assert (straight.image == 0).all(axis=2).any(), "the straight layout has no grout"
+    # ...a continuous slab has none at all.
+    assert not (cont.image == 0).all(axis=2).any(), "the continuous layout painted grout"
+
+
+def test_staggered_texture_shifts_every_other_row():
+    """The odd rows of a staggered layout are half a tile in (the browser draws
+    the same joints: homography.gridSegments)."""
+    side = 512
+    slab = np.full((side, side, 3), 210, np.uint8)
+    tex = build_texture(slab, 600, 600, "staggered", grout_mm=8, grout_color=(0, 0, 0))
+    img, px = tex.image, tex.px_per_mm
+
+    def joint_at(u_mm: float, v_mm: float) -> bool:
+        tx = int((u_mm * px) % img.shape[1])
+        ty = int((v_mm * px) % img.shape[0])
+        return bool(img[ty, tx].max() < 120)
+
+    assert joint_at(0, 300) and joint_at(600, 300), "the first row's joints are on the tile's edge"
+    assert joint_at(300, 900) and not joint_at(0, 900), "the second row is half a tile in"
+
+
 # ------------------------------------------------------------------ geometry
 
 

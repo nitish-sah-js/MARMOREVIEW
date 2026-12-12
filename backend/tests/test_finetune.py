@@ -1,4 +1,4 @@
-"""scripts/finetune_labeler.py on a tiny randomly initialised SegFormer (no downloads)."""
+"""scripts/finetune_labeler.py on a tiny randomly initialised Mask2Former (no downloads)."""
 import importlib.util
 import json
 from pathlib import Path
@@ -18,14 +18,18 @@ def _module():
     return mod
 
 
-def _tiny_segformer(path: Path) -> None:
-    from transformers import SegformerConfig, SegformerForSemanticSegmentation
+def _tiny_mask2former(path: Path) -> None:
+    """A randomly initialised Mask2Former a few MB big: the architecture only, no weights."""
+    from transformers import Mask2FormerConfig, Mask2FormerForUniversalSegmentation, SwinConfig
 
     names = ["wall", "floor", "ceiling", "countertop", "chair", "sky"]
-    cfg = SegformerConfig(hidden_sizes=[8, 16, 24, 32], depths=[1, 1, 1, 1], num_attention_heads=[1, 1, 1, 1],
-                          decoder_hidden_size=16, num_labels=len(names),
-                          id2label=dict(enumerate(names)), label2id={n: i for i, n in enumerate(names)})
-    SegformerForSemanticSegmentation(cfg).save_pretrained(path)
+    cfg = Mask2FormerConfig(
+        backbone_config=SwinConfig(embed_dim=32, depths=[1, 1, 1, 1], num_heads=[1, 1, 1, 1], window_size=4,
+                                   out_features=["stage1", "stage2", "stage3", "stage4"]),
+        feature_size=32, mask_feature_size=32, hidden_dim=32, encoder_feedforward_dim=32, dim_feedforward=32,
+        encoder_layers=1, decoder_layers=2, num_attention_heads=1, num_queries=4, common_stride=4,
+        num_labels=len(names), id2label=dict(enumerate(names)), label2id={n: i for i, n in enumerate(names)})
+    Mask2FormerForUniversalSegmentation(cfg).save_pretrained(path)
 
 
 def _dataset(root: Path, rooms: int = 3) -> Path:
@@ -52,10 +56,10 @@ def test_finetune_tiny_model_end_to_end(tmp_path):
     from app.pipeline import labels
 
     ft = _module()
-    base = tmp_path / "tiny-seg"
-    _tiny_segformer(base)
+    base = tmp_path / "tiny-mask2former"
+    _tiny_mask2former(base)
     data = _dataset(tmp_path / "data")
-    out = tmp_path / "segformer-tuned"
+    out = tmp_path / "mask2former-tuned"
     report = ft.main([str(data), "--base", str(base), "--out", str(out), "--epochs", "2", "--crop", "64",
                       "--min-samples", "1", "--accum", "1", "--lr", "1e-3", "--device", "cpu"])
     assert report["train"] == 2 and report["validation"] == 1
@@ -69,10 +73,17 @@ def test_finetune_tiny_model_end_to_end(tmp_path):
 
 def test_finetune_refuses_too_few_samples(tmp_path):
     ft = _module()
-    base = tmp_path / "tiny-seg"
-    _tiny_segformer(base)
+    base = tmp_path / "tiny-mask2former"
+    _tiny_mask2former(base)
     with pytest.raises(SystemExit, match="collect more fixes"):
-        ft.main([str(_dataset(tmp_path / "data")), "--base", str(base), "--out", str(tmp_path / "o")])
+        ft.main([str(_dataset(tmp_path / "data")), "--base", str(base), "--out", str(tmp_path / "mask2former-o")])
+
+
+def test_finetune_refuses_a_base_the_app_cannot_run(tmp_path):
+    ft = _module()
+    with pytest.raises(SystemExit, match="OneFormer or Mask2Former"):
+        ft.main([str(_dataset(tmp_path / "data")), "--base", "nvidia/segformer-b5-finetuned-ade-640-640",
+                 "--out", str(tmp_path / "o")])
 
 
 def test_split_by_room_and_metrics():

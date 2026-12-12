@@ -13,12 +13,19 @@ What it does:
    server would, scores it on the same rooms and writes report.json.
 
     cd backend
-    .venv/Scripts/python scripts/export_training.py --out storage/datasets/latest
+    .venv/Scripts/python scripts/export_training.py --out storage/datasets/latest --exclude-rooms scripts/benchmark_holdout.json
     .venv/Scripts/python scripts/finetune_labeler.py storage/datasets/latest
+
+The benchmark's holdout (`scripts/benchmark_holdout.json`, `--holdout`) is read here too:
+a sample of one of its rooms is never trained on, even in a dataset exported without
+`--exclude-rooms`, because those rooms judge the result (`scripts/benchmark.py --split holdout`).
 
 Then try it: set MARBLE_LABEL_MODEL=<out> and restart the server (the folder name keeps
 the model family, which picks the labeller class). Unset it to go back. Use the new model
-only if report.json shows it better than the base on the held-out rooms.
+only if report.json shows it better than the base on the held-out rooms, and
+`scripts/benchmark.py --run` with it (then `--compare`) shows the whole scan better on
+the benchmark's rooms: a fix can correct what the steps after the label model did, so a
+better label map does not have to make a better scan.
 """
 from __future__ import annotations
 
@@ -39,9 +46,10 @@ sys.path.insert(0, str(BACKEND))
 from app.pipeline import labels as L  # noqa: E402
 
 IGNORE = 255
+HOLDOUT_FILE = BACKEND / "scripts" / "benchmark_holdout.json"
 KIND_CODES = {"floor": L.FLOOR, "wall": L.WALL, "countertop": L.COUNTERTOP}
-# The image backbone of OneFormer / Mask2Former (Swin) and SegFormer (MiT).
-BACKBONE_PREFIXES = ("model.pixel_level_module.encoder.", "segformer.encoder.")
+# The image backbone of OneFormer / Mask2Former (Swin).
+BACKBONE_PREFIXES = ("model.pixel_level_module.encoder.",)
 
 
 # ------------------------------------------------------------------ data
@@ -64,6 +72,12 @@ def load_samples(dataset: Path) -> list[dict]:
         if row.get("has_labels") and (d / "labels_fixed.png").exists() and (d / "image.jpg").exists():
             out.append({**row, "dir": d})
     return out
+
+
+def without_holdout(samples: list[dict], path: Path = HOLDOUT_FILE) -> list[dict]:
+    """The samples whose room is not in the benchmark's holdout (`benchmark_holdout.json`)."""
+    held = set(json.loads(Path(path).read_text(encoding="utf-8"))["holdout"])
+    return [s for s in samples if s["room_id"] not in held]
 
 
 def split(samples: list[dict], val_pct: float) -> tuple[list[dict], list[dict]]:
@@ -257,17 +271,24 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--min-samples", type=int, default=100, help="refuse to train on fewer (overfits)")
     ap.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--holdout", type=Path, default=HOLDOUT_FILE,
+                    help="the benchmark's holdout file: its rooms are never trained on")
     a = ap.parse_args(argv)
 
+    if not a.holdout.exists():
+        sys.exit(f"no holdout file at {a.holdout}: the benchmark's rooms must stay out of training")
     import torch
 
     random.seed(a.seed)
     torch.manual_seed(a.seed)
     device = torch.device("cuda" if a.device == "auto" and torch.cuda.is_available() else
                           (a.device if a.device != "auto" else "cpu"))
-    family = L.labeler_class(a.base).name
+    try:
+        family = L.labeler_class(a.base).name
+    except ValueError as e:
+        sys.exit(str(e))
     out = a.out or BACKEND / "storage" / "models" / f"{family}-finetuned-{time.strftime('%Y%m%d-%H%M%S')}"
-    if family not in out.name.lower() and family != "segformer":
+    if family not in out.name.lower():
         sys.exit(f"the output folder name must contain '{family}' (the app picks the model class by name)")
     out.mkdir(parents=True, exist_ok=True)
     log_f = open(out / "train.log", "a", encoding="utf-8")
@@ -276,7 +297,10 @@ def main(argv: list[str] | None = None) -> dict:
         print(msg, flush=True)
         log_f.write(msg + "\n")
 
-    samples = load_samples(a.dataset)
+    loaded = load_samples(a.dataset)
+    samples = without_holdout(loaded, a.holdout)
+    if len(samples) < len(loaded):
+        log(f"left out {len(loaded) - len(samples)} sample(s) of the benchmark's holdout rooms ({a.holdout.name})")
     train_s, val_s = split(samples, a.val_pct)
     log(f"{len(samples)} samples: {len(train_s)} train, {len(val_s)} validation "
         f"({len({s['room_id'] for s in val_s})} held-out rooms); base {a.base}; device {device}")

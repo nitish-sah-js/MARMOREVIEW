@@ -1,126 +1,135 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, type Marble, type Room, type Scan, type ScanSurface } from "./api";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+
+import type { Kind, Marble } from "./api";
+import { useAuth } from "./auth";
 import { OwnTileForm } from "./components/OwnTileForm";
-import { Catalogue, type Kind } from "./pages/Catalogue";
-import { parseRoomLink, RoomView, type StoredLayer } from "./pages/RoomView";
-import { ShopUpload } from "./pages/ShopUpload";
+import { TopBar } from "./components/TopBar";
+import { useCatalogue } from "./hooks/useCatalogue";
+import { useLinks } from "./hooks/useLinks";
+import { initialShell, shellReducer } from "./lib/shell";
+import { Admin } from "./pages/Admin";
+import { Catalogue } from "./pages/Catalogue";
+import { Login } from "./pages/Login";
+import { RoomView } from "./pages/RoomView";
+import { SellerConsole } from "./pages/SellerConsole";
 import { Visualize } from "./pages/Visualize";
-import { sessionId } from "./session";
+import { ErrorNote } from "./components/ErrorNote";
 
-/** The shop's catalogue page lives at #shop; customers never see it (or other customers' tiles). */
-const isShopUrl = () => window.location.hash === "#shop";
-
+/**
+ * The app: which page is shown and what it is shown with. Its state is one reducer
+ * (`lib/shell.ts`), the catalogue is a hook that follows who is signed in
+ * (`hooks/useCatalogue.ts`), and the address is followed by another (`hooks/useLinks.ts`).
+ */
 export function App() {
-  const [shop, setShop] = useState(isShopUrl);
-  const [products, setProducts] = useState<Marble[]>([]);
-  const [catalogueKind, setCatalogueKind] = useState<Kind>("floor");
-  const [ownTile, setOwnTile] = useState(false);
-  // The latest pick. RoomView stays mounted once there is one, so the room survives
-  // "Back to products"; only "New photo" changes the room.
-  const [picked, setPicked] = useState<{ product: Marble; kind: Kind } | null>(null);
-  const [browsing, setBrowsing] = useState(true);
-  // "Fix a surface": the manual editor, opened from the room result.
-  const [fixing, setFixing] = useState<{ room: Room; surface?: ScanSurface; kind: Kind } | null>(null);
-  const [scanPatch, setScanPatch] = useState<{ roomId: string; scan: Scan; kind: Kind; n: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // A room reopened from its link (#room=…): RoomView starts with it.
-  const [restore, setRestore] = useState<{ room: Room; layers: StoredLayer[] } | null>(null);
+  const { user, loading } = useAuth();
+  const [shell, dispatch] = useReducer(shellReducer, window.location.hash, initialShell);
+  const { page, catalogueKind, ownTile, picked, browsing, fixing, scanPatch, restore, shared } = shell;
+  const catalogue = useCatalogue(user?.id);
+  const { products, error, refresh, setNotice } = catalogue;
+  useLinks(catalogue, dispatch);
+  /** What the room view and its editor may lay: the person's own, and what a seller's
+   *  share link shows on the room open (only there: the catalogue is the person's own). */
+  const roomProducts = useMemo(
+    () => (shared.length ? [...products, ...shared.filter((s) => !products.some((p) => p.id === s.id))] : products),
+    [products, shared],
+  );
 
-  const refresh = useCallback(() => {
-    api.listMarbles(sessionId()).then(
-      (mine) => {
-        setProducts(mine);
-        setError(null);
-      },
-      (e: Error) => setError(`Cannot reach the server: ${e.message}`),
-    );
-  }, []);
-  useEffect(refresh, [refresh]);
+  // Somebody else signed in, or out: the customer side was the last person's, so it starts
+  // clean (the catalogue follows by itself, `useCatalogue`). The first answer of who is
+  // signed in is not a change: a room opened from a link while it was asked stays.
+  const who = loading ? undefined : (user?.id ?? null);
+  const lastWho = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    const onHash = () => setShop(isShopUrl());
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+    if (who === undefined) return;
+    if (lastWho.current !== undefined && lastWho.current !== who) {
+      setNotice(null);
+      dispatch({ type: "signedInChanged" });
+    }
+    lastWho.current = who;
+  }, [who, setNotice]);
 
-  useEffect(() => {
-    const link = parseRoomLink(window.location.hash);
-    if (!link) return;
-    Promise.all([api.getRoom(link.id), api.listMarbles(sessionId())]).then(
-      ([room, mine]) => {
-        setProducts(mine);
-        const first = link.layers.map((l) => ({ l, p: mine.find((m) => m.id === l.p) })).find((x) => x.p);
-        const product = first?.p ?? mine[0];
-        if (!product) return;
-        setRestore({ room, layers: link.layers });
-        setPicked({ product, kind: link.kind ?? (first ? first.l.k : (product.surfaces[0] as Kind)) });
-        setBrowsing(false);
-      },
-      () => {
-        setError("This room link no longer works. Pick a tile and upload the photo again.");
-        window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      },
+  const pick = useCallback(
+    (product: Marble, kind: Kind) => {
+      setNotice(null); // a link that could not be opened said "pick a tile": one is picked
+      dispatch({ type: "pick", product, kind });
+    },
+    [setNotice],
+  );
+  /** A room the admin deleted: if it is the one open in the room view, close it. */
+  const roomDeleted = useCallback((id: string) => dispatch({ type: "roomDeleted", id }), []);
+
+  /** The seller and the admin pages need an account; without one, the sign-in page. */
+  const needsAccount = page === "seller" || page === "admin";
+  if (needsAccount && !loading && !user) {
+    return (
+      <>
+        <TopBar page={page} user={user} />
+        <main>
+          {/* signed in: the page that was asked for (the address still says which) */}
+          <Login onDone={() => undefined} />
+        </main>
+      </>
     );
-  }, []);
-
-  function pick(product: Marble, kind: Kind) {
-    setFixing(null);
-    setPicked({ product, kind });
-    setBrowsing(false);
   }
 
   return (
     <>
-      <header className="topbar">
-        <span className="brand">Marble Visualizer</span>
-        {shop && (
-          <>
-            <span className="hint">Shop catalog</span>
-            <a href="#">Customer view</a>
-          </>
-        )}
-      </header>
+      <TopBar page={page} user={user} />
       <main>
-        {error && <p className="error">{error}</p>}
-        {shop && <ShopUpload onChange={refresh} />}
-        {/* The customer side stays mounted while hidden, so the room survives a visit to #shop. */}
-        <div hidden={shop}>
+        <ErrorNote message={error} />
+        {page === "login" && (
+          <Login
+            onDone={() => {
+              window.location.hash = "";
+              dispatch({ type: "page", page: "customer" });
+            }}
+          />
+        )}
+        {page === "seller" && user && <SellerConsole onChange={refresh} />}
+        {page === "admin" && user?.role === "admin" && <Admin onRoomDeleted={roomDeleted} onChange={refresh} />}
+        {page === "admin" && user && user.role !== "admin" && (
+          <p className="error">That page is for the admin only.</p>
+        )}
+        {/* The customer side stays mounted while hidden, so the room survives a visit to the seller's page. */}
+        <div hidden={page !== "customer"}>
           {picked && (
             <div hidden={browsing || !!fixing}>
-              <button className="ghost small back" onClick={() => setBrowsing(true)}>
+              <button className="ghost small back" onClick={() => dispatch({ type: "browse" })}>
                 ← Back to products
               </button>
+              {/* The room view keeps its room in its own state, so a link to another room
+                  starts a new one: `restore.n` is its key. */}
               <RoomView
-                products={products}
+                key={restore?.n ?? 0}
+                products={roomProducts}
                 initial={picked}
                 restore={restore}
                 scanPatch={scanPatch}
-                onFix={(room, surface, kind) => setFixing({ room, surface, kind })}
+                onFix={(room, surface, kind) => dispatch({ type: "fix", room, surface, kind })}
               />
             </div>
           )}
           {fixing && (
             <>
-              <button className="ghost small back" onClick={() => setFixing(null)}>
+              <button className="ghost small back" onClick={() => dispatch({ type: "fixCancel" })}>
                 ← Back to my room
               </button>
               <Visualize
                 key={fixing.room.id + (fixing.surface?.id ?? "")}
-                marbles={products}
+                marbles={roomProducts}
                 room={fixing.room}
                 kind={fixing.kind}
                 replaces={fixing.surface?.id}
-                onDone={(scan) => {
-                  setScanPatch((p) => ({ roomId: fixing.room.id, scan, kind: fixing.kind, n: (p?.n ?? 0) + 1 }));
-                  setFixing(null);
-                }}
+                cladInitially={!!fixing.surface?.group}
+                onDone={(scan) => dispatch({ type: "fixDone", scan, roomId: fixing.room.id, kind: fixing.kind })}
               />
             </>
           )}
           {browsing && !fixing && (ownTile ? (
             <OwnTileForm
-              onCancel={() => setOwnTile(false)}
+              onCancel={() => dispatch({ type: "ownTile", open: false })}
               onAdded={(m) => {
-                setOwnTile(false);
+                dispatch({ type: "ownTile", open: false });
                 refresh();
                 pick(m, m.surfaces[0] as Kind);
               }}
@@ -129,9 +138,9 @@ export function App() {
             <Catalogue
               products={products}
               kind={catalogueKind}
-              onKind={setCatalogueKind}
+              onKind={(kind) => dispatch({ type: "catalogueKind", kind })}
               onPick={pick}
-              onOwnTile={() => setOwnTile(true)}
+              onOwnTile={() => dispatch({ type: "ownTile", open: true })}
             />
           ))}
         </div>

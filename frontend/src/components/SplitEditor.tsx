@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { keepSense, keyAt, MAX_LINES, partMap, type PartInfo, type SplitLine } from "../partition";
+import { keepSense, keyAt, MAX_LINES, partMap, type PartInfo, type SplitLine } from "../lib/partition";
+import { fitScale } from "../lib/scale";
+import { useZoom, ZoomBox } from "./CanvasEditor";
 
 export type SplitTool = "draw" | "pick";
 
@@ -34,13 +36,18 @@ const PALETTE = [
   [255, 45, 85],
 ];
 const MIN_LINE_PX = 5;
-// grab distances in screen px (converted to image px by the canvas's scale)
+// grab distances in screen px (converted to image px by the canvas's scale); a fingertip
+// covers more than a mouse pointer, and a missed grab starts a new line
 const HANDLE_GRAB = 18;
 const LINE_GRAB = 12;
+const TOUCH_HANDLE_GRAB = 28;
+const TOUCH_LINE_GRAB = 24;
 const DRAG_START = 4;
+const TOUCH_DRAG_START = 10;
 
 type Grab = "a" | "b" | "line";
 interface Drag {
+  id: number; // the pointer dragging it
   index: number;
   grab: Grab;
   from: [number, number]; // where the pointer went down (image px)
@@ -49,10 +56,19 @@ interface Drag {
   moved: boolean;
 }
 
+/** A press that is not a drag of a line: it picks a part, starts a line ("first": it set the
+ * line's start) or ends one ("second": the start was set by an earlier tap). */
+interface Press {
+  id: number;
+  kind: "pick" | "first" | "second";
+  from: [number, number];
+  slop: number; // image px a press may move and still be a tap
+}
+
 /** The room with one surface split into parts: each part tinted and numbered, the split
- * lines drawn with a handle at each end. Draw: tap two points for a line (it cuts the
- * whole surface). Pick: tap a part. In both, drag a handle to move that end or a line to
- * move it whole. */
+ * lines drawn with a handle at each end. Draw: press, drag and release for a line (or tap its
+ * two ends); it cuts the whole surface. Pick: tap a part. In both, drag a handle to move that
+ * end or a line to move it whole. Two fingers zoom and pan (and drop what one was doing). */
 export function SplitEditor(props: Props) {
   const { imageUrl, maskUrl, width, height, selected, tool, busy = false } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -61,6 +77,8 @@ export function SplitEditor(props: Props) {
   const [start, setStart] = useState<[number, number] | null>(null);
   const [hover, setHover] = useState<[number, number] | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const press = useRef<Press | null>(null);
+  const zoom = useZoom();
   // A dropped line, shown until the save is done (then the stored lines take over,
   // or, if it failed, the old ones come back).
   const [dropped, setDropped] = useState<{ index: number; line: SplitLine } | null>(null);
@@ -90,7 +108,9 @@ export function SplitEditor(props: Props) {
   );
   useEffect(() => {
     setStart(null);
+    setHover(null);
     setDrag(null);
+    press.current = null;
   }, [tool]);
 
   const map = useMemo(() => (mask ? partMap(mask, width, height, lines) : null), [mask, width, height, lines]);
@@ -138,7 +158,7 @@ export function SplitEditor(props: Props) {
     const ctx = c.getContext("2d")!;
     ctx.drawImage(img, 0, 0, width, height);
     if (overlay) ctx.drawImage(overlay, 0, 0);
-    const scale = width / (c.getBoundingClientRect().width || width);
+    const scale = fitScale(width, c.getBoundingClientRect().width);
     if (map && lines.length) {
       ctx.font = `bold ${Math.round(18 * scale)}px system-ui, sans-serif`;
       ctx.textAlign = "center";
@@ -228,23 +248,26 @@ export function SplitEditor(props: Props) {
         ctx.fill();
       }
     }
-  }, [img, overlay, map, lines, selected, start, hover, tool, width, height, props.snap, drag]);
+    // zoom.frame: the canvas's size on screen changed (zoom, resize, rotation): new line widths
+  }, [img, overlay, map, lines, selected, start, hover, tool, width, height, props.snap, drag, zoom.frame]);
 
   /** image px per screen px */
   function scale(): number {
-    return width / (canvasRef.current!.getBoundingClientRect().width || width);
+    return fitScale(width, canvasRef.current!.getBoundingClientRect().width);
   }
 
   function toImage(e: React.PointerEvent): [number, number] {
     const r = canvasRef.current!.getBoundingClientRect();
-    const s = width / r.width;
+    const s = fitScale(width, r.width);
     return [Math.min(width, Math.max(0, (e.clientX - r.left) * s)), Math.min(height, Math.max(0, (e.clientY - r.top) * s))];
   }
 
   /** The line (and which part of it) under `p`: an end handle first, then the line where
    * it cuts the surface (its drawn piece, or its extension across the surface). */
-  function hitTest(p: [number, number]): { index: number; grab: Grab } | null {
+  function hitTest(p: [number, number], touch: boolean): { index: number; grab: Grab } | null {
     const s = scale();
+    const handleGrab = touch ? TOUCH_HANDLE_GRAB : HANDLE_GRAB;
+    const lineGrab = touch ? TOUCH_LINE_GRAB : LINE_GRAB;
     let handle: { index: number; grab: Grab; d: number } | null = null;
     for (let index = 0; index < lines.length; index++) {
       const [x1, y1, x2, y2] = lines[index];
@@ -253,7 +276,7 @@ export function SplitEditor(props: Props) {
         ["b", x2, y2],
       ] as const) {
         const d = Math.hypot(p[0] - x, p[1] - y);
-        if (d <= HANDLE_GRAB * s && (!handle || d < handle.d)) handle = { index, grab, d };
+        if (d <= handleGrab * s && (!handle || d < handle.d)) handle = { index, grab, d };
       }
     }
     if (handle) return handle;
@@ -271,7 +294,7 @@ export function SplitEditor(props: Props) {
       const tc = Math.min(1, Math.max(0, t));
       const toSegment = Math.hypot(p[0] - (x1 + tc * dx), p[1] - (y1 + tc * dy));
       const d = onSurface ? toLine : toSegment;
-      if (d <= LINE_GRAB * s && (!body || d < body.d)) body = { index, grab: "line", d };
+      if (d <= lineGrab * s && (!body || d < body.d)) body = { index, grab: "line", d };
     }
     return body;
   }
@@ -302,50 +325,119 @@ export function SplitEditor(props: Props) {
       setHover(p);
       return;
     }
-    if (Math.hypot(p[0] - start[0], p[1] - start[1]) >= MIN_LINE_PX) {
-      const raw = [start[0], start[1], p[0], p[1]].map((v) => Math.round(v * 10) / 10) as SplitLine;
-      props.onAddLine(props.snap ? props.snap(raw) : raw);
-    }
+    addLine(start, p);
     setStart(null);
     setHover(null);
   }
 
+  /** A line from `a` to `b`, if it is long enough. */
+  function addLine(a: [number, number], b: [number, number]) {
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < MIN_LINE_PX) return;
+    const raw = [a[0], a[1], b[0], b[1]].map((v) => Math.round(v * 10) / 10) as SplitLine;
+    props.onAddLine(props.snap ? props.snap(raw) : raw);
+  }
+
+  /** Drop what the pointer was doing (a second finger, or the browser took the pointer):
+   * nothing is saved. A line's first end set by an earlier tap stays. */
+  function abandon() {
+    setDrag(null);
+    const pr = press.current;
+    press.current = null;
+    if (pr?.kind === "first") {
+      setStart(null);
+      setHover(null);
+    } else if (pr?.kind === "second") {
+      setHover(start);
+    }
+  }
+
   function onPointerDown(e: React.PointerEvent) {
-    if (e.button !== 0 || busy) return;
-    const p = toImage(e);
-    // Halfway through drawing a line, a tap ends it (even on another line).
-    const hit = start ? null : hitTest(p);
-    if (hit) {
-      const orig = lines[hit.index];
-      setDrag({ ...hit, from: p, orig, line: orig, moved: false });
-      canvasRef.current?.setPointerCapture?.(e.pointerId);
+    if (zoom.down(e)) {
+      abandon();
       return;
     }
-    tap(p);
+    if (e.button !== 0 || busy || zoom.held() || press.current || drag) return;
+    const p = toImage(e);
+    const touch = e.pointerType !== "mouse";
+    const slop = (touch ? TOUCH_DRAG_START : DRAG_START) * scale();
+    // Halfway through drawing a line, a press ends it (even on another line).
+    const hit = start ? null : hitTest(p, touch);
+    if (hit) {
+      const orig = lines[hit.index];
+      setDrag({ ...hit, id: e.pointerId, from: p, orig, line: orig, moved: false });
+    } else if (tool === "pick") {
+      press.current = { id: e.pointerId, kind: "pick", from: p, slop };
+    } else if (start) {
+      press.current = { id: e.pointerId, kind: "second", from: p, slop };
+      setHover(p); // the line shows at once, and follows the finger until it lifts
+    } else {
+      if (lines.length >= MAX_LINES) return;
+      press.current = { id: e.pointerId, kind: "first", from: p, slop };
+      setStart(p);
+      setHover(p);
+    }
+    canvasRef.current?.setPointerCapture?.(e.pointerId);
   }
 
   function onPointerMove(e: React.PointerEvent) {
+    if (zoom.move(e)) return;
     const p = toImage(e);
     if (drag) {
+      if (drag.id !== e.pointerId) return;
+      if (busy) {
+        // A save took over: the line stays where it was.
+        setDrag(null);
+        return;
+      }
       const moved = drag.moved || Math.hypot(p[0] - drag.from[0], p[1] - drag.from[1]) >= DRAG_START * scale();
       if (moved) setDrag({ ...drag, moved, line: dragged(drag, p) });
       return;
     }
+    const pr = press.current;
+    if (pr) {
+      if (pr.id === e.pointerId && pr.kind !== "pick") setHover(p);
+      return;
+    }
     if (start) {
-      setHover(p);
+      setHover(p); // a mouse: the line follows it until the second click
       return;
     }
     const c = canvasRef.current;
     if (c && e.pointerType === "mouse") {
-      const hit = busy ? null : hitTest(p);
+      const hit = busy ? null : hitTest(p, false);
       c.style.cursor = hit ? (hit.grab === "line" ? "move" : "grab") : "";
     }
   }
 
   function onPointerUp(e: React.PointerEvent) {
+    if (zoom.up(e)) return; // a finger of a pinch: what it was doing was dropped
+    const pr = press.current;
+    if (pr && pr.id === e.pointerId) {
+      press.current = null;
+      const p = toImage(e);
+      if (pr.kind === "pick") {
+        if (Math.hypot(p[0] - pr.from[0], p[1] - pr.from[1]) <= pr.slop) tap(pr.from);
+        return;
+      }
+      if (pr.kind === "first" && Math.hypot(p[0] - pr.from[0], p[1] - pr.from[1]) <= Math.max(pr.slop, MIN_LINE_PX)) {
+        setHover(pr.from); // a tap: the line's first end; the second tap (or a press-drag) ends it
+        return;
+      }
+      // released after a drag (press, drag, release), or the second tap: the line ends here
+      addLine(pr.kind === "first" ? pr.from : (start ?? pr.from), p);
+      setStart(null);
+      setHover(null);
+      return;
+    }
     const d = drag;
-    if (!d) return;
+    if (!d || d.id !== e.pointerId) return;
     setDrag(null);
+    if (busy) {
+      // A save took over while the line was being dragged: the line keeps the
+      // place it had (the server has the old one).
+      setDropped(null);
+      return;
+    }
     if (!d.moved) {
       tap(d.from); // a tap on a line: what a tap does anywhere
       return;
@@ -362,16 +454,25 @@ export function SplitEditor(props: Props) {
     props.onMoveLine(d.index, line);
   }
 
+  function onPointerCancel(e: React.PointerEvent) {
+    zoom.up(e);
+    if (press.current?.id === e.pointerId || drag?.id === e.pointerId) abandon();
+  }
+
   return (
-    <canvas
-      ref={canvasRef}
-      className={"editor-canvas split-canvas" + (tool === "pick" ? " picking" : "") + (drag?.moved ? " dragging" : "")}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={() => setDrag(null)}
-      onContextMenu={(e) => e.preventDefault()}
-    />
+    <ZoomBox zoom={zoom} className=" split-viewport">
+      <canvas
+        ref={canvasRef}
+        width={width}
+        height={height}
+        className={"editor-canvas split-canvas" + (tool === "pick" ? " picking" : "") + (drag?.moved ? " dragging" : "")}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+    </ZoomBox>
   );
 }
 

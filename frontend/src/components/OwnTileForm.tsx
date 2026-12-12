@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Marble } from "../api";
-import { downscaleImage } from "../image";
-import { sessionId } from "../session";
+import type { Marble, Kind } from "../api";
+import { defaultTileName, useOwnTile } from "../hooks/useOwnTile";
+import { ErrorNote } from "./ErrorNote";
+import { PhotoInput } from "./PhotoInput";
 
 const PRESETS: [number, number][] = [
   [300, 600],
@@ -24,9 +25,9 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   // Kept as typed text so the fields can be emptied while editing.
   const [width, setWidth] = useState("600");
   const [height, setHeight] = useState("600");
-  const [surface, setSurface] = useState<"floor" | "wall">("floor");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [surface, setSurface] = useState<Kind>("floor");
+  const [name, setName] = useState("");
+  const { busy, error, add } = useOwnTile();
   const sizeOk = [width, height].every((v) => v.trim() !== "" && Number(v) >= MIN_MM && Number(v) <= MAX_MM);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
   useEffect(() => () => {
@@ -36,25 +37,8 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!file || !sizeOk) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const blob = await downscaleImage(file);
-      const form = new FormData();
-      form.append("image", blob, "tile.jpg");
-      form.append("name", "My tile");
-      form.append("width_mm", String(Number(width)));
-      form.append("height_mm", String(Number(height)));
-      form.append("finish", "polished");
-      form.append("surfaces", surface);
-      form.append("source", "customer");
-      form.append("session_id", sessionId());
-      onAdded(await api.createMarble(form));
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const tile = await add(file, Number(width), Number(height), surface, name);
+    if (tile) onAdded(tile);
   }
 
   return (
@@ -63,7 +47,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
       <p className="hint">Photograph one tile straight on, then tell us its real size.</p>
       <label className="drop">
         {preview ? <img src={preview} alt="Your tile" /> : <span>Choose tile photo</span>}
-        <input type="file" accept="image/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        <PhotoInput onFile={(chosen) => setFile(chosen ?? null)} />
       </label>
       <div className="presets">
         {PRESETS.map(([w, h]) => (
@@ -91,14 +75,24 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
         </label>
       </div>
       <div className="seg-buttons">
-        {(["floor", "wall"] as const).map((s) => (
+        {(["floor", "wall", "countertop"] as Kind[]).map((s) => (
           <button type="button" key={s} className={surface === s ? "active" : ""} onClick={() => setSurface(s)}>
             {s}
           </button>
         ))}
       </div>
+      <label>
+        Name (optional)
+        <input
+          value={name}
+          maxLength={80}
+          autoComplete="off"
+          placeholder={sizeOk ? defaultTileName(surface, Number(width), Number(height)) : "My tile"}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
       {!sizeOk && <p className="hint warn">Enter a size between {MIN_MM} and {MAX_MM} mm.</p>}
-      {error && <p className="error">{error}</p>}
+      <ErrorNote message={error} />
       <div className="row actions">
         <button type="button" className="ghost" onClick={onCancel}>
           Cancel

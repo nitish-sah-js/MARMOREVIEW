@@ -122,9 +122,38 @@ def test_decomposer_off(monkeypatch):
     assert intrinsic.get_decomposer() is None
 
 
+def test_marigold_is_on_by_default(monkeypatch):
+    """The lighting model is on by default, and it is Marigold."""
+    monkeypatch.delenv("MARBLE_INTRINSIC", raising=False)
+    monkeypatch.setattr(intrinsic, "_decomposer", None)
+    monkeypatch.setattr(intrinsic, "_failed", False)
+    monkeypatch.setattr(intrinsic, "MarigoldDecomposer", lambda: "marigold")
+    assert intrinsic.enabled() is True
+    assert intrinsic.get_decomposer() == "marigold"
+
+
+def test_another_models_cache_is_ignored(tmp_path, monkeypatch):
+    """A map from before the model was recorded (an earlier model's) is ignored."""
+    from app import storage
+
+    monkeypatch.setattr(storage, "ROOT", tmp_path)
+    monkeypatch.setenv("MARBLE_INTRINSIC", "auto")
+    intrinsic.save_shading("abc", np.ones((10, 12), np.float32))
+    assert intrinsic.cached_model("abc") == "marigold"
+    assert intrinsic.load_shading("abc") is not None and intrinsic.shading_key("abc") is not None
+
+    (tmp_path / "scans" / "abc" / "shading.json").write_text('{"model": "intrinsic-v2"}', encoding="utf-8")
+    assert intrinsic.load_shading("abc") is None and intrinsic.shading_key("abc") is None
+
+    (tmp_path / "scans" / "abc" / "shading.json").unlink()  # a cache from before the record
+    assert intrinsic.cached_model("abc") is None
+    assert intrinsic.load_shading("abc") is None
+
+
 def test_shading_cache_roundtrip(tmp_path, monkeypatch):
     from app import storage
 
+    monkeypatch.setenv("MARBLE_INTRINSIC", "auto")
     monkeypatch.setattr(storage, "ROOT", tmp_path)
     assert intrinsic.load_shading("abc") is None
     s = np.linspace(0.2, 2.0, 12 * 10, dtype=np.float32).reshape(12, 10)
@@ -135,52 +164,18 @@ def test_shading_cache_roundtrip(tmp_path, monkeypatch):
     assert np.allclose(got, s, rtol=2e-3)
 
 
-def _stub_decomposer(torch, fails):
-    """A decomposer whose networks raise CUDA OOM `fails` times while not on the CPU and
-    return a left-dark / right-bright shading at half resolution."""
-    dec = intrinsic.IntrinsicDecomposer.__new__(intrinsic.IntrinsicDecomposer)
-    dec.torch, dec.device, dec.dtype, dec._on = torch, "meta", torch.float16, "meta"
-    dec._lock = threading.Lock()
-    dec.calls, dec.moves = [], []
+def test_off_ignores_cached_model_shading(tmp_path, monkeypatch):
+    from app import storage
 
-    def move(device, dtype):
-        dec.moves.append(device)
-        dec._on = device
+    monkeypatch.setattr(storage, "ROOT", tmp_path)
+    monkeypatch.setenv("MARBLE_INTRINSIC", "auto")
+    intrinsic.save_shading("abc", np.ones((10, 12), np.float32))
+    assert intrinsic.load_shading("abc") is not None
+    assert intrinsic.shading_key("abc") is not None
 
-    def run(rgb, device, dtype):
-        move(device, dtype)
-        dec.calls.append(device)
-        if device != "cpu" and fails[0] > 0:
-            fails[0] -= 1
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory (stub)")
-        h, w = rgb.shape[0] // 2, rgb.shape[1] // 2
-        shd = np.ones((h, w, 3), np.float32)
-        shd[:, : w // 2] = 0.25
-        return shd
-
-    dec._move, dec._run = move, run
-    return dec
-
-
-def test_decomposer_shading_full_size_and_normalised():
-    torch = pytest.importorskip("torch")
-    dec = _stub_decomposer(torch, [0])
-    s = dec.shading(np.zeros((64, 96, 3), np.uint8))
-    assert s.shape == (64, 96) and s.dtype == np.float32
-    assert np.median(s) == pytest.approx(1.0)
-    assert s[:, :20].mean() < 0.5 * s[:, -20:].mean()
-
-
-def test_decomposer_oom_retries_then_cpu_for_one_call():
-    torch = pytest.importorskip("torch")
-    dec = _stub_decomposer(torch, [1])
-    dec.shading(np.zeros((64, 96, 3), np.uint8))
-    assert dec.calls == ["meta", "meta"]  # retried once on the GPU
-
-    dec = _stub_decomposer(torch, [2])
-    dec.shading(np.zeros((64, 96, 3), np.uint8))
-    assert dec.calls == ["meta", "meta", "cpu"]
-    assert dec._on == "meta"  # back on the GPU afterwards
+    monkeypatch.setenv("MARBLE_INTRINSIC", "off")
+    assert intrinsic.load_shading("abc") is None
+    assert intrinsic.shading_key("abc") is None
 
 
 def test_shading_map_cached_per_surface_and_key(monkeypatch):
@@ -210,31 +205,6 @@ def test_shading_map_cached_per_surface_and_key(monkeypatch):
     render_surface(room, other, plane, tex, "matte", shading=shading, shading_key=("r", 1))
     assert len(calls) == 5  # grout width, shading version and surface are all part of the key
     assert again.shape == first.shape
-
-
-def test_decomposer_partial_move_does_not_short_circuit():
-    torch = pytest.importorskip("torch")
-
-    class Net:
-        def __init__(self, fail):
-            self.fail, self.on = fail, "cpu"
-
-        def to(self, device, dtype=None):
-            if self.fail and device == "cuda":
-                self.fail = False
-                raise torch.cuda.OutOfMemoryError("CUDA out of memory (stub)")
-            self.on = device
-            return self
-
-    dec = intrinsic.IntrinsicDecomposer.__new__(intrinsic.IntrinsicDecomposer)
-    nets = [Net(False), Net(True)]
-    dec.models = {str(i): type("C", (), {"net": n, "dtype": None})() for i, n in enumerate(nets)}
-    dec._on = "cpu"
-    with pytest.raises(torch.cuda.OutOfMemoryError):
-        dec._move("cuda", torch.float16)
-    assert nets[0].on == "cuda" and dec._on is None
-    dec._move("cpu", torch.float32)
-    assert [n.on for n in nets] == ["cpu", "cpu"]
 
 
 # ------------------------------------------------------------------ objects tiled over
@@ -292,3 +262,95 @@ def test_covered_object_takes_its_rim_and_cast_shadow_along():
     out = _lum(render_surface(room, mask, plane, tex, "matte", shading=shading, covered=board))
     around = out[40:80, 40:360].mean()
     assert out[200:203, 140:260].mean() / around == pytest.approx(1.0, abs=0.04)
+
+
+def test_an_object_that_is_most_of_the_surface_keeps_its_own_light():
+    # Cladding a box: the customer added the object itself, so its faces and edges
+    # (one side in shade) must light the tile; filling from the rim flattened it.
+    room, mask, plane, tex, _, shading = _board_scene()
+    box = mask.copy()
+    box[:, :8] = box[:, -8:] = box[:8, :] = box[-8:, :] = False  # all but a thin rim
+    shade = box.copy()
+    shade[:, 200:] = False  # the box's side face, in shade; the rim around stays lit
+    shading[shade] *= 0.4
+    out = _lum(render_surface(room, mask, plane, tex, "matte", shading=shading, covered=box))
+    assert out[100:200, 60:160].mean() < 0.8 * out[100:200, 240:340].mean()
+
+
+def _two_faces():
+    """Two faces of one clad object side by side: the left one in shade (0.4 of the light)."""
+    room, mask, plane, tex = _flat_scene()
+    left, right = mask.copy(), mask.copy()
+    left[:, 200:] = False
+    right[:, :200] = False
+    shading = np.ones((H, W), np.float32)
+    shading[left] = 0.4
+    return room, mask, left, right, plane, tex, shading
+
+
+@pytest.mark.parametrize("decomposed", [True, False])
+def test_faces_of_one_object_share_one_light_reference(decomposed):
+    # Each face alone is lit relative to its own median, so a face in shade comes out as
+    # bright as the front; with the object as the reference it stays darker.
+    room, mask, left, right, plane, tex, shading = _two_faces()
+    if not decomposed:  # the photo's own light: the shaded face is darker in the photo
+        room = room.astype(np.float32)
+        room[left] *= 0.4
+        room = room.astype(np.uint8)
+    kw = {"shading": shading} if decomposed else {}
+    alone_l = _lum(render_surface(room, left, plane, tex, "matte", **kw))[60:240, 60:160].mean()
+    alone_r = _lum(render_surface(room, right, plane, tex, "matte", **kw))[60:240, 240:340].mean()
+    assert alone_l / alone_r == pytest.approx(1.0, abs=0.05)
+    ref_l = _lum(render_surface(room, left, plane, tex, "matte", light_ref=mask, **kw))[60:240, 60:160].mean()
+    ref_r = _lum(render_surface(room, right, plane, tex, "matte", light_ref=mask, **kw))[60:240, 240:340].mean()
+    expected = 0.4 ** (1 / 2.2) if decomposed else 0.4 ** 0.8
+    assert ref_l / ref_r == pytest.approx(expected, abs=0.06)
+
+
+def test_the_light_reference_is_part_of_the_lighting_cache_key():
+    room, mask, left, _, plane, tex, shading = _two_faces()
+    a = render_surface(room, left, plane, tex, "matte", shading=shading, shading_key=("r", 1))
+    b = render_surface(room, left, plane, tex, "matte", shading=shading, shading_key=("r", 1), light_ref=mask)
+    assert not np.array_equal(a, b)
+
+
+def test_a_glossy_face_of_a_clad_object_has_no_mirror_image():
+    # A glossy tile mirrors the photo beyond the surface's far edge (right for a floor).
+    # On a face of a clad object that is the bare wall above the object: it bleached the
+    # face. `reflect=False` leaves it out.
+    room, mask, plane, tex = _flat_scene(room_value=40)
+    room[:20] = 250  # bright, bare wall above the face
+    with_mirror = _lum(render_surface(room, mask, plane, tex, "polished"))
+    without = _lum(render_surface(room, mask, plane, tex, "polished", reflect=False))
+    matte = _lum(render_surface(room, mask, plane, tex, "matte"))
+    top = (slice(22, 40), slice(60, 340))
+    assert with_mirror[top].mean() > without[top].mean() + 3
+    assert np.array_equal(without, matte)
+
+
+class _FakeMarigold:
+    """Stands in for diffusers' MarigoldIntrinsicsPipeline (no download)."""
+
+    target_properties = {"target_names": ["albedo", "shading", "residual"]}
+
+    def __call__(self, rgb, generator=None, output_type="np"):
+        h, w = rgb.shape[:2]
+        pred = np.zeros((3, h // 2, w // 2, 3), np.float32)
+        pred[1] = 0.4  # the shading target, up to scale
+        pred[1, :, : w // 4] = 0.2  # the left half is in shadow
+        pred[0] = 9.0  # albedo and residual must not be mistaken for the light
+        pred[2] = 9.0
+
+        class Out:
+            prediction = pred
+        return Out()
+
+
+def test_marigold_shading_full_size_and_normalised():
+    d = intrinsic.MarigoldDecomposer(pipe=_FakeMarigold())
+    img = np.full((40, 60, 3), 128, np.uint8)
+    shd = d.shading(img)
+    assert shd.shape == (40, 60) and shd.dtype == np.float32
+    assert (shd > 0).all()
+    assert np.median(shd) == pytest.approx(1.0, abs=0.01)
+    assert shd[:, :10].mean() < shd[:, -10:].mean()  # the shadow is kept, from the shading target

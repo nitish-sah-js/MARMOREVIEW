@@ -1,20 +1,24 @@
-"""Lighting of a room photo without its surfaces' pattern: intrinsic decomposition (optional).
+"""Lighting of a room photo without its surfaces' pattern: intrinsic decomposition.
 
-Careaga & Aksoy, "Intrinsic Image Decomposition via Ordinal Shading" (2023) and its
-"Colorful Diffuse" pipeline (2024), package `intrinsic` (github.com/compphoto/Intrinsic,
-weights v2.1). The photo splits into albedo (the old tiles, grout, wood grain...) and
-diffuse shading (shadows, darker corners, window light); the renderer lights the new
-tile with the shading alone. It runs once per room at upload; the result is cached next
-to the room scan. Without the package `get_decomposer()` returns None and the renderer
-falls back to the blurred luminance of the old surface.
+The photo splits into albedo (the old tiles, grout, wood grain...) and diffuse shading
+(shadows, darker corners, window light); the renderer lights the new tile with the
+shading alone. It runs once per room at upload; the result is cached next to the room
+scan. Without the model `get_decomposer()` returns None and the renderer falls back to
+the blurred luminance of the old surface.
+
+The model is Marigold IID Lighting v1.1 (prs-eth, through diffusers; CreativeML Open
+RAIL++-M - commercial use allowed under its use restrictions). The cached shading
+records which model made it (`shading.json`), and a map another model made is ignored:
+the rooms lit by an earlier model get the fallback until `scripts/relight_rooms.py`
+decomposes them again.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
 import time
-from contextlib import contextmanager
 
 import cv2
 import numpy as np
@@ -23,130 +27,80 @@ from .. import storage
 
 log = logging.getLogger(__name__)
 
-WEIGHTS = os.environ.get("MARBLE_INTRINSIC_WEIGHTS", "v2.1")  # a release name of load_models
-PROCESS_SIDE = 1024  # long side of the photo as the networks see it
+MODEL = "marigold"  # what the cached shading records; a map from another model is ignored
 
 
-@contextmanager
-def _offline_backbones():
-    """Build the networks' backbones without torch.hub.
+def enabled() -> bool:
+    """Whether the room's lighting comes from the decomposition model (on by default).
 
-    `altered_midas` builds its encoders with `torch.hub.load` (GitHub code download, an
-    API call that is rate-limited, ImageNet weights that the pipeline's own weights then
-    overwrite). The same architectures come from torchvision (ResNeXt-101 32x8d, as
-    facebookresearch/WSL-Images) and timm (tf_efficientnet_lite3, as
-    rwightman/gen-efficientnet-pytorch), with identical parameter names."""
-    from altered_midas import blocks
-    import timm
-    import torch
-    import torchvision
-
-    def resnext101_wsl(use_pretrained, in_chan=3, group_width=8, aa=False):
-        resnet = torchvision.models.resnet.ResNet(
-            torchvision.models.resnet.Bottleneck, [3, 4, 23, 3], groups=32, width_per_group=group_width)
-        if in_chan != 3:
-            resnet.conv1 = torch.nn.Conv2d(in_chan, 64, 7, 2, 3, bias=False)
-        return blocks._make_resnet_backbone(resnet)
-
-    def efficientnet_lite3(use_pretrained, exportable=False, in_chan=3):
-        net = timm.create_model("tf_efficientnet_lite3", pretrained=False, exportable=exportable)
-        if in_chan != 3:
-            net.conv_stem = blocks.Conv2dSame(in_chan, 32, kernel_size=(3, 3), stride=(2, 2), bias=False)
-        out = torch.nn.Module()
-        # timm folds gen-efficientnet's act1 into bn1: an Identity keeps the indices (and keys).
-        out.layer1 = torch.nn.Sequential(net.conv_stem, net.bn1, torch.nn.Identity(), *net.blocks[0:2])
-        out.layer2 = torch.nn.Sequential(*net.blocks[2:3])
-        out.layer3 = torch.nn.Sequential(*net.blocks[3:5])
-        out.layer4 = torch.nn.Sequential(*net.blocks[5:9])
-        return out
-
-    saved = blocks._make_pretrained_resnext101_wsl, blocks._make_pretrained_efficientnet_lite3
-    blocks._make_pretrained_resnext101_wsl, blocks._make_pretrained_efficientnet_lite3 = resnext101_wsl, efficientnet_lite3
-    try:
-        yield
-    finally:
-        blocks._make_pretrained_resnext101_wsl, blocks._make_pretrained_efficientnet_lite3 = saved
+    ``off`` turns it off: cached model shading is ignored as well, and the renderer
+    uses the blurred-photo fallback for every room.
+    """
+    value = os.environ.get("MARBLE_INTRINSIC", "auto").strip().lower()
+    return value not in ("off", "0", "false", "no")
 
 
-def _cast_module():
-    import torch
+class MarigoldDecomposer:
+    """Marigold-IID-Lighting v1.1 (prs-eth, CreativeML Open RAIL++-M).
 
-    class Cast(torch.nn.Module):
-        """Runs a network in `dtype` (fp16 on CUDA) for a pipeline that feeds it float32."""
+    It predicts albedo, diffuse shading and a non-diffuse residual, all linear;
+    the shading is only known up to scale, so it is median-normalised.
+    """
 
-        def __init__(self, net, dtype):
-            super().__init__()
-            self.net, self.dtype = net, dtype
+    name = MODEL
+    CHECKPOINT = "prs-eth/marigold-iid-lighting-v1-1"
 
-        def forward(self, x):
-            return self.net(x.to(self.dtype)).float()
-
-    return Cast
-
-
-class IntrinsicDecomposer:
-    name = "intrinsic-v2"
-
-    def __init__(self):
+    def __init__(self, pipe=None):
         import torch
-        from intrinsic.pipeline import load_models
 
         self.torch = torch
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.dtype = torch.float16 if self.device == "cuda" else torch.float32
-        with _offline_backbones():
-            nets = load_models(WEIGHTS, stage=4, device="cpu")
-        Cast = _cast_module()
-        self.models = {k: Cast(net.to(self.dtype), self.dtype) for k, net in nets.items()}
-        self._on = "cpu"
-        try:
-            self._move(self.device, self.dtype)
-        except torch.cuda.OutOfMemoryError:
-            log.warning("CUDA out of memory loading the intrinsic model; using CPU")
-            torch.cuda.empty_cache()
-            self.device, self.dtype = "cpu", torch.float32
-            self._move("cpu", torch.float32)
-        self._lock = threading.Lock()
-        log.info("Intrinsic decomposition loaded (%s) on %s", WEIGHTS, self.device)
+        if pipe is None:
+            from diffusers import MarigoldIntrinsicsPipeline
 
-    def _move(self, device, dtype) -> None:
-        if self._on == device:
-            return
-        self._on = None  # until every network has moved: a failed move must not short-circuit the next
-        for m in self.models.values():
-            m.net.to(device, dtype)
-            m.dtype = dtype
-        self._on = device
-
-    def _run(self, rgb: np.ndarray, device, dtype) -> np.ndarray:
-        from intrinsic.pipeline import run_pipeline
-
-        self._move(device, dtype)
-        side = min(PROCESS_SIDE, max(rgb.shape[:2]))
-        with self.torch.inference_mode():
-            return run_pipeline(self.models, rgb, stage=4, resize_conf=side, device=device)["dif_shd"]
-
-    def _run_with_fallback(self, rgb: np.ndarray) -> np.ndarray:
-        """On the GPU, retried once after a CUDA OOM; after a second one this photo is
-        decomposed on the CPU and the networks go back to the GPU for the next."""
-        torch = self.torch
-        if self.device == "cpu":
-            return self._run(rgb, "cpu", torch.float32)
-        for attempt in (1, 2):
+            dtype = torch.float16 if self.device == "cuda" else torch.float32
+            kwargs = {"variant": "fp16"} if dtype == torch.float16 else {}
+            pipe = MarigoldIntrinsicsPipeline.from_pretrained(self.CHECKPOINT, torch_dtype=dtype, **kwargs)
             try:
-                return self._run(rgb, self.device, self.dtype)
+                pipe = pipe.to(self.device)
             except torch.cuda.OutOfMemoryError:
-                log.warning("CUDA out of memory in the intrinsic decomposition (attempt %d)", attempt)
+                log.warning("CUDA out of memory loading Marigold; using CPU")
                 torch.cuda.empty_cache()
-        log.warning("decomposing this photo on the CPU")
-        try:
-            return self._run(rgb, "cpu", torch.float32)
-        finally:
-            try:
-                self._move(self.device, self.dtype)
-            except torch.cuda.OutOfMemoryError:  # still full: the next photo tries again
-                log.warning("CUDA out of memory moving the intrinsic model back; it stays on the CPU for now")
-                torch.cuda.empty_cache()
+                self.device = "cpu"
+                pipe = pipe.to("cpu", torch.float32)
+            if self.device == "cuda":
+                self._text_encoder_off_gpu(pipe)
+            pipe.set_progress_bar_config(disable=True)  # the bars looked like a model loading
+        self.pipe = pipe
+        names = pipe.target_properties["target_names"]
+        self._shading_index = names.index("shading")
+        self._targets = len(names)
+        self._lock = threading.Lock()
+        log.info("Marigold intrinsic decomposition loaded on %s", self.device)
+
+    def _text_encoder_off_gpu(self, pipe) -> None:
+        """Marigold conditions on one fixed prompt: the empty one. The pipeline embeds
+        it on its first call and keeps the embedding, so the text encoder (0.7 GB)
+        is never used again: it is embedded here and the encoder goes to the CPU.
+
+        On a 6 GB GPU with the scan's models loaded (MoGe, the label model, SAM) the
+        encoder was what pushed Marigold over the card's memory: the driver then
+        pages GPU memory into system RAM and a 2.5 s decomposition took 16-55 s.
+        The output is identical (the same embedding)."""
+        torch = self.torch
+        with torch.inference_mode():
+            ids = pipe.tokenizer("", padding="do_not_pad", max_length=pipe.tokenizer.model_max_length,
+                                 truncation=True, return_tensors="pt").input_ids.to(self.device)
+            pipe.empty_text_embedding = pipe.text_encoder(ids)[0]
+        pipe.text_encoder.to("cpu")
+        torch.cuda.empty_cache()
+
+    def _run(self, rgb: np.ndarray) -> np.ndarray:
+        generator = self.torch.Generator(device="cpu").manual_seed(0)  # the same photo, the same light
+        with self.torch.inference_mode():
+            out = self.pipe(rgb, generator=generator, output_type="np")
+        pred = np.asarray(out.prediction, np.float32)  # (targets, h, w, 3) for one image
+        return pred.reshape(-1, self._targets, *pred.shape[1:])[0, self._shading_index]
 
     def shading(self, image_bgr: np.ndarray) -> np.ndarray:
         """Linear diffuse shading, float32 (h, w), ~1 on the photo's typical lit surface."""
@@ -155,14 +109,14 @@ class IntrinsicDecomposer:
         t = time.perf_counter()
         with self._lock:
             try:
-                shd = self._run_with_fallback(rgb)
+                shd = self._run(rgb)
             finally:
                 if self.device == "cuda":
-                    self.torch.cuda.empty_cache()  # release the transient peak for the other models
-        lum = np.asarray(shd, np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+                    self.torch.cuda.empty_cache()
+        lum = shd @ np.array([0.299, 0.587, 0.114], np.float32)
         lum = cv2.resize(lum, (w, h), interpolation=cv2.INTER_LINEAR)
         lum = np.maximum(lum, 1e-4)
-        log.info("intrinsic shading in %.2fs", time.perf_counter() - t)
+        log.info("marigold shading in %.2fs", time.perf_counter() - t)
         return (lum / np.median(lum)).astype(np.float32)
 
 
@@ -173,16 +127,43 @@ def shading_path(room_id: str):
     return storage.root() / "scans" / room_id / "shading.npy"
 
 
+def _meta_path(room_id: str):
+    return storage.root() / "scans" / room_id / "shading.json"
+
+
 def save_shading(room_id: str, shading: np.ndarray) -> None:
+    """Cache the room's shading, recording which model made it. The record is written
+    first: a reader that sees the new map sees its model."""
     p = shading_path(room_id)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"shading.{os.getpid()}.{threading.get_ident()}.tmp.npy")
+    tag = f"{os.getpid()}.{threading.get_ident()}"
+    meta = _meta_path(room_id)
+    tmp_meta = meta.with_name(f"shading.{tag}.tmp.json")
+    tmp_meta.write_text(json.dumps({"model": MODEL}), encoding="utf-8")
+    os.replace(tmp_meta, meta)
+    tmp = p.with_name(f"shading.{tag}.tmp.npy")
     np.save(tmp, shading.astype(np.float16))
     os.replace(tmp, p)
 
 
+def cached_model(room_id: str) -> str | None:
+    """The model that made the room's cached shading; None when it is not recorded (a
+    map from before the record existed, made by an earlier model)."""
+    try:
+        return json.loads(_meta_path(room_id).read_text(encoding="utf-8")).get("model")
+    except (OSError, ValueError):
+        return None
+
+
+def _usable(room_id: str) -> bool:
+    """Whether the cached shading may be used now: enabled, and made by today's model."""
+    return enabled() and cached_model(room_id) == MODEL
+
+
 def shading_key(room_id: str):
     """Identifies the room's current shading map (for render's cache), None without one."""
+    if not _usable(room_id):
+        return None
     try:
         return room_id, shading_path(room_id).stat().st_mtime_ns
     except OSError:
@@ -190,7 +171,16 @@ def shading_key(room_id: str):
 
 
 def load_shading(room_id: str) -> np.ndarray | None:
-    """The room's cached shading map (float32), or None (no model at upload, older room)."""
+    """The room's cached model shading, or None when the model is disabled.
+
+    Disabling the model is authoritative: an old ``shading.npy`` is ignored so
+    every room, including one scanned while the model was enabled, uses the
+    blurred-photo fallback. So is the model: a map another model made is ignored
+    (the room then has the fallback until it is decomposed again, see
+    ``scripts/relight_rooms.py``).
+    """
+    if not _usable(room_id):
+        return None
     p = shading_path(room_id)
     if not p.exists():
         return None
@@ -208,16 +198,18 @@ _failed = False
 _lock = threading.Lock()
 
 
-def get_decomposer() -> IntrinsicDecomposer | None:
-    """The intrinsic model if available (MARBLE_INTRINSIC=off disables it), else None."""
+def get_decomposer() -> MarigoldDecomposer | None:
+    """The decomposition model if enabled and available, else None.
+
+    Latched: a failed load is not retried in this process."""
     global _decomposer, _failed
     with _lock:
         if _decomposer is None and not _failed:
-            if os.environ.get("MARBLE_INTRINSIC", "auto") == "off":
+            if not enabled():
                 _failed = True
             else:
                 try:
-                    _decomposer = IntrinsicDecomposer()
+                    _decomposer = MarigoldDecomposer()
                 except Exception as e:  # missing package, no network for weights, ...
                     log.warning("Intrinsic decomposition unavailable (%s); shading from blurred luminance", e)
                     _failed = True

@@ -10,8 +10,8 @@ times are read from the server's log, so start the server with its output in a f
     .venv/Scripts/python -m uvicorn app.main:app --port 8010 > storage/bench/server.log 2>&1 &
     .venv/Scripts/python scripts/bench_scan.py --log storage/bench/server.log ../samples/rooms/*.jpg
 
-(the server runs in the background, or start it in a second terminal). With
-MARBLE_SHOP_KEY set, the script sends it to add its bench tiles.
+(the server runs in the background, or start it in a second terminal). The script
+needs no account: it uploads its three bench tiles as a customer's own tiles.
 
 The first photo is uploaded once more before timing (`--no-warmup` skips that), so
 model loading is not counted. Results (bench.json, bench.md and every composite) go to
@@ -32,7 +32,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 MARBLES = BACKEND.parent / "samples" / "marbles"
 BENCH_NAMES = ("bench tile A", "bench tile B", "bench tile C")
 
-# Server log lines (main.py / scan.py / objects.py) -> stage times in seconds.
+# Server log lines (api/rooms.py / services/scanning.py / scan.py / objects.py) -> stage times in seconds.
 _PATTERNS = {
     "geometry": re.compile(r"geometry (\w+) via \S+ in ([\d.]+)s"),
     "label": re.compile(r"labels (\w+) via \S+ in ([\d.]+)s"),
@@ -158,9 +158,9 @@ def main() -> None:
 
     out_dir = BACKEND / "storage" / "bench" / time.strftime("%Y%m%d-%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
-    key = os.environ.get("MARBLE_SHOP_KEY")
-    headers = {"X-Shop-Key": key} if key else {}
-    with httpx.Client(base_url=args.base, timeout=600, headers=headers) as client:
+    # The bench tiles are uploaded as a customer's own tiles (the session is a
+    # cookie), so the script needs no account.
+    with httpx.Client(base_url=args.base, timeout=600) as client:
         tiles = _marbles(client)
         if not args.no_warmup:
             t = time.perf_counter()

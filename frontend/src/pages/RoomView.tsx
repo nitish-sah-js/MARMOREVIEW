@@ -1,383 +1,92 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type ComposeLayer, type Marble, type Room, type Scan, type ScanSurface } from "../api";
-import { AdjustPanel, type Look } from "../components/AdjustPanel";
+import { AdjustPanel } from "../components/AdjustPanel";
+import { BenchmarkButton } from "../components/BenchmarkButton";
 import { BeforeAfter } from "../components/BeforeAfter";
-import { SplitEditor, type SplitTool } from "../components/SplitEditor";
+import { DeleteCross } from "../components/DeleteCross";
+import { ShareButton } from "../components/ShareButton";
+import { SplitEditor } from "../components/SplitEditor";
+import { storedLayers } from "../lib/restore";
 import { SurfaceChips } from "../components/SurfaceChips";
-import { MAX_LINES, partsAfterAdd, partsAfterRemove, snapLine, type PartInfo, type SplitLine } from "../partition";
-import { downscaleImage } from "../image";
-import { KINDS, type Kind } from "./Catalogue";
-
-interface Layer {
-  product: Marble;
-  look: Look;
-  /** "all" surfaces of the kind, or one surface id */
-  target: "all" | string;
-}
-type Layers = Partial<Record<Kind, Layer>>;
-
-/** A surface's split as saved: its lines and part tiles. */
-interface SplitState {
-  lines: SplitLine[];
-  parts: Record<string, string | null>;
-}
-const SPLIT_HISTORY = 50; // undo steps kept
-
-/** A layer as kept in the room's link (#room=…&layers=…). */
-export interface StoredLayer {
-  k: Kind;
-  p: string; // product id
-  t: "all" | string;
-  l: Look;
-}
-
-/** The room's link: the room and its layers, so a reload (or the link) reopens it. */
-export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[]): string {
-  return `#room=${roomId}&kind=${kind}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
-}
-
-export function parseRoomLink(hash: string): { id: string; kind: Kind | null; layers: StoredLayer[] } | null {
-  const m = hash.match(/^#room=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?(?:&layers=(.*))?$/);
-  if (!m) return null;
-  const kind = (m[2] as Kind | undefined) ?? null;
-  try {
-    const layers = m[3] ? (JSON.parse(decodeURIComponent(m[3])) as StoredLayer[]) : [];
-    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [] };
-  } catch {
-    return { id: m[1], kind, layers: [] };
-  }
-}
-
-interface Props {
-  products: Marble[];
-  initial: { product: Marble; kind: Kind };
-  /** Reopen this room (from its link) instead of asking for a photo. */
-  restore?: { room: Room; layers: StoredLayer[] } | null;
-  onFix: (room: Room, surface: ScanSurface | undefined, kind: Kind) => void;
-  /** A scan changed by the manual editor; applied to the current room. */
-  scanPatch?: { roomId: string; scan: Scan; kind: Kind; n: number } | null;
-}
-
-const TEXT: Record<Kind, { noun: string; all: string; subject: string; pick: string }> = {
-  floor: { noun: "floor", all: "", subject: "floor tiles", pick: "Floor" },
-  wall: { noun: "wall", all: "All walls", subject: "wall tiles", pick: "Walls" },
-  countertop: { noun: "countertop", all: "All countertops", subject: "countertop", pick: "Countertop" },
-};
-const ORDER: Kind[] = ["floor", "wall", "countertop"];
-const COMPOSE_DELAY_MS = 250;
-
-function defaultLook(kind: Kind): Look {
-  return {
-    layout: kind === "countertop" ? "continuous" : "straight",
-    grout_mm: 2,
-    grout_color: "#d8d4cc",
-    rotation_deg: 0,
-  };
-}
-
-function preload(url: string): Promise<void> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = img.onerror = () => resolve();
-    img.src = url;
-  });
-}
+import { MAX_LINES, partsAfterAdd, partsAfterRemove } from "../lib/partition";
+import { KINDS } from "./Catalogue";
+import { useRoomView, type Props, TEXT, ORDER, productEdge } from "../hooks/useRoomView";
+import { ErrorNote } from "../components/ErrorNote";
+import { PhotoInput } from "../components/PhotoInput";
 
 /** Customer result screen: one room photo, the picked tiles laid automatically. */
-export function RoomView({ products, initial, onFix, scanPatch, restore }: Props) {
-  const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
-  const [room, setRoom] = useState<Room | null>(restore?.room ?? null);
-  const [scanning, setScanning] = useState(false);
-  const [layers, setLayers] = useState<Layers>(() => {
-    if (restore) {
-      const out: Layers = {};
-      for (const s of restore.layers) {
-        const product = products.find((p) => p.id === s.p);
-        if (product && ORDER.includes(s.k)) out[s.k] = { product, look: s.l ?? defaultLook(s.k), target: s.t ?? "all" };
-      }
-      if (Object.keys(out).length) return out;
-    }
-    return { [initial.kind]: { product: initial.product, look: defaultLook(initial.kind), target: "all" } };
-  });
-  const [kind, setKind] = useState<Kind>(initial.kind);
-  const [result, setResult] = useState<string | null>(null);
-  const [composing, setComposing] = useState(false);
-  const [error, setError] = useState<string | null>(null); // photo / scan problems
-  const [composeError, setComposeError] = useState<string | null>(null);
-  const [choosingFix, setChoosingFix] = useState(false); // "Which wall is wrong?"
-  // Split mode: one surface cut by straight lines into parts, each with its own tile.
-  const [splitting, setSplitting] = useState(false);
-  const [splitTool, setSplitTool] = useState<SplitTool>("draw");
-  const [selectedPart, setSelectedPart] = useState<string | null>(null);
-  const [partInfo, setPartInfo] = useState<PartInfo[]>([]);
-  const [savingSplit, setSavingSplit] = useState(false);
-  const [splitError, setSplitError] = useState<string | null>(null);
-  const [splitHistory, setSplitHistory] = useState<{ undo: SplitState[]; redo: SplitState[] }>({ undo: [], redo: [] });
-  const splitBusy = useRef(false); // a split save is on its way
-  const onParts = useCallback((p: PartInfo[]) => setPartInfo(p), []);
-  const requestSeq = useRef(0);
-  const photoSeq = useRef(0);
+export function RoomView(props: Props) {
+  const { initial, onFix } = props;
+  const {
+    active,
+    choosingFix,
+    cladNote,
+    composeError,
+    composing,
+    error,
+    firstOf,
+    fixTarget,
+    kind,
+    kindSurfaces,
+    layers,
+    maskVersion,
+    mustChooseFix,
+    onParts,
+    onPhoto,
+    partInfo,
+    partTileName,
+    photo,
+    photoBusy,
+    pickedBox,
+    pickProduct,
+    preparing,
+    redoSplit,
+    removeError,
+    removeLayer,
+    removeTarget,
+    removing,
+    result,
+    room,
+    saveSplit,
+    savingSplit,
+    scanOk,
+    selectedPart,
+    skirting,
+    skirtingAnswer,
+    setChoosingFix,
+    setKind,
+    setPartTile,
+    setSelectedPart,
+    setSkirting,
+    setSplitting,
+    setSplitTool,
+    snapSplit,
+    splitError,
+    splitHistory,
+    splitTarget,
+    splitting,
+    splitTool,
+    stagePhoto,
+    stageRef,
+    startOver,
+    status,
+    surfacesOf,
+    targets,
+    tray,
+    trayActive,
+    undoSplit,
+    updateLayer,
+    user,
+  } = useRoomView(props);
 
-  // A different product picked in the catalogue (room kept): add or replace that kind's layer.
-  const firstInitial = useRef(true);
-  useEffect(() => {
-    if (firstInitial.current) {
-      firstInitial.current = false;
-      return;
-    }
-    setLayers((ls) => ({
-      ...ls,
-      [initial.kind]: { product: initial.product, look: ls[initial.kind]?.look ?? defaultLook(initial.kind), target: "all" },
-    }));
-    setKind(initial.kind);
-  }, [initial]);
-
-  // The manual editor saved a surface into the scan.
-  useEffect(() => {
-    if (!scanPatch) return;
-    setRoom((r) => (r && r.id === scanPatch.roomId ? { ...r, scan: scanPatch.scan } : r));
-    setKind(scanPatch.kind);
-  }, [scanPatch]);
-
-  useEffect(() => () => {
-    if (photo) URL.revokeObjectURL(photo);
-  }, [photo]);
-
-  // The room's link in the address bar: a reload (or sending the link) reopens the room.
-  useEffect(() => {
-    const here = window.location.hash;
-    if (room) {
-      const stored: StoredLayer[] = ORDER.flatMap((k) => {
-        const l = layers[k];
-        return l ? [{ k, p: l.product.id, t: l.target, l: l.look }] : [];
-      });
-      const link = roomLink(room.id, kind, stored);
-      if (here !== link && !here.startsWith("#shop")) window.history.replaceState(null, "", link);
-    } else if (here.startsWith("#room=")) {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    }
-  }, [room, layers, kind]);
-
-  const scanOk = room?.scan.status === "ok";
-  const surfacesOf = (k: Kind): ScanSurface[] => (room ? room.scan.surfaces.filter((s) => s.kind === k) : []);
-
-  // What to render: one compose layer per kind that has surfaces in this photo.
-  const composeLayers = useMemo<ComposeLayer[]>(() => {
-    if (!room || room.scan.status !== "ok") return [];
-    const out: ComposeLayer[] = [];
-    for (const k of ORDER) {
-      const layer = layers[k];
-      const found = room.scan.surfaces.filter((s) => s.kind === k);
-      if (!layer || found.length === 0) continue;
-      const one = found.find((s) => s.id === layer.target);
-      out.push({ surface_ids: one ? [one.id] : found.map((s) => s.id), marble_id: layer.product.id, ...layer.look });
-    }
-    return out;
-  }, [room, layers]);
-  const composeKey = JSON.stringify(composeLayers);
-
-  // Compose shortly after the last change; responses to older requests are dropped.
-  useEffect(() => {
-    const seq = ++requestSeq.current;
-    if (!room || composeLayers.length === 0) {
-      setComposing(false);
-      setResult(null);
-      return;
-    }
-    setComposing(true);
-    const timer = setTimeout(async () => {
-      try {
-        const { image_url } = await api.compose(room.id, composeLayers);
-        await preload(image_url);
-        if (seq !== requestSeq.current) return;
-        setResult(image_url);
-        setComposeError(null);
-      } catch (e) {
-        if (seq === requestSeq.current) setComposeError((e as Error).message);
-      } finally {
-        if (seq === requestSeq.current) setComposing(false);
-      }
-    }, COMPOSE_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [room, composeKey]); // composeKey stands for composeLayers
-
-  async function onPhoto(file: File | undefined) {
-    if (!file || scanning) return;
-    const seq = ++photoSeq.current;
-    setError(null);
-    setComposeError(null);
-    try {
-      const blob = await downscaleImage(file);
-      if (seq !== photoSeq.current) return;
-      setPhoto(URL.createObjectURL(blob));
-      setRoom(null);
-      setResult(null);
-      setScanning(true);
-      const created = await api.createRoom(new File([blob], "room.jpg", { type: "image/jpeg" }));
-      if (seq === photoSeq.current) setRoom(created);
-    } catch (e) {
-      if (seq === photoSeq.current) setError(`We couldn't use this photo: ${(e as Error).message}`);
-    } finally {
-      if (seq === photoSeq.current) setScanning(false);
-    }
-  }
-
-  function startOver() {
-    photoSeq.current++;
-    setPhoto(null);
-    setRoom(null);
-    setResult(null);
-    setError(null);
-    setComposeError(null);
-    setScanning(false);
-  }
-
-  function pickProduct(p: Marble) {
-    setLayers((ls) => ({ ...ls, [kind]: { product: p, look: ls[kind]?.look ?? defaultLook(kind), target: ls[kind]?.target ?? "all" } }));
-  }
-
-  function updateLayer(k: Kind, patch: Partial<Layer>) {
-    setLayers((ls) => {
-      const layer = ls[k];
-      return layer ? { ...ls, [k]: { ...layer, ...patch } } : ls;
-    });
-  }
-
-  function removeLayer(k: Kind) {
-    setLayers((ls) => {
-      const next = { ...ls };
-      delete next[k];
-      return next;
-    });
-  }
-
-  const active = layers[kind];
-  const kindSurfaces = surfacesOf(kind);
-  // The tray shows the category's products; the picked one even if the list is stale.
-  const tray = products.filter((p) => p.surfaces.includes(kind));
-  if (active && !tray.some((p) => p.id === active.product.id)) tray.unshift(active.product);
-  // "Fix a surface" replaces the surface being looked at: the only one of its kind, or
-  // the one picked in the chips; with several and "All" picked, the customer chooses.
-  const pickedSurface = active ? kindSurfaces.find((s) => s.id === active.target) : undefined;
-  const fixTarget = kindSurfaces.length === 1 ? kindSurfaces[0] : pickedSurface;
-  const mustChooseFix = kindSurfaces.length > 1 && !fixTarget;
-  useEffect(() => setChoosingFix(false), [kind, room]);
-  const splitTarget = fixTarget; // the surface being split: the only one of its kind, or the picked one
-  useEffect(() => {
-    if (splitting && !splitTarget) setSplitting(false);
-  }, [splitting, splitTarget]);
-  useEffect(() => setSelectedPart(null), [kind, splitTarget?.id]);
-  // The surface's alpha as stored; a new version whenever the scan changes (a fix).
-  const maskVersion = useMemo(() => Date.now(), [room?.scan]); // eslint-disable-line react-hooks/exhaustive-deps
-  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
-
-  // Lines snap to the surface's own directions (its vertical / horizontal) when close.
-  const snapSplit = useCallback(
-    (line: SplitLine) =>
-      splitTarget ? snapLine(line, splitTarget.quad, splitTarget.width_mm, splitTarget.height_mm) : line,
-    [splitTarget],
-  );
-
-  // Every saved split change (lines added / moved / removed, part tiles) can be undone and
-  // redone; the history belongs to one surface of one room.
-  useEffect(() => setSplitHistory({ undo: [], redo: [] }), [room?.id, splitTarget?.id]);
-
-  /** Saves the surface's lines and part tiles; `how` says what it does to the history
-   * (only a save the server took changes it). One save at a time: others are dropped. */
-  async function saveSplit(lines: SplitLine[], parts: Record<string, string | null>, how: "do" | "undo" | "redo" = "do") {
-    if (!room || !splitTarget || splitBusy.current) return;
-    splitBusy.current = true;
-    const before: SplitState = { lines: splitTarget.splits, parts: splitTarget.parts };
-    const surfaceId = splitTarget.id;
-    setSavingSplit(true);
-    setSplitError(null);
-    try {
-      const scan = await api.saveSplits(room.id, surfaceId, lines, parts);
-      setRoom((r) => (r && r.id === room.id ? { ...r, scan } : r));
-      setSplitHistory((h) => {
-        if (how === "undo") return { undo: h.undo.slice(0, -1), redo: [...h.redo, before] };
-        if (how === "redo") return { undo: [...h.undo, before].slice(-SPLIT_HISTORY), redo: h.redo.slice(0, -1) };
-        return { undo: [...h.undo, before].slice(-SPLIT_HISTORY), redo: [] };
-      });
-    } catch (e) {
-      setSplitError((e as Error).message);
-    } finally {
-      splitBusy.current = false;
-      setSavingSplit(false);
-    }
-  }
-
-  function undoSplit() {
-    const prev = splitHistory.undo[splitHistory.undo.length - 1];
-    if (!prev) return;
-    setSelectedPart(null);
-    saveSplit(prev.lines, prev.parts, "undo");
-  }
-
-  function redoSplit() {
-    const next = splitHistory.redo[splitHistory.redo.length - 1];
-    if (!next) return;
-    setSelectedPart(null);
-    saveSplit(next.lines, next.parts, "redo");
-  }
-
-  // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z, Cmd on a Mac) while splitting.
-  const splitKeys = useRef({ undoSplit, redoSplit });
-  splitKeys.current = { undoSplit, redoSplit };
-  useEffect(() => {
-    if (!splitting) return;
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (key === "z" && !e.shiftKey) splitKeys.current.undoSplit();
-      else if (key === "y" || (key === "z" && e.shiftKey)) splitKeys.current.redoSplit();
-      else return;
-      e.preventDefault();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [splitting]);
-
-  function setPartTile(key: string, tile: string | null | undefined) {
-    if (!splitTarget) return;
-    const parts = { ...splitTarget.parts };
-    if (tile === undefined) delete parts[key];
-    else parts[key] = tile;
-    saveSplit(splitTarget.splits, parts);
-  }
-
-  function partTileName(key: string): string {
-    const parts = splitTarget?.parts ?? {};
-    if (!(key in parts)) return active ? `${active.product.name} (main)` : "Main tile";
-    const id = parts[key];
-    return id === null ? "No tile" : productById.get(id)?.name ?? "Tile";
-  }
-  const status = scanning ? "Scanning your room…" : composing && !result ? "Laying your tiles…" : null;
-  // In split mode with a part picked, the tray shows (and sets) that part's tile.
-  function trayActive(id: string): boolean {
-    if (splitting && selectedPart && splitTarget) {
-      const parts = splitTarget.parts;
-      return selectedPart in parts ? parts[selectedPart] === id : active?.product.id === id;
-    }
-    return active?.product.id === id;
-  }
-
+  // The photo buttons are labels around a file input: they look disabled when it is.
+  const busyLook = photoBusy ? " disabled" : "";
   const photoInputs = (
     <div className="photo-buttons">
-      <label className="button primary only-touch">
-        <input type="file" accept="image/*" capture="environment" disabled={scanning} onChange={(e) => {
-          onPhoto(e.target.files?.[0]);
-          e.target.value = "";
-        }} />
+      <label className={"button primary only-touch" + busyLook} aria-disabled={photoBusy || undefined}>
+        <PhotoInput capture="environment" disabled={photoBusy} onFile={onPhoto} />
         Take a photo
       </label>
-      <label className="button primary-outline">
-        <input type="file" accept="image/*" disabled={scanning} onChange={(e) => {
-          onPhoto(e.target.files?.[0]);
-          e.target.value = "";
-        }} />
+      <label className={"button primary-outline" + busyLook} aria-disabled={photoBusy || undefined}>
+        <PhotoInput disabled={photoBusy} onFile={onPhoto} />
         Upload a photo
       </label>
     </div>
@@ -402,8 +111,14 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
           – furniture stays where it is.
         </p>
         {photoInputs}
+        {preparing && (
+          <p className="preparing" role="status">
+            <span className="spinner" />
+            Preparing your photo…
+          </p>
+        )}
         <p className="hint">Tip: stand in a corner and hold the camera level, so more of the room is in view.</p>
-        {error && <p className="error">{error}</p>}
+        <ErrorNote message={error} />
       </div>
     );
   }
@@ -411,10 +126,10 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
   return (
     <div className="room-view">
       <section className="room-stage">
-        <div className={"stage-frame" + (composeError && result ? " stale" : "")}>
+        <div ref={stageRef} className={"stage-frame" + (composeError && result ? " stale" : "")}>
           {room && splitting && splitTarget ? (
             <SplitEditor
-              imageUrl={result ?? room.image_url}
+              imageUrl={room.image_url}
               maskUrl={`/files/scans/${room.id}/${splitTarget.id}.png?v=${maskVersion}`}
               width={room.width}
               height={room.height}
@@ -435,9 +150,9 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
               onParts={onParts}
             />
           ) : room && result ? (
-            <BeforeAfter before={room.image_url} after={result} />
+            <BeforeAfter before={stagePhoto ?? room.image_url} after={result} />
           ) : (
-            <img className="stage-photo" src={room?.image_url ?? photo} alt="Your room" />
+            <img className="stage-photo" src={stagePhoto ?? undefined} alt="Your room" />
           )}
           {status && (
             <div className="scan-overlay" role="status">
@@ -472,7 +187,12 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
             </button>
           </div>
         )}
-        {error && !scanning && (
+        {room && scanOk && active && (
+          <p className="hint">
+            The tile size is estimated from the photo. Fix a surface to measure an edge you know and get the exact size.
+          </p>
+        )}
+        {error && !photoBusy && (
           <div className="notice failed" role="alert">
             <span className="error">{error}</span>
             <button className="small" onClick={startOver}>
@@ -502,7 +222,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
                         {TEXT[k].pick}
                         {room && scanOk && surfacesOf(k).length === 0 && " · not found in this photo"}
                       </small>
-                      {l.product.name}
+                      <span className="layer-name">{l.product.name}</span>
                     </span>
                   </button>
                   <button className="layer-remove" aria-label={`Remove ${TEXT[k].subject}`} title="Remove" onClick={() => removeLayer(k)}>
@@ -522,11 +242,12 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
           ))}
         </nav>
 
-        {active && kind !== "floor" && kindSurfaces.length > 1 && (
+        {cladNote && <p className="hint">{cladNote}</p>}
+        {active && kind !== "floor" && targets.length > 1 && (
           <SurfaceChips
             allLabel={TEXT[kind].all}
-            surfaces={kindSurfaces}
-            value={kindSurfaces.some((s) => s.id === active.target) ? active.target : "all"}
+            surfaces={targets}
+            value={targets.some((t) => t.id === active.target) ? active.target : "all"}
             onChange={(target) => updateLayer(kind, { target })}
           />
         )}
@@ -535,7 +256,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
           <button
             className="ghost small"
             disabled={!splitTarget}
-            title={splitTarget ? "" : `Pick one ${TEXT[kind].noun} above first`}
+            title={splitTarget ? "" : pickedBox ? "A box's sides cannot be split into parts" : `Pick one ${TEXT[kind].noun} above first`}
             onClick={() => {
               setSplitting(true);
               setSplitTool(splitTarget && splitTarget.splits.length ? "pick" : "draw");
@@ -546,8 +267,12 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
               : `Split ${splitTarget ? splitTarget.label.toLowerCase() : "a " + TEXT[kind].noun} into parts`}
           </button>
         )}
-        {active && !splitTarget && kindSurfaces.length > 1 && !splitting && (
+        {active && !splitTarget && !pickedBox && targets.length > 1 && !splitting && (
           <p className="hint">To split a {TEXT[kind].noun} into parts, pick it above.</p>
+        )}
+        {/* the disabled button's reason, as text: a phone never shows a tooltip */}
+        {active && room && scanOk && pickedBox && !splitting && (
+          <p className="hint">A box's sides cannot be split into parts.</p>
         )}
         {splitting && splitTarget && (
           <div className="split-panel">
@@ -625,7 +350,7 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
                 </button>
               </div>
             )}
-            {splitError && <p className="error">{splitError}</p>}
+            <ErrorNote message={splitError} />
             <button className="primary small" onClick={() => {
               setSplitting(false);
               setSelectedPart(null);
@@ -634,14 +359,15 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
             </button>
           </div>
         )}
-        {!active && tray.length > 0 && <p className="hint">Pick one to add it to your room.</p>}
-        {tray.length === 0 && <p className="hint">No products in this category yet.</p>}
+        {!active && tray.length > 0 && <p className="hint tray-hint">Pick one to add it to your room.</p>}
+        {tray.length === 0 && <p className="hint tray-hint">No products in this category yet.</p>}
         <div className="tray">
           {tray.map((p) => (
             <button
               key={p.id}
               className={"tray-item" + (trayActive(p.id) ? " active" : "")}
               aria-pressed={trayActive(p.id)}
+              disabled={savingSplit}
               onClick={() => (splitting && selectedPart ? setPartTile(selectedPart, p.id) : pickProduct(p))}
               title={`${p.name} · ${p.width_mm}×${p.height_mm} mm`}
             >
@@ -660,6 +386,9 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
             subject={TEXT[kind].subject}
             look={active.look}
             onChange={(look) => updateLayer(kind, { look })}
+            edge={kind === "countertop" ? active.edge ?? productEdge(active.product) : undefined}
+            onEdgeChange={(edge) => updateLayer(kind, { edge })}
+            skirting={kind !== "countertop" && skirtingAnswer !== "none" ? { on: skirting, onChange: setSkirting } : undefined}
           />
         )}
 
@@ -673,22 +402,30 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
               Download
             </span>
           )}
+          {room && !photoBusy && <ShareButton roomId={room.id} kind={kind} layers={storedLayers(layers)} skirting={skirting} />}
           {choosingFix && room && (
             <div className="fix-chooser" role="group" aria-label={`Which ${TEXT[kind].noun} is wrong?`}>
-              <span className="hint">Which {TEXT[kind].noun} is wrong?</span>
+              <span className="hint">
+                Which {TEXT[kind].noun} is wrong? Pick it to redraw it, or × to remove it (two {TEXT[kind].noun}s
+                found as one: remove it, then add each on its own).
+              </span>
               <div className="chips">
-                {kindSurfaces.map((s) => (
-                  <button key={s.id} className="chip" onClick={() => onFix(room, s, kind)}>
-                    {s.label}
-                  </button>
+                {targets.map((t) => (
+                  <span key={t.id} className="chip-pair">
+                    <button className="chip" disabled={removing} onClick={() => onFix(room, firstOf(t.surfaceIds), kind)}>
+                      {t.label}
+                    </button>
+                    <DeleteCross label={`Remove ${t.label}`} disabled={removing} onClick={() => removeTarget(t)} />
+                  </span>
                 ))}
-                <button className="chip" onClick={() => onFix(room, undefined, kind)}>
+                <button className="chip" disabled={removing} onClick={() => onFix(room, undefined, kind)}>
                   Add a missing {TEXT[kind].noun}
                 </button>
                 <button className="chip ghost" onClick={() => setChoosingFix(false)}>
                   Cancel
                 </button>
               </div>
+              {removeError && <p className="error" role="alert">{removeError}</p>}
             </div>
           )}
           <div className="row">
@@ -704,14 +441,13 @@ export function RoomView({ products, initial, onFix, scanPatch, restore }: Props
             >
               Fix a surface
             </button>
-            <label className="button ghost small">
-              <input type="file" accept="image/*" disabled={scanning} onChange={(e) => {
-                onPhoto(e.target.files?.[0]);
-                e.target.value = "";
-              }} />
+            <label className={"button ghost small" + busyLook} aria-disabled={photoBusy || undefined}>
+              <PhotoInput disabled={photoBusy} onFile={onPhoto} />
               New photo
             </label>
           </div>
+          {/* The admin marks a fully corrected room as ground truth (the benchmark). */}
+          {user?.role === "admin" && room && !photoBusy && <BenchmarkButton roomId={room.id} scan={room.scan} />}
         </div>
       </aside>
     </div>
