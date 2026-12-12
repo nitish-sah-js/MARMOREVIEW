@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import type { EdgeProfile, EdgeSettings, Layout, Look } from "../api";
 import { EDGE_PROFILES } from "../lib/edgeProfiles";
@@ -46,18 +46,23 @@ function MmStepper({ label, noun, value, min, max, presets, onCommit }: MmSteppe
   const [draft, setDraft] = useState<string | null>(null);
   const commit = (text: string) => {
     const v = Number(text);
-    if (text.trim() !== "" && Number.isFinite(v)) onCommit(clamp(v, min, max, value));
+    // nothing typed (the field only had the focus): nothing to send
+    if (draft !== null && text.trim() !== "" && Number.isFinite(v)) onCommit(clamp(v, min, max, value));
     setDraft(null);
   };
+  const id = useId();
+  // Not a <label> around it all: a tap on the words or a gap went to the first button
+  // inside (the -5), so the slab got thinner when the customer only touched its name.
   return (
-    <label>
-      {label}
+    <div className="edge-measure-field">
+      <label htmlFor={id}>{label}</label>
       <div className="stepper">
         <button type="button" aria-label={`Decrease slab ${noun}`}
           onClick={() => onCommit(clamp(value - EDGE_STEP_MM, min, max, value))}>
           -{EDGE_STEP_MM}
         </button>
         <input
+          id={id}
           type="number"
           aria-label={label}
           min={min}
@@ -82,7 +87,7 @@ function MmStepper({ label, noun, value, min, max, presets, onCommit }: MmSteppe
           </button>
         ))}
       </div>
-    </label>
+    </div>
   );
 }
 
@@ -146,7 +151,7 @@ export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirt
         {edge && onEdgeChange && (
           <div className="slab-edge-adjust">
             <strong>Slab edge</strong>
-            <div className="row">
+            <div className="row slab-edge-steppers">
               <MmStepper label="Thickness (mm)" noun="thickness" value={edge.thickness_mm} min={12} max={100}
                 presets={THICKNESS_PRESETS} onCommit={(v) => setEdge({ thickness_mm: v })} />
               <MmStepper label="Overhang (mm)" noun="overhang" value={edge.overhang_mm} min={0} max={40}

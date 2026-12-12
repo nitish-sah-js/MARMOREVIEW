@@ -5,9 +5,9 @@ import cv2
 import numpy as np
 import pytest
 
-from app.pipeline import geometry, layout, scan
+from app.pipeline import coverage, geometry, layout, scan
 from app.pipeline.depth import RoomGeometry
-from app.pipeline.labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
+from app.pipeline.labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL, ClassHints
 
 from .synthetic import Scene
 
@@ -802,3 +802,539 @@ def test_a_bent_wall_is_still_joined_with_the_guard(monkeypatch):
 def test_the_furniture_rules_hold_with_the_guard_on(monkeypatch, name):
     monkeypatch.setenv("MARBLE_WALL_MERGE_GUARD", "on")
     globals()[name]()
+
+
+# ---------------------------------------------------------------- one bent wall, a half wall
+# The room of 2026-12-06 (1b3a64fb152a4180, an unfinished flat): the depth map bends along the
+# long right wall, so the search found it as two planes 1.6 degrees and 153 mm apart; the merge
+# allows 150 mm, so they stayed two walls with a torn edge between them. And the half wall under
+# a beam (one plane, 2.2 m in front of the window wall) was dropped as a cabinet.
+
+
+def _wall_with_a_bent_end(monkeypatch, bend_deg: float = 3.0):
+    """`_fit_walls` with a search that returns one wall, seen at a slant 2.4 m away, as two
+    parts: 4.5 m of it, then its far 2 m, bent by `bend_deg` (the planes cross where the
+    parts meet, 3 m along the wall from the camera's foot on it)."""
+    rng = np.random.default_rng(0)
+    n1 = np.array([0.84, 0.0, 0.5426])
+    n1 /= np.linalg.norm(n1)
+    along = np.array([n1[2], 0.0, -n1[0]])  # along the wall, away from the camera for s < 0
+    s = rng.uniform(-5000, 1500, 6500)
+    y = rng.uniform(-1000, 1400, 6500)
+    far = s < -3000
+    a = np.radians(bend_deg)
+    along2 = np.cos(a) * along + np.sin(a) * n1
+    pts = 2420.0 * n1 + np.where(far, -3000.0, s)[:, None] * along + y[:, None] * np.array([0.0, 1.0, 0.0])
+    pts = pts + np.where(far, s + 3000.0, 0.0)[:, None] * along2
+    calls = []
+
+    def search(remaining, accept, rng_, band=None, max_band=layout.MAX_BAND):
+        calls.append(len(remaining))
+        if len(calls) > 2:
+            return None
+        # the near part first (the larger), told by where the points are along the wall
+        part = (remaining @ along) > -3000 if len(calls) == 1 else np.ones(len(remaining), bool)
+        n, d = layout._refit(remaining[part])
+        return layout._Fit(n, d, 0.015), part
+
+    monkeypatch.setattr(layout, "_ransac", search)
+    return layout._fit_walls(pts, np.array([0.0, 1.0, 0.0]), 0.015, rng), n1
+
+
+@pytest.mark.parametrize("value", [None, "off", "", "maybe"])
+def test_a_wall_with_a_bent_end_is_two_walls_today(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("MARBLE_BENT_WALL_MERGE", raising=False)
+    else:
+        monkeypatch.setenv("MARBLE_BENT_WALL_MERGE", value)
+    walls, _ = _wall_with_a_bent_end(monkeypatch)
+    assert len(walls) == 2  # 157 mm apart at the origin: past the merge's 150 mm
+
+
+def test_a_wall_with_a_bent_end_is_one_wall(monkeypatch):
+    monkeypatch.setenv("MARBLE_BENT_WALL_MERGE", "on")
+    walls, n1 = _wall_with_a_bent_end(monkeypatch)
+    assert len(walls) == 1
+    _assert_plane(walls[0], n1, 2420.0, deg=1.5, rel=0.02)
+
+
+def test_a_bent_end_joins_with_the_guard_on_too(monkeypatch):
+    monkeypatch.setenv("MARBLE_BENT_WALL_MERGE", "on")
+    monkeypatch.setenv("MARBLE_WALL_MERGE_GUARD", "on")
+    walls, n1 = _wall_with_a_bent_end(monkeypatch)
+    assert len(walls) == 1
+    _assert_plane(walls[0], n1, 2420.0, deg=1.5, rel=0.02)
+
+
+def test_a_step_is_not_a_bent_wall(monkeypatch):
+    # Two parallel parts 200 mm apart (a wall set back, a deep box): two walls, switch or not.
+    monkeypatch.setenv("MARBLE_BENT_WALL_MERGE", "on")
+    assert len(_split_wall(monkeypatch, 200.0)) == 2
+
+
+def test_a_sharply_bent_end_is_not_joined(monkeypatch):
+    # 7 degrees over 2 m takes the end 120 mm off the wall on average: its own surface.
+    monkeypatch.setenv("MARBLE_BENT_WALL_MERGE", "on")
+    walls, _ = _wall_with_a_bent_end(monkeypatch, bend_deg=7.0)
+    assert len(walls) == 2
+
+
+def _room_with_a_low_wall(beam: bool):
+    """Hand-made points (stride 1): a floor, a back wall 6 m away, and 2 m in front of it a
+    wall 1 m high on the left 100 columns, with (`beam`) a beam under the ceiling on the same
+    plane. Returns labels, planes, geo and the low wall's mask."""
+    h, w = 120, 160
+    rows, cols = np.mgrid[0:h, 0:w]
+    x = (cols - 80) * 40.0
+    height = np.zeros((h, w))
+    z = np.full((h, w), 6000.0)
+    labels = np.full((h, w), WALL, np.uint8)
+    top = rows < 30  # the beam's rows, else the back wall up to the ceiling
+    height[top] = 2500.0 - rows[top] * 10.0
+    mid = (rows >= 30) & (rows < 60)  # the back wall, seen over the low wall
+    height[mid] = 2200.0 - (rows[mid] - 30) * 40.0
+    low = (rows >= 60) & (rows < 100)
+    height[low] = 1000.0 - (rows[low] - 60) * 25.0
+    floor = rows >= 100
+    labels[floor] = FLOOR
+    front = (low & (cols < 100)) | (top & (cols < 100) if beam else np.zeros((h, w), bool))
+    z[front] = 4000.0
+    z[floor] = 4000.0 - (rows[floor] - 100) * 100.0
+    points = np.stack([x, 1300.0 - height, z], -1).astype(np.float32)
+    geo = RoomGeometry(points, np.ones((h, w), bool), 1, 300.0)
+    wall = (labels == WALL)
+    planes = [
+        layout.ScanPlane("floor", "floor", np.array([0.0, 1.0, 0.0]), 1300.0, floor, 0.015),
+        layout.ScanPlane("wall-1", "wall", np.array([0.0, 0.0, 1.0]), 4000.0, front, 0.015),
+        layout.ScanPlane("wall-2", "wall", np.array([0.0, 0.0, 1.0]), 6000.0, wall & ~front, 0.015),
+    ]
+    return labels, planes, geo, front
+
+
+@pytest.mark.parametrize("value", [None, "off", "", "maybe"])
+def test_a_half_wall_under_a_beam_is_dropped_today(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("MARBLE_WALL_TOPS", raising=False)
+    else:
+        monkeypatch.setenv("MARBLE_WALL_TOPS", value)
+    labels, planes, geo, front = _room_with_a_low_wall(beam=True)
+    out, kept = layout.drop_furniture_walls(labels, planes, geo)
+    assert [p.kind for p in kept].count("wall") == 1
+    assert (out[front] == OBJECT).all()
+
+
+def test_a_half_wall_under_a_beam_is_a_wall(monkeypatch):
+    # Its plane reaches the ceiling (the beam): the wall behind does not rise above its top.
+    monkeypatch.setenv("MARBLE_WALL_TOPS", "on")
+    labels, planes, geo, front = _room_with_a_low_wall(beam=True)
+    out, kept = layout.drop_furniture_walls(labels, planes, geo)
+    assert out is labels and kept is planes
+    assert (out[front] == WALL).all()
+
+
+def test_a_low_body_before_a_wall_is_still_furniture(monkeypatch):
+    # No beam: nothing of it reaches the wall's height, so it is dropped as today.
+    monkeypatch.setenv("MARBLE_WALL_TOPS", "on")
+    labels, planes, geo, front = _room_with_a_low_wall(beam=False)
+    out, kept = layout.drop_furniture_walls(labels, planes, geo)
+    assert [p.kind for p in kept].count("wall") == 1
+    assert (out[front] == OBJECT).all()
+
+
+def test_the_tops_never_drop_a_wall_todays_rule_keeps(monkeypatch):
+    # A bulkhead high on the left (1200 to 2000 mm up, 2 m in front of the back wall): its
+    # middle is above the back wall's, so today it stays a wall. The back wall's top is 500 mm
+    # above its top; judged by the tops alone it would be dropped (seven benchmark rooms lost
+    # a wall that way, one of them a wall the person kept). The switch only ever keeps a wall.
+    h, w = 120, 160
+    rows, cols = np.mgrid[0:h, 0:w]
+    height = 2500.0 - rows * 25.0
+    z = np.full((h, w), 6000.0)
+    labels = np.full((h, w), WALL, np.uint8)
+    floor = rows >= 100
+    labels[floor] = FLOOR
+    front = (rows >= 20) & (rows < 52) & (cols < 100)
+    z[front] = 4000.0
+    z[floor] = 4000.0 - (rows[floor] - 100) * 100.0
+    height[floor] = 0.0
+    points = np.stack([(cols - 80) * 40.0, 1300.0 - height, z], -1).astype(np.float32)
+    geo = RoomGeometry(points, np.ones((h, w), bool), 1, 300.0)
+    planes = [
+        layout.ScanPlane("floor", "floor", np.array([0.0, 1.0, 0.0]), 1300.0, floor, 0.015),
+        layout.ScanPlane("wall-1", "wall", np.array([0.0, 0.0, 1.0]), 4000.0, front, 0.015),
+        layout.ScanPlane("wall-2", "wall", np.array([0.0, 0.0, 1.0]), 6000.0, (labels == WALL) & ~front, 0.015),
+    ]
+    for value in ("off", "on"):
+        monkeypatch.setenv("MARBLE_WALL_TOPS", value)
+        out, kept = layout.drop_furniture_walls(labels, planes, geo)
+        assert [p.id for p in kept if p.kind == "wall"] == ["wall-1", "wall-2"], value
+        assert (out[front] == WALL).all()
+
+
+@pytest.mark.parametrize("name", ["test_cabinet_labelled_wall_is_not_a_wall",
+                                  "test_wall_below_the_counter_height_is_not_tiled",
+                                  "test_two_walls_and_floor"])
+def test_the_furniture_rules_hold_with_the_new_wall_switches(monkeypatch, name):
+    monkeypatch.setenv("MARBLE_BENT_WALL_MERGE", "on")
+    monkeypatch.setenv("MARBLE_WALL_TOPS", "on")
+    globals()[name]()
+
+
+# ---------------------------------------------------------------- the cap on the walls
+# (MARBLE_LATE_WALL_CAP, on by default: MAX_WALLS counts the walls the furniture rule left)
+
+
+def _faceted_room(angles_deg, cabinet=None, size=(480, 800), f=400.0, d=3000.0, cam_h=1400.0,
+                  noise=0.003):
+    """A room seen from inside: upright walls tangent to a circle of `d` mm around the camera,
+    at `angles_deg` from straight ahead (so no wall stands in front of another), labelled
+    WALL, on a level floor `cam_h` below the camera. `cabinet` (x0, x1, y0, y1, z): a flat
+    front `z` mm ahead that the labeller called wall too. Returns the labels, the geometry,
+    the walls' normals and the wall each pixel shows (its index; -1 the cabinet, -2 the floor)."""
+    h, w = size
+    u, v = np.meshgrid(np.arange(w) - w / 2 + 0.5, np.arange(h) - h / 2 + 0.5)
+    rays = np.dstack([u / f, v / f, np.ones_like(u)])
+    normals = np.array([[np.sin(np.radians(a)), 0.0, np.cos(np.radians(a))] for a in angles_deg])
+    along = rays @ normals.T
+    t = np.where(along > 1e-6, d / np.maximum(along, 1e-6), np.inf)
+    which, depth = t.argmin(-1), t.min(-1)
+    floor = np.where(rays[..., 1] > 1e-6, cam_h / np.maximum(rays[..., 1], 1e-6), np.inf)
+    which[floor < depth], depth = -2, np.minimum(depth, floor)
+    if cabinet is not None:
+        x0, x1, y0, y1, z = cabinet
+        which[y0:y1, x0:x1], depth[y0:y1, x0:x1] = -1, z  # the rays have z = 1
+    pts = (rays * depth[..., None])[::4, ::4]
+    pts = pts * (1 + np.random.default_rng(0).normal(0, noise, pts.shape[:2] + (1,)))
+    geo = RoomGeometry(pts.astype(np.float32), np.isfinite(pts).all(-1), 4, f)
+    return np.where(which == -2, FLOOR, WALL).astype(np.uint8), geo, normals, which
+
+
+# Four walls, the rightmost the smallest, and a cabinet front larger than it.
+_FOUR_WALLS = (-40.0, -10.0, 20.0, 56.0)
+_CABINET = (300, 560, 290, 480, 1600.0)  # 1.2 m high, standing on the floor
+
+
+def _walls(planes):
+    return [p for p in planes if p.kind == "wall"]
+
+
+def _has_wall(planes, normal, distance=3000.0):
+    return any(_angle_deg(p.normal, normal) < 3.0 and p.distance == pytest.approx(distance, rel=0.02)
+               for p in _walls(planes))
+
+
+def test_a_wall_dropped_as_furniture_does_not_take_a_real_walls_place(monkeypatch):
+    # The owner's bare room of 2026-12-08: five wall planes, the back wall the fifth by
+    # size; the fourth was dropped as furniture afterwards and the room had three walls.
+    monkeypatch.delenv("MARBLE_LATE_WALL_CAP", raising=False)
+    labels, geo, normals, which = _faceted_room(_FOUR_WALLS, _CABINET)
+    planes = layout.fit_room_planes(labels, geo)
+    out_labels, out = layout.drop_furniture_walls(labels, planes, geo)
+    assert len(_walls(out)) == 4
+    for n in normals:
+        assert _has_wall(out, n)
+    assert [p.id for p in _walls(out)] == ["wall-1", "wall-2", "wall-3", "wall-4"]
+    inside = cv2.erode((which == -1).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    assert (out_labels[inside] == OBJECT).mean() > 0.9  # the cabinet is cut out like furniture
+    assert not np.logical_or.reduce([p.support for p in _walls(out)])[inside].any()
+
+
+@pytest.mark.parametrize("value", ["off", "0", "false", "no"])
+def test_with_the_late_cap_off_the_walls_are_cut_in_the_search(monkeypatch, value):
+    monkeypatch.setenv("MARBLE_LATE_WALL_CAP", value)
+    labels, geo, normals, _ = _faceted_room(_FOUR_WALLS, _CABINET)
+    planes = layout.fit_room_planes(labels, geo)
+    assert len(_walls(planes)) == layout.MAX_WALLS
+    assert not _has_wall(planes, normals[3])  # the smallest wall: the cabinet took its place
+    _, out = layout.drop_furniture_walls(labels, planes, geo)
+    assert len(_walls(out)) == 3
+
+
+def test_a_room_with_more_walls_than_the_cap_keeps_the_largest(monkeypatch):
+    labels, geo, normals, which = _faceted_room((-40.0, -15.0, 10.0, 30.0, 50.0))
+
+    def scanned(value):
+        if value is None:
+            monkeypatch.delenv("MARBLE_LATE_WALL_CAP", raising=False)
+        else:
+            monkeypatch.setenv("MARBLE_LATE_WALL_CAP", value)
+        return layout.drop_furniture_walls(labels, layout.fit_room_planes(labels, geo), geo)
+
+    out_labels, out = scanned(None)
+    assert len(_walls(out)) == layout.MAX_WALLS
+    for n in normals[:4]:
+        assert _has_wall(out, n)
+    assert not _has_wall(out, normals[4])  # the smallest: not offered
+    assert [p.id for p in _walls(out)] == ["wall-1", "wall-2", "wall-3", "wall-4"]
+    # The wall that is not offered stays wall in the labels (bare, not an object).
+    inside = cv2.erode((which == 4).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    assert (out_labels[inside] == WALL).all()
+    # Nothing was dropped as furniture here, so where the walls are counted changes nothing:
+    # the same walls with the same pixels as when the search cut them.
+    old_labels, old = scanned("off")
+    assert (out_labels == old_labels).all()
+    assert [p.id for p in out] == [p.id for p in old]
+    for a, b in zip(out, old):
+        assert _angle_deg(a.normal, b.normal) < 1e-6 and a.distance == pytest.approx(b.distance)
+        assert (a.support == b.support).all()
+
+
+# ---------------------------------------------------------------- a pilaster is its wall
+# (MARBLE_PILASTERS, on by default: a flat "column" on a wall's plane joins that wall)
+
+
+def _pilaster_room(off_mm=150.0, wall=1, width=30, round_mm=0.0, code=OBJECT, rows=None):
+    """`_faceted_room` with a pillar on one wall: a strip `width` px wide, floor to top, whose
+    points stand `off_mm` in front of the wall's plane (`round_mm`: bulging that much more at
+    its middle, a round column), labelled OBJECT and called a column by the label model.
+    Returns the labels, the geometry, the hints, the pillar's pixels and the wall's normal."""
+    labels, geo, normals, which = _faceted_room(_FOUR_WALLS)
+    cols = np.nonzero((which == wall).any(0))[0]
+    x0 = int(cols.min() + (cols.max() - cols.min()) // 3)
+    piece = np.zeros(labels.shape, bool)
+    piece[:, x0:x0 + width] = True
+    piece &= which == wall
+    if rows is not None:  # only this share of its rows, about the middle: a low piece
+        ys = np.nonzero(piece.any(1))[0]
+        mid, half = int(ys.min() + ys.max()) // 2, int((ys.max() - ys.min()) * rows / 2)
+        piece[:mid - half] = False
+        piece[mid + half:] = False
+    bulge = round_mm * np.sin(np.pi * (np.arange(labels.shape[1]) - x0 + 0.5) / width).clip(0)
+    scale = (3000.0 - off_mm - bulge[None, :]) / 3000.0  # along its ray a point's distance to the plane scales with it
+    pts = np.where(piece[::4, ::4, None], geo.points * scale[:, ::4, None], geo.points)
+    geo = RoomGeometry(pts.astype(np.float32), geo.valid, geo.stride, geo.focal_px)
+    labels = labels.copy()
+    labels[piece] = code
+    none = np.zeros(labels.shape, bool)
+    columns = piece if code == OBJECT else none  # a pillar the label model calls wall is no "column" to it
+    return labels, geo, ClassHints(np.zeros(labels.shape, np.uint8), none, none, columns), piece, normals[wall]
+
+
+def _scanned(labels, geo):
+    return layout.drop_furniture_walls(labels, layout.fit_room_planes(labels, geo), geo)
+
+
+def test_a_pillar_flat_on_a_wall_joins_that_wall(monkeypatch):
+    # The owner's bare room of 2026-12-08: the back wall tiled, the pillar at its end (flat,
+    # parallel to it, 128 mm off its plane; "column" to the label model) left in plaster.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, piece, normal = _pilaster_room()
+    labels, planes = _scanned(labels, geo)
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints)
+    assert (out_labels[piece] == WALL).all() and (out_labels[~piece] == labels[~piece]).all()
+    assert [p.id for p in out] == [p.id for p in planes]
+    for before, after in zip(planes, out):
+        if before.kind == "wall" and _angle_deg(before.normal, normal) < 3.0:
+            assert after.support[piece].all() and (after.proud == piece).all()
+            assert (after.support[~piece] == before.support[~piece]).all()
+        else:
+            assert after is before
+
+
+@pytest.mark.parametrize("value", ["off", "0", "false", "no"])
+def test_with_the_pilasters_off_a_pillar_stays_an_object(monkeypatch, value):
+    monkeypatch.setenv("MARBLE_PILASTERS", value)
+    labels, geo, hints, _, _ = _pilaster_room()
+    labels, planes = _scanned(labels, geo)
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints)
+    assert out_labels is labels and out is planes
+
+
+def test_a_column_standing_free_of_the_wall_stays_an_object(monkeypatch):
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, _, _ = _pilaster_room(off_mm=900.0)
+    labels, planes = _scanned(labels, geo)
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints)
+    assert out_labels is labels and out is planes
+
+
+@pytest.mark.parametrize("with_hints", [True, False])
+def test_a_pillar_the_label_model_calls_wall_joins_the_wall_it_stands_proud_of(monkeypatch, with_hints):
+    # The owner's second room of 2026-12-08: a corner column, labelled wall, its side 125 mm
+    # in front of a wall whose support band was 85 mm: no wall had it, and it kept its plaster.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, piece, normal = _pilaster_room(code=WALL)
+    labels, planes = _scanned(labels, geo)
+    wall = next(p for p in planes if p.kind == "wall" and _angle_deg(p.normal, normal) < 3.0)
+    inside = cv2.erode(piece.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    assert not wall.support[inside].any()  # 150 mm off a plane 3 m away: outside its 90 mm band
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints if with_hints else None)
+    after = next(p for p in out if p.id == wall.id)
+    assert (out_labels == labels).all()
+    assert after.support[inside].all() and after.proud[inside].all()
+    assert not after.proud[~cv2.dilate(piece.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)].any()
+    assert all(a is b for a, b in zip(out, planes) if b.id != wall.id)
+
+
+def test_a_wall_labelled_piece_behind_the_walls_plane_is_left(monkeypatch):
+    # A recess, or what is seen through an opening: behind the plane, not a pilaster on it.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, _, _ = _pilaster_room(off_mm=-150.0, code=WALL)
+    labels, planes = _scanned(labels, geo)
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints)
+    assert out_labels is labels and out is planes
+
+
+def test_a_low_wall_labelled_piece_is_not_a_pilaster(monkeypatch):
+    # A skirting, a beam, a low cupboard's front the label model calls wall: flat, parallel to the
+    # wall and proud of it like a pilaster, but it does not stand. The depth gate keeps the tile off it.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, piece, _ = _pilaster_room(code=WALL, rows=0.25)
+    labels, planes = _scanned(labels, geo)
+    floor = next(p for p in planes if p.kind == "floor")
+    up = floor.distance - layout.sample_points(geo.points, geo.valid, geo.stride, piece).astype(np.float64) @ floor.normal
+    assert 300.0 < np.ptp(up) < layout.PILASTER_MIN_HEIGHT_MM
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints)
+    assert out_labels is labels and out is planes
+    monkeypatch.setattr(layout, "PILASTER_MIN_HEIGHT_MM", 200.0)  # its height alone held it back
+    assert any(p.proud is not None for p in layout.join_pilasters(labels, planes, geo, hints)[1])
+
+
+def test_a_pilaster_a_shelf_cuts_in_two_is_one_pilaster(monkeypatch):
+    # The owner's room: a shelf across the corner column. The part above it is short on its own.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, piece, _ = _pilaster_room(code=WALL)
+    ys = np.nonzero(piece.any(1))[0]
+    tall = int(ys.max() - ys.min())
+    shelf = np.zeros(labels.shape, bool)
+    shelf[ys.min() + tall // 4:ys.min() + tall // 4 + 12] = True
+    labels[shelf & piece] = OBJECT
+    above = piece.copy()
+    above[ys.min() + tall // 4:] = False
+    labels, planes = _scanned(labels, geo)
+    floor = next(p for p in planes if p.kind == "floor")
+    up = floor.distance - layout.sample_points(geo.points, geo.valid, geo.stride, above).astype(np.float64) @ floor.normal
+    assert np.ptp(up) < layout.PILASTER_MIN_HEIGHT_MM
+    inside = cv2.erode(above.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    proud = next(p.proud for p in layout.join_pilasters(labels, planes, geo, hints)[1] if p.proud is not None)
+    assert proud[inside].all() and not proud[shelf].any()
+    monkeypatch.setattr(layout, "PILASTER_STACK", 2.0)  # nothing is above anything: the short part is left
+    proud = next(p.proud for p in layout.join_pilasters(labels, planes, geo, hints)[1] if p.proud is not None)
+    assert not proud[inside].any()
+
+
+def test_without_a_floor_no_wall_labelled_piece_joins(monkeypatch):
+    # No floor, no height: nothing says the piece stands.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, _, _ = _pilaster_room(code=WALL)
+    labels, planes = _scanned(labels, geo)
+    planes = [p for p in planes if p.kind != "floor"]
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints)
+    assert out_labels is labels and out is planes
+
+
+def test_a_pillar_behind_another_walls_plane_is_not_this_rooms(monkeypatch):
+    # A real room: a pier on the back wall's plane, seen through a doorway in the side wall,
+    # 200 mm behind that side wall's plane (in the corridor). A person left it untiled.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, _, normal = _pilaster_room()
+    labels, planes = _scanned(labels, geo)
+    side = next(p for p in planes if p.kind == "wall" and _angle_deg(p.normal, normal) > 20.0)
+    nearer = [replace(p, distance=p.distance * 0.5) if p is side else p for p in planes]
+    out_labels, out = layout.join_pilasters(labels, nearer, geo, hints)
+    assert out_labels is labels and out is nearer
+
+
+def test_a_round_column_against_a_wall_stays_an_object(monkeypatch):
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, _, _ = _pilaster_room(off_mm=20.0, width=60, round_mm=250.0)
+    labels, planes = _scanned(labels, geo)
+    out_labels, out = layout.join_pilasters(labels, planes, geo, hints)
+    assert out_labels is labels and out is planes
+
+
+def test_no_pilaster_is_looked_for_without_the_label_models_columns(monkeypatch):
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, _, _ = _pilaster_room()
+    labels, planes = _scanned(labels, geo)
+    for h in (None, ClassHints(hints.classes, hints.worktop_like, hints.fixtures)):
+        out_labels, out = layout.join_pilasters(labels, planes, geo, h)
+        assert out_labels is labels and out is planes
+
+
+def test_a_pilaster_is_tiled_though_it_stands_off_the_walls_plane(monkeypatch):
+    # 250 mm proud of a wall 3 m away: the depth gate (0 beyond 4 %, 120 mm) would cut it out.
+    monkeypatch.delenv("MARBLE_PILASTERS", raising=False)
+    labels, geo, hints, piece, normal = _pilaster_room(off_mm=250.0)
+    labels, planes = _scanned(labels, geo)
+    image = np.full(labels.shape + (3,), 128, np.uint8)
+    inside = cv2.erode(piece.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    beside = cv2.dilate(piece.astype(np.uint8), np.ones((41, 41), np.uint8)).astype(bool) & ~piece & (labels == WALL)
+
+    def wall_alpha(lab, pl):
+        alphas = coverage.surface_alphas(image, lab, pl, geo.focal_px, geo)
+        wall = next(p for p in pl if p.kind == "wall" and _angle_deg(p.normal, normal) < 3.0)
+        return alphas[wall.id], sum(a for i, a in alphas.items() if i != wall.id)
+
+    joined_labels, joined = layout.join_pilasters(labels, planes, geo, hints)
+    alpha, others = wall_alpha(joined_labels, joined)
+    assert alpha[inside].mean() > 0.97 and others[inside].max() < 0.05
+    assert alpha[beside].mean() > 0.97  # and the wall beside it is not gated by the pilaster's points
+    # Without the wall's `proud` the same pixels fail the gate: the depth says they are off the plane.
+    alpha, _ = wall_alpha(joined_labels, [replace(p, proud=None) for p in joined])
+    assert alpha[inside].mean() < 0.05
+
+
+# ------------------------------------------------- a wall ends where it ends
+
+
+def _pier_room():
+    """A pier's face on the left (2 m ahead, facing the camera), a back wall behind it, and on
+    the right a wall running from the back wall towards the camera at 45 degrees, which the
+    pier's plane, taken as infinite, passes through at column 300. The depth bends the right
+    wall by 1.5 % (as it does a real one). Returns the labels, the geometry and the right
+    wall's first column."""
+    h, w, f, stride = 300, 400, 200.0, 2
+    ys, xs = np.mgrid[0:h:stride, 0:w:stride]
+    rx, ry = (xs - w / 2) / f, (ys - h / 2) / f
+    z = np.where(xs < 120, 2000.0, np.where(xs < 220, 3000.0 / 1.1, 3000.0 / (1.0 + rx)))
+    z = np.where(xs >= 220, z * (1.0 + 0.015 * np.sin(ys / 9.0)), z)
+    with np.errstate(divide="ignore"):
+        floor_z = np.where(ry > 0, 1200.0 / np.maximum(ry, 1e-9), np.inf)
+    on_floor = floor_z < z
+    z = np.where(on_floor, floor_z, z)
+    pts = np.dstack([rx * z, ry * z, z]).astype(np.float32)
+    labels = np.repeat(np.repeat(np.where(on_floor, FLOOR, WALL).astype(np.uint8), stride, 0), stride, 1)
+    return labels, RoomGeometry(pts, np.ones(z.shape, bool), stride, f), 220
+
+
+def _pier(planes):
+    return max((p for p in planes if p.kind == "wall"), key=lambda p: int(p.support[:, :120].sum()))
+
+
+def test_a_walls_plane_that_crosses_another_wall_takes_none_of_it(monkeypatch):
+    # The owner's room of 2026-12-08: a 24 px strip of the right wall, floor to ceiling, was the
+    # left pier's - its tile in its own grid down the middle of that wall, a bare patch at its foot.
+    labels, geo, right = _pier_room()
+    monkeypatch.setenv("MARBLE_WALL_CROSSINGS", "off")
+    before = _pier(layout.fit_room_planes(labels, geo))
+    assert before.support[:, right:].sum() > 100  # reproduced: the pier's support on the right wall
+    monkeypatch.delenv("MARBLE_WALL_CROSSINGS")
+    planes = layout.fit_room_planes(labels, geo)
+    pier = _pier(planes)
+    assert not pier.support[:, right:].any()
+    assert pier.support[:, :120].sum() == before.support[:, :120].sum()  # its own body untouched
+    taken = before.support.copy()
+    taken[:, :right] = False
+    on_right = max((p for p in planes if p.kind == "wall"), key=lambda p: int(p.support[:, right:].sum()))
+    assert on_right.support[taken].all()  # the strip is the right wall's again
+
+
+def test_a_wall_keeps_a_piece_that_is_not_on_the_other_walls_plane():
+    # Seen through an opening in another wall, a wall's piece has that wall all around it and is
+    # metres behind its plane: it stays its own.
+    h, w = 120, 200
+    body, far = np.zeros((h, w), bool), np.zeros((h, w), bool)
+    body[:, :60] = True
+    far[40:80, 120:140] = True
+    around = np.zeros((h, w), bool)
+    around[:, 90:] = True
+    around &= ~far
+    z = np.where(far, 6000.0, 3000.0).astype(np.float32)
+    pts = np.dstack([np.zeros_like(z), np.zeros_like(z), z])
+    pix = layout._PixelPoints(RoomGeometry(pts, np.ones((h, w), bool), 1, 300.0), (h, w))
+    a = layout._Fit(np.array([0.0, 0.0, 1.0]), 6000.0, 0.03)
+    b = layout._Fit(np.array([0.0, 0.0, 1.0]), 3000.0, 0.03)
+    out = layout._whole_walls([body | far, around], [a, b], pix, np.ones((h, w), bool))
+    assert (out[0] == (body | far)).all() and (out[1] == around).all()
+

@@ -9,6 +9,7 @@ import { pushState, redoState, undoState, type Stacks } from "../lib/editHistory
 import { planeDistance, rectangleAspect } from "../lib/homography";
 import { prepareRoomUpload } from "../lib/roomUpload";
 import { isTyping, undoRedoKey } from "../lib/keys";
+import { parseDecimal } from "../lib/scale";
 
 interface Measure {
   line: [Pt, Pt];
@@ -41,7 +42,8 @@ export const TOOLS: { id: EditTool; label: string; title: string }[] = [
   { id: "cut", label: "Cut", title: "Circle furniture or anything that is not the surface" },
   { id: "edge", label: "Edge", title: "Draw a straight line along an edge to make it clean and straight" },
   { id: "redraw", label: "Redraw", title: "Circle the whole surface" },
-  { id: "click", label: "Click", title: "Select the surface by clicking" },
+  { id: "click", label: "Click", title: "Select the surface by tapping or clicking it" },
+  { id: "corners", label: "Corners", title: "Drag the yellow corners to line the tile grid up" },
 ];
 
 export const SHAPE_HINTS: Record<LoopShape, string> = {
@@ -54,8 +56,12 @@ export const TOOL_HINTS: Record<EditTool, string> = {
   cut: "Draw a loop around furniture, a rug or anything else that should not be tiled. It is cut out along its edges.",
   edge: "Press and drag a straight line exactly along an edge (where the wall meets the ceiling, a skirting, a counter's end). Next to the line the tile stops exactly on it: what spills over is trimmed and small gaps up to it are filled.",
   redraw: "Draw a rough loop around the whole surface, just outside its edges. The selection snaps to the real edges inside the loop.",
-  click: "Click the surface to select it (this starts a new selection). Right-click (or Shift+click) to exclude furniture or rugs.",
+  click: "Tap the surface to select it (this starts a new selection). To leave out furniture or a rug, switch to Exclude and tap it (with a mouse: right-click or Shift+click).",
+  corners: "Drag a yellow corner until the white lines run parallel to real lines (old joints, the wall's base). On a touch screen only this tool moves the corners.",
 };
+
+/** Said when an edit is asked for while the last one is still being made. */
+export const STILL_WORKING = "Still working on your last change: try again when it is done.";
 
 export interface Props {
   marbles: Marble[];
@@ -83,6 +89,13 @@ export function useVisualize(props: Props) {
   const seg = current?.seg ?? null;
   const points = current?.points ?? [];
   const editing = useRef(false); // one selection request at a time: each edits the last result
+  // The same, for the screen: the canvas takes no strokes while it is set (they would be lost).
+  const [locked, setLocked] = useState(false);
+  function lock(on: boolean) {
+    editing.current = on;
+    setLocked(on);
+  }
+  const [exclude, setExclude] = useState(false); // the Click tool marks what to leave out
   const [shape, setShape] = useState<LoopShape>("freehand");
   const [snap, setSnap] = useState(true); // false: shapes are used exactly as drawn
   const [clad, setClad] = useState(cladInitially); // the selection is an object: one surface per face
@@ -91,6 +104,10 @@ export function useVisualize(props: Props) {
   const [quad, setQuad] = useState<Pt[] | null>(null);
   const [quadEdited, setQuadEdited] = useState(false);
   const [refWidthM, setRefWidthM] = useState(3);
+  // The width field while it is being typed in: any text ("", "0.", "1,5"), so it can be
+  // cleared and retyped. A number in it is used at once; leaving the field shows the width
+  // in use again.
+  const [widthText, setWidthText] = useState<string | null>(null);
   // The customer typed the width or measured a line: their word about the room's size
   // (it sets the whole room's scale at the save). False: the field holds the room's own
   // estimate, rounded - sent back, it must not count as a measurement.
@@ -132,6 +149,11 @@ export function useVisualize(props: Props) {
 
   async function saveSurface() {
     if (!room || !seg || !quad || !onDone) return;
+    if (editing.current) {
+      setError(STILL_WORKING);
+      return;
+    }
+    lock(true);
     setBusy("Saving…");
     setError(null);
     try {
@@ -150,6 +172,7 @@ export function useVisualize(props: Props) {
     } catch (e) {
       setError((e as Error).message);
       setBusy(null);
+      lock(false);
     }
   }
 
@@ -185,6 +208,7 @@ export function useVisualize(props: Props) {
     if (next >= 0.05 && next <= 200) {
       setRefWidthM(next);
       setWidthSet(true);
+      setWidthText(null);
     }
   }, [measure, quad, planeSize]);
 
@@ -205,6 +229,7 @@ export function useVisualize(props: Props) {
     setQuad(s.quad);
     setQuadEdited(false);
     setRefWidthM(exact ? Math.round(s.quad_width_mm / 10) / 100 : Math.round(s.quad_width_mm / 100) / 10);
+    setWidthText(null);
     setWidthSet(false); // the room's own estimate again
     setMeasure(null);
   }
@@ -225,7 +250,7 @@ export function useVisualize(props: Props) {
   useEffect(() => {
     if (!givenRoom || !replaces) return;
     let alive = true;
-    editing.current = true;
+    lock(true);
     setBusy("Loading the surface…");
     api
       .surfaceSelection(givenRoom.id, replaces)
@@ -243,7 +268,10 @@ export function useVisualize(props: Props) {
       })
       .finally(() => {
         editing.current = false;
-        if (alive) setBusy(null);
+        if (alive) {
+          setLocked(false);
+          setBusy(null);
+        }
       });
     return () => {
       alive = false;
@@ -251,8 +279,12 @@ export function useVisualize(props: Props) {
   }, [givenRoom, replaces]);
 
   async function runSegment(next: ClickPoint[], surf: Kind = surface) {
-    if (!room || !next.some((p) => p.label === 1) || editing.current) return;
-    editing.current = true;
+    if (!room || !next.some((p) => p.label === 1)) return;
+    if (editing.current) {
+      setError(STILL_WORKING);
+      return;
+    }
+    lock(true);
     setBusy("Finding the surface…");
     setError(null);
     try {
@@ -266,7 +298,7 @@ export function useVisualize(props: Props) {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      editing.current = false;
+      lock(false);
       setBusy(null);
     }
   }
@@ -275,19 +307,23 @@ export function useVisualize(props: Props) {
     // Clicks extend a click selection; on any other selection they start a new one.
     const next = [...points, p];
     if (!next.some((q) => q.label === 1)) {
-      setError("Click on the surface first; right-click marks what to leave out.");
+      setError("Select the surface first (Include, tap it); then Exclude marks what to leave out.");
       return;
     }
     runSegment(next);
   }
 
   async function runEdge([[x1, y1], [x2, y2]]: [Pt, Pt]) {
-    if (!room || editing.current) return;
+    if (!room) return;
+    if (editing.current) {
+      setError(STILL_WORKING);
+      return;
+    }
     if (!seg) {
       setError("There is no selection yet: draw a loop around the whole surface with Redraw.");
       return;
     }
-    editing.current = true;
+    lock(true);
     setBusy("Straightening the edge…");
     setError(null);
     try {
@@ -301,19 +337,23 @@ export function useVisualize(props: Props) {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      editing.current = false;
+      lock(false);
       setBusy(null);
     }
   }
 
   async function runLoop(polygon: Pt[]) {
-    if (!room || tool === "click" || tool === "edge" || editing.current) return;
+    if (!room || tool === "click" || tool === "edge" || tool === "corners") return;
+    if (editing.current) {
+      setError(STILL_WORKING);
+      return;
+    }
     const mode = tool;
     if (mode !== "redraw" && !seg) {
       setError("There is no selection yet: draw a loop around the whole surface with Redraw.");
       return;
     }
-    editing.current = true;
+    lock(true);
     setBusy(mode === "cut" ? "Cutting along the edges…" : "Fitting to the edges…");
     setError(null);
     try {
@@ -329,7 +369,7 @@ export function useVisualize(props: Props) {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      editing.current = false;
+      lock(false);
       setBusy(null);
     }
   }
@@ -354,7 +394,7 @@ export function useVisualize(props: Props) {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const loopTool = tool !== "click" && tool !== "edge"; // the tools that draw a loop (shape, snap)
+  const loopTool = tool !== "click" && tool !== "edge" && tool !== "corners"; // the tools that draw a loop (shape, snap)
   const canUndo = history.length > (start ? 1 : 0);
   function undo() {
     if (!canUndo) return;
@@ -408,6 +448,22 @@ export function useVisualize(props: Props) {
     }
     setStacks({ past: [start], future: [] });
     adoptGeometry(start.seg, true);
+  }
+
+  /** The width field typed in: a positive number in it is the customer's width at once. */
+  function typeWidth(text: string) {
+    setWidthText(text);
+    const v = parseDecimal(text);
+    if (v === null || !(v > 0)) return;
+    setMeasure(null); // a typed width overrides the measured one
+    setRefWidthM(v);
+    setWidthSet(true);
+  }
+
+  /** Leaving the width field (or Enter): it shows the width in use (an empty or unfinished
+   *  entry falls back to it). */
+  function settleWidth() {
+    setWidthText(null);
   }
 
   function changeSurface(s: Kind) {
@@ -466,12 +522,14 @@ export function useVisualize(props: Props) {
     dotScale,
     draft,
     error,
+    exclude,
     finishDraft,
     fixMode,
     grid,
     groutColor,
     groutMm,
     layout,
+    locked,
     loopTool,
     marbleId,
     measure,
@@ -492,6 +550,7 @@ export function useVisualize(props: Props) {
     seg,
     setClad,
     setDraft,
+    setExclude,
     setGroutColor,
     setGroutMm,
     setLayout,
@@ -506,14 +565,16 @@ export function useVisualize(props: Props) {
     setSnap,
     setTool,
     setView,
-    setWidthSet,
+    settleWidth,
     shape,
     snap,
     start,
     surface,
     tool,
+    typeWidth,
     undo,
     view,
+    widthField: widthText ?? String(refWidthM),
     widthSet,
   };
 }

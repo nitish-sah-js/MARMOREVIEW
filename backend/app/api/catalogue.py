@@ -88,7 +88,7 @@ def _photo(data: bytes, corners: str | None, aspect: float):
         raise HTTPException(400, str(e))
 
 
-def _marble_out(m: Marble) -> dict:
+def marble_out(m: Marble) -> dict:
     return {
         "surfaces": [s for s in m.surfaces.split(",") if s], "source": m.source,
         "owner_id": m.owner_id,
@@ -173,7 +173,7 @@ def list_marbles(request: Request, user: User | None = Depends(auth.current_user
              .order_by(Marble.created_at.desc()))
     with session() as s:
         rows = s.exec(q).all()
-    return [_marble_out(m) for m in rows]
+    return [marble_out(m) for m in rows]
 
 
 @router.post("/api/marbles")
@@ -227,7 +227,7 @@ async def create_marble(
         seller_training.log_upload(owner_id, marble.id, fname, _attributes(marble))
         _log_event("product_added", f'Added "{marble.name}" to the catalog',
                    owner_id=owner_id, image_url=storage.url("marbles", marble.image))
-    return _marble_out(marble)
+    return marble_out(marble)
 
 
 @router.get("/api/marbles/{marble_id}")
@@ -235,7 +235,7 @@ def get_marble(marble_id: str, request: Request,
                user: User | None = Depends(auth.current_user)):
     """One product, if the caller may see it."""
     m = auth.owned_marble(user, marble_id, auth.customer_session_id(request))
-    return _marble_out(m)
+    return marble_out(m)
 
 
 class MarbleIn(BaseModel):
@@ -300,7 +300,7 @@ def update_marble(marble_id: str, body: MarbleIn,
                    details={"changed": changed})
         # the corpus belongs to the product: the labels go to its owner
         seller_training.log_edit(m.owner_id or "", "product", m.id, changed, _attributes(m))
-    return _marble_out(m)
+    return marble_out(m)
 
 
 @router.post("/api/marbles/{marble_id}/photo")
@@ -324,7 +324,7 @@ async def replace_marble_photo(marble_id: str, image: UploadFile = File(...), co
                owner_id=user.id, image_url=storage.url("marbles", m.image))
     # the corpus belongs to the product: the revisions go to its owner
     seller_training.log_revision(m.owner_id or "", m.id, fname, _attributes(m))
-    return _marble_out(m)
+    return marble_out(m)
 
 
 @router.delete("/api/marbles/{marble_id}")
@@ -543,7 +543,7 @@ def publish_saved_tile(tile_id: str, body: SavedTileIn | None = None,
                details={"marble_id": marble.id, "width_mm": marble.width_mm,
                         "height_mm": marble.height_mm})
     seller_training.log_upload(marble.owner_id, marble.id, fname, _attributes(marble))
-    return _marble_out(marble)
+    return marble_out(marble)
 
 
 # ------------------------------------------------------------------ the history
@@ -694,7 +694,7 @@ def admin_marbles(seller_id: str | None = None, limit: int = 500,
     names = _seller_ids()
     out = []
     for m in rows:
-        item = _marble_out(m)
+        item = marble_out(m)
         item["seller"] = names.get(m.owner_id or "", "")
         out.append(item)
     return out

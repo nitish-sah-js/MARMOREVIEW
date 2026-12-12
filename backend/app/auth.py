@@ -9,11 +9,16 @@ Three things live here:
 - the passwords (PBKDF2, from the standard library - no extra dependency),
 - the sessions (an opaque token in an httpOnly cookie; only its hash is kept,
   so a copy of the database gives no usable session),
-- the ownership checks (`can_see_marble`, `owned_marble`, `owned_tile`).
+- the ownership checks (`can_see_marble`, `owned_marble`, `owned_tile`), and the
+  room shares that widen them (`shared_marbles`).
 
 The rule the whole app leans on: **an id is never an authorisation.** Every
 lookup that takes an id from the client re-checks the owner here, and answers
 404 (not 403) when the row is somebody else's, so an id cannot be probed.
+
+A share token is not an id: it is a random secret a seller handed out with a room
+link (`app/api/share.py`). It travels in its own cookie, and grants only the products
+it names, only on the room it names.
 """
 from __future__ import annotations
 
@@ -21,6 +26,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -28,14 +34,21 @@ from fastapi import HTTPException, Request, Response
 from sqlmodel import select
 
 from . import storage
-from .models import AuthSession, Marble, SavedTile, User, session
+from .models import AuthSession, Marble, RoomShare, SavedTile, User, session
 
 # The cookie the signed-in session travels in.
 SESSION_COOKIE = "mv_auth"
 # The cookie the anonymous customer's session travels in.
 CUSTOMER_COOKIE = "mv_customer"
+# The cookie the room shares a browser opened travel in (newest first, "."-joined).
+SHARE_COOKIE = "mv_share"
 SESSION_DAYS = 7
 CUSTOMER_DAYS = 30
+SHARE_DAYS = 30
+# How many shares one browser holds at once (the oldest is forgotten first).
+MAX_HELD_SHARES = 10
+# What a share token looks like (`secrets.token_urlsafe(32)`: 43 characters).
+_SHARE_TOKEN = re.compile(r"[A-Za-z0-9_-]{20,100}")
 MIN_PASSWORD_LEN = 10
 MAX_PASSWORD_LEN = 256
 
@@ -243,12 +256,17 @@ def set_customer_cookie(request: Request, response: Response, token: str) -> Non
 # ------------------------------------------------------------------ ownership
 
 
-def can_see_marble(user: User | None, m: Marble, customer_sid: str | None) -> bool:
+def can_see_marble(user: User | None, m: Marble, customer_sid: str | None,
+                   shared: frozenset[str] = frozenset()) -> bool:
     """Whether the caller may see this product.
 
     A seller's product is theirs and the admin's; a customer's own upload is
-    theirs (by their session); everything else is nobody's.
+    theirs (by their session); a product a room share the caller holds names is
+    theirs to look at (`shared`, from `shared_marbles` for the room asked about);
+    everything else is nobody's.
     """
+    if m.id in shared:
+        return True
     if user is not None:
         return is_admin(user) or m.owner_id == user.id
     return (m.source == "customer" and customer_sid is not None
@@ -262,11 +280,12 @@ def can_see_tile(user: User | None, t: SavedTile) -> bool:
     return is_admin(user) or t.owner_id == user.id
 
 
-def owned_marble(user: User | None, marble_id: str, customer_sid: str | None) -> Marble:
+def owned_marble(user: User | None, marble_id: str, customer_sid: str | None,
+                 shared: frozenset[str] = frozenset()) -> Marble:
     """The product, if the caller may see it. 404 when they may not."""
     with session() as s:
         m = s.get(Marble, marble_id)
-    if m is None or not can_see_marble(user, m, customer_sid):
+    if m is None or not can_see_marble(user, m, customer_sid, shared):
         raise HTTPException(404, "no such product")
     return m
 
@@ -278,3 +297,68 @@ def owned_tile(user: User | None, tile_id: str) -> SavedTile:
     if t is None or not can_see_tile(user, t):
         raise HTTPException(404, "no such tile")
     return t
+
+
+# ------------------------------------------------------------------ room shares
+
+
+def create_share(room_id: str, marble_ids: list[str], owner_id: str) -> str:
+    """A new share of a room with these products; returns the token to hand out.
+
+    The caller has already checked that the owner may see every product named.
+    """
+    if not marble_ids or any(not mid or "," in mid for mid in marble_ids):
+        raise ValueError("a share names at least one product, by its id")
+    token = secrets.token_urlsafe(32)
+    with session() as s:
+        s.add(RoomShare(id=storage.new_id(), token_hash=token_hash(token), room_id=room_id,
+                        marble_ids=",".join(marble_ids), owner_id=owner_id,
+                        created_at=datetime.now(timezone.utc)))
+        s.commit()
+    return token
+
+
+def _live_shares(tokens: list[str], room_id: str | None) -> list[RoomShare]:
+    """The shares these tokens stand for, on this room (None: any room), whose maker
+    is still an active account: a deactivated seller's links stop working."""
+    if not tokens:
+        return []
+    with session() as s:
+        q = (select(RoomShare).join(User, User.id == RoomShare.owner_id)
+             .where(RoomShare.token_hash.in_([token_hash(t) for t in tokens]))
+             .where(User.is_active))
+        if room_id is not None:
+            q = q.where(RoomShare.room_id == room_id)
+        return list(s.exec(q).all())
+
+
+def find_share(token: str) -> RoomShare | None:
+    """The share a token stands for (None: none, or its maker was deactivated)."""
+    if not _SHARE_TOKEN.fullmatch(token or ""):
+        return None
+    shares = _live_shares([token], None)
+    return shares[0] if shares else None
+
+
+def held_share_tokens(request: Request) -> list[str]:
+    """The share tokens this browser holds (its cookie), newest first."""
+    raw = request.cookies.get(SHARE_COOKIE, "")
+    return [t for t in raw.split(".") if _SHARE_TOKEN.fullmatch(t)][:MAX_HELD_SHARES]
+
+
+def shared_marbles(request: Request, room_id: str | None) -> frozenset[str]:
+    """The products the caller's shares let them see on this room (None: on any room -
+    the photo of a product is the same file whichever room it is laid in).
+
+    A token nobody issued, or one for another room, gives nothing: exactly as no token.
+    """
+    shares = _live_shares(held_share_tokens(request), room_id)
+    return frozenset(mid for sh in shares for mid in sh.marble_ids.split(",") if mid)
+
+
+def hold_share(request: Request, response: Response, token: str) -> None:
+    """Keep a share in this browser (its cookie), in front of the ones it already holds."""
+    held = [token] + [t for t in held_share_tokens(request) if t != token]
+    response.set_cookie(
+        SHARE_COOKIE, ".".join(held[:MAX_HELD_SHARES]), max_age=SHARE_DAYS * 86400, httponly=True,
+        samesite="lax", secure=_secure_cookies(request), path="/")

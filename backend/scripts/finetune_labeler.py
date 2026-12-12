@@ -48,8 +48,8 @@ from app.pipeline import labels as L  # noqa: E402
 IGNORE = 255
 HOLDOUT_FILE = BACKEND / "scripts" / "benchmark_holdout.json"
 KIND_CODES = {"floor": L.FLOOR, "wall": L.WALL, "countertop": L.COUNTERTOP}
-# The image backbone of OneFormer / Mask2Former (Swin) and SegFormer (MiT).
-BACKBONE_PREFIXES = ("model.pixel_level_module.encoder.", "segformer.encoder.")
+# The image backbone of OneFormer / Mask2Former (Swin).
+BACKBONE_PREFIXES = ("model.pixel_level_module.encoder.",)
 
 
 # ------------------------------------------------------------------ data
@@ -283,9 +283,12 @@ def main(argv: list[str] | None = None) -> dict:
     torch.manual_seed(a.seed)
     device = torch.device("cuda" if a.device == "auto" and torch.cuda.is_available() else
                           (a.device if a.device != "auto" else "cpu"))
-    family = L.labeler_class(a.base).name
+    try:
+        family = L.labeler_class(a.base).name
+    except ValueError as e:
+        sys.exit(str(e))
     out = a.out or BACKEND / "storage" / "models" / f"{family}-finetuned-{time.strftime('%Y%m%d-%H%M%S')}"
-    if family not in out.name.lower() and family != "segformer":
+    if family not in out.name.lower():
         sys.exit(f"the output folder name must contain '{family}' (the app picks the model class by name)")
     out.mkdir(parents=True, exist_ok=True)
     log_f = open(out / "train.log", "a", encoding="utf-8")

@@ -21,19 +21,22 @@ function polygon(c: Corners): string {
 function CameraStep({ scan }: { scan: TileScan }) {
   const { videoRef, state, capture } = useCamera(true);
   const { outline, steady } = useLiveOutline(videoRef, state === "live");
+  // without the live camera the phone's own camera app still takes the photo (a file input with
+  // `capture` opens it, no permission or https needed)
+  const noLive = state === "denied" || state === "unavailable";
   const sentence =
     state === "starting"
       ? "Opening the camera…"
       : state === "denied"
-        ? "The camera was not allowed. Allow it in the browser's settings, or choose a photo."
+        ? "The camera was not allowed on this page. Tap Take a photo to use your phone's camera, or allow the camera in the browser's settings."
         : state === "unavailable"
-          ? "The camera cannot open here (it needs https, or the address localhost). Choose a photo instead."
+          ? "The camera cannot open here. Tap Take a photo to use your phone's camera, or choose a photo you already have."
           : steady
             ? "Hold still, then take the photo."
             : "Put the whole tile in the picture, on a plain surface.";
   return (
     <>
-      {state !== "denied" && state !== "unavailable" && (
+      {!noLive && (
         <div className="scanner-frame">
           <video ref={videoRef} playsInline muted />
           {outline && (
@@ -46,16 +49,23 @@ function CameraStep({ scan }: { scan: TileScan }) {
       <p className="hint">{sentence}</p>
       <ErrorNote message={scan.error} />
       <div className="scanner-actions">
-        <button
-          type="button"
-          className="primary"
-          disabled={state !== "live"}
-          onClick={() => {
-            void scan.shoot(capture);
-          }}
-        >
-          Take photo
-        </button>
+        {noLive ? (
+          <label className="button primary">
+            Take a photo
+            <PhotoInput capture="environment" onFile={(f) => f && void scan.choose(f)} />
+          </label>
+        ) : (
+          <button
+            type="button"
+            className="primary"
+            disabled={state !== "live"}
+            onClick={() => {
+              void scan.shoot(capture);
+            }}
+          >
+            Take photo
+          </button>
+        )}
         <label className="button ghost">
           Choose a photo
           <PhotoInput onFile={(f) => f && void scan.choose(f)} />

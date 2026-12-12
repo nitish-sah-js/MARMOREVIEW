@@ -32,7 +32,8 @@ from .coverage import surface_alphas
 from .depth import RoomGeometry
 from .geometry import MIN_EDGE_QUAD_PX, MIN_QUAD_EDGE_PX, Plane, intrinsics, plane_from_fit, quad_is_valid
 from .labels import COUNTERTOP
-from .layout import ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes, reclaim_floor_walls
+from .layout import (ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes, join_pilasters,
+                     reclaim_floor_walls)
 from .objects import refine_objects
 from . import slab_edge
 
@@ -323,6 +324,7 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
     labels, planes = absorb_floor_specks(image_bgr, labels, planes, geo)
     labels, planes = reclaim_floor_walls(labels, planes, geo)  # MARBLE_FLOOR_RECLAIM, off by default
     labels, planes = drop_furniture_walls(labels, planes, geo)  # cabinets labelled wall
+    labels, planes = join_pilasters(labels, planes, geo, hints)  # a pillar that is a piece of a wall
     t1 = time.perf_counter()
     labels = refine_objects(image_bgr, labels, refiner, geo, planes, protect=promoted, trace=trace)
     t2 = time.perf_counter()

@@ -105,7 +105,8 @@ STEP_NAMES = {"label": "the label model", "relabel": "relabelling + object refin
               "planes": "the planes' ownership", "cut": "the cut around objects", "gate": "the depth gate",
               "straighten": "the straightener", "seams": "the walls' corner seams and the surfaces laid over it"}
 MEASURED = ("floor", "wall", "countertop")
-SWITCHES_UNSET = ("MARBLE_FLOOR_RECLAIM", "MARBLE_WALL_MERGE_GUARD")
+SWITCHES_UNSET = ("MARBLE_FLOOR_RECLAIM", "MARBLE_WALL_MERGE_GUARD", "MARBLE_BENT_WALL_MERGE", "MARBLE_WALL_TOPS",
+            "MARBLE_SEAM_ENDS")
 COLOURS = {"surface": (80, 220, 80), "opening": (255, 200, 0), "object": (60, 60, 255), "unowned": (255, 0, 255),
            "unknown": (160, 160, 160), "thing": (0, 200, 255)}  # BGR
 STEP_COLOURS = {"label": (60, 60, 255), "relabel": (255, 0, 255), "planes": (255, 200, 0), "cut": (0, 140, 255),

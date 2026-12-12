@@ -2,7 +2,9 @@ import { AdjustPanel } from "../components/AdjustPanel";
 import { BenchmarkButton } from "../components/BenchmarkButton";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { DeleteCross } from "../components/DeleteCross";
+import { ShareButton } from "../components/ShareButton";
 import { SplitEditor } from "../components/SplitEditor";
+import { storedLayers } from "../lib/restore";
 import { SurfaceChips } from "../components/SurfaceChips";
 import { MAX_LINES, partsAfterAdd, partsAfterRemove } from "../lib/partition";
 import { KINDS } from "./Catalogue";
@@ -32,8 +34,10 @@ export function RoomView(props: Props) {
     partInfo,
     partTileName,
     photo,
+    photoBusy,
     pickedBox,
     pickProduct,
+    preparing,
     redoSplit,
     removeError,
     removeLayer,
@@ -43,7 +47,6 @@ export function RoomView(props: Props) {
     room,
     saveSplit,
     savingSplit,
-    scanning,
     scanOk,
     selectedPart,
     skirting,
@@ -61,6 +64,8 @@ export function RoomView(props: Props) {
     splitTarget,
     splitting,
     splitTool,
+    stagePhoto,
+    stageRef,
     startOver,
     status,
     surfacesOf,
@@ -72,14 +77,16 @@ export function RoomView(props: Props) {
     user,
   } = useRoomView(props);
 
+  // The photo buttons are labels around a file input: they look disabled when it is.
+  const busyLook = photoBusy ? " disabled" : "";
   const photoInputs = (
     <div className="photo-buttons">
-      <label className="button primary only-touch">
-        <PhotoInput capture="environment" disabled={scanning} onFile={onPhoto} />
+      <label className={"button primary only-touch" + busyLook} aria-disabled={photoBusy || undefined}>
+        <PhotoInput capture="environment" disabled={photoBusy} onFile={onPhoto} />
         Take a photo
       </label>
-      <label className="button primary-outline">
-        <PhotoInput disabled={scanning} onFile={onPhoto} />
+      <label className={"button primary-outline" + busyLook} aria-disabled={photoBusy || undefined}>
+        <PhotoInput disabled={photoBusy} onFile={onPhoto} />
         Upload a photo
       </label>
     </div>
@@ -104,6 +111,12 @@ export function RoomView(props: Props) {
           – furniture stays where it is.
         </p>
         {photoInputs}
+        {preparing && (
+          <p className="preparing" role="status">
+            <span className="spinner" />
+            Preparing your photo…
+          </p>
+        )}
         <p className="hint">Tip: stand in a corner and hold the camera level, so more of the room is in view.</p>
         <ErrorNote message={error} />
       </div>
@@ -113,7 +126,7 @@ export function RoomView(props: Props) {
   return (
     <div className="room-view">
       <section className="room-stage">
-        <div className={"stage-frame" + (composeError && result ? " stale" : "")}>
+        <div ref={stageRef} className={"stage-frame" + (composeError && result ? " stale" : "")}>
           {room && splitting && splitTarget ? (
             <SplitEditor
               imageUrl={room.image_url}
@@ -137,9 +150,9 @@ export function RoomView(props: Props) {
               onParts={onParts}
             />
           ) : room && result ? (
-            <BeforeAfter before={room.image_url} after={result} />
+            <BeforeAfter before={stagePhoto ?? room.image_url} after={result} />
           ) : (
-            <img className="stage-photo" src={room?.image_url ?? photo} alt="Your room" />
+            <img className="stage-photo" src={stagePhoto ?? undefined} alt="Your room" />
           )}
           {status && (
             <div className="scan-overlay" role="status">
@@ -179,7 +192,7 @@ export function RoomView(props: Props) {
             The tile size is estimated from the photo. Fix a surface to measure an edge you know and get the exact size.
           </p>
         )}
-        {error && !scanning && (
+        {error && !photoBusy && (
           <div className="notice failed" role="alert">
             <span className="error">{error}</span>
             <button className="small" onClick={startOver}>
@@ -209,7 +222,7 @@ export function RoomView(props: Props) {
                         {TEXT[k].pick}
                         {room && scanOk && surfacesOf(k).length === 0 && " · not found in this photo"}
                       </small>
-                      {l.product.name}
+                      <span className="layer-name">{l.product.name}</span>
                     </span>
                   </button>
                   <button className="layer-remove" aria-label={`Remove ${TEXT[k].subject}`} title="Remove" onClick={() => removeLayer(k)}>
@@ -256,6 +269,10 @@ export function RoomView(props: Props) {
         )}
         {active && !splitTarget && !pickedBox && targets.length > 1 && !splitting && (
           <p className="hint">To split a {TEXT[kind].noun} into parts, pick it above.</p>
+        )}
+        {/* the disabled button's reason, as text: a phone never shows a tooltip */}
+        {active && room && scanOk && pickedBox && !splitting && (
+          <p className="hint">A box's sides cannot be split into parts.</p>
         )}
         {splitting && splitTarget && (
           <div className="split-panel">
@@ -342,8 +359,8 @@ export function RoomView(props: Props) {
             </button>
           </div>
         )}
-        {!active && tray.length > 0 && <p className="hint">Pick one to add it to your room.</p>}
-        {tray.length === 0 && <p className="hint">No products in this category yet.</p>}
+        {!active && tray.length > 0 && <p className="hint tray-hint">Pick one to add it to your room.</p>}
+        {tray.length === 0 && <p className="hint tray-hint">No products in this category yet.</p>}
         <div className="tray">
           {tray.map((p) => (
             <button
@@ -385,6 +402,7 @@ export function RoomView(props: Props) {
               Download
             </span>
           )}
+          {room && !photoBusy && <ShareButton roomId={room.id} kind={kind} layers={storedLayers(layers)} skirting={skirting} />}
           {choosingFix && room && (
             <div className="fix-chooser" role="group" aria-label={`Which ${TEXT[kind].noun} is wrong?`}>
               <span className="hint">
@@ -423,13 +441,13 @@ export function RoomView(props: Props) {
             >
               Fix a surface
             </button>
-            <label className="button ghost small">
-              <PhotoInput disabled={scanning} onFile={onPhoto} />
+            <label className={"button ghost small" + busyLook} aria-disabled={photoBusy || undefined}>
+              <PhotoInput disabled={photoBusy} onFile={onPhoto} />
               New photo
             </label>
           </div>
           {/* The admin marks a fully corrected room as ground truth (the benchmark). */}
-          {user?.role === "admin" && room && !scanning && <BenchmarkButton roomId={room.id} scan={room.scan} />}
+          {user?.role === "admin" && room && !photoBusy && <BenchmarkButton roomId={room.id} scan={room.scan} />}
         </div>
       </aside>
     </div>

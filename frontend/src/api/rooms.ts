@@ -6,11 +6,14 @@ import type {
   ComposeLayer,
   Kind,
   LoopParams,
+  Marble,
+  OpenedShare,
   Pt,
   RenderParams,
   Room,
   Scan,
   Segmentation,
+  ShareMade,
 } from "./types";
 
 export const rooms = {
@@ -39,4 +42,13 @@ export const rooms = {
     call<Segmentation>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/selection`, json({})),
   render: (p: RenderParams) =>
     call<{ image_url: string; quad_height_mm: number }>("/api/render", json(p)),
+
+  // ---- a room shown to a customer (the token travels in a cookie the server sets on open)
+  /** Share this room with the products laid on it (a signed-in seller or the admin). */
+  createShare: (roomId: string, marbleIds: string[]) =>
+    call<ShareMade>(`/api/rooms/${roomId}/shares`, json({ marble_ids: marbleIds })),
+  /** Open a share link: this browser keeps its token; a token nobody issued is a 404. */
+  openShare: (token: string) => call<OpenedShare>("/api/shares/open", json({ token })),
+  /** The products the shares this browser holds show on this room ([]: none). */
+  sharedProducts: (roomId: string) => call<Marble[]>(`/api/rooms/${roomId}/shared`),
 };

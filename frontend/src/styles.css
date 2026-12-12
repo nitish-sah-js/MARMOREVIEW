@@ -72,6 +72,9 @@ input, select {
   padding: 7px 9px;
 }
 input[type="color"] { padding: 2px; height: 36px; }
+/* a checkbox, a radio or a slider is not a text field: not the full width, not the field's box */
+input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; margin: 0 8px 0 0; vertical-align: middle; }
+input[type="range"] { padding: 0; border: 0; background: transparent; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0; }
 label > input, label > select { margin-top: 4px; color: var(--text); }
 label small { display: block; margin-top: 4px; }
@@ -149,11 +152,21 @@ label.dot-size input[type="range"] { flex: 1; min-width: 0; margin: 0; padding: 
 .swatch img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; }
 .swatch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.compare { position: relative; user-select: none; border-radius: 8px; overflow: hidden; }
-.compare img { width: 100%; display: block; }
-.compare-before { position: absolute; inset: 0; height: 100%; }
-.compare-line { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 4px #0008; pointer-events: none; }
-.compare input[type="range"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0; }
+/* The before / after frame wraps the picture itself (no bars inside it), so the divider's
+   0-100 % is the picture's own width. The frame takes the pointer: a sideways drag moves the
+   divider, an upward or downward swipe scrolls the page (pan-y). The range input is kept for
+   the keyboard and screen readers only, out of sight. */
+.compare { position: relative; display: inline-block; vertical-align: top; max-width: 100%; user-select: none; -webkit-user-select: none; border-radius: 8px; overflow: hidden; touch-action: pan-y; cursor: ew-resize; }
+.compare img { display: block; width: auto; height: auto; max-width: 100%; -webkit-touch-callout: none; }
+.compare img.compare-before { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; }
+.compare-hit { position: absolute; inset: 0; }
+.compare-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 4px #0008; pointer-events: none; }
+.compare-handle { position: absolute; top: 50%; left: 50%; width: 36px; height: 36px; transform: translate(-50%, -50%); border-radius: 50%; background: #fff; box-shadow: 0 1px 6px #0009; }
+.compare-handle::before, .compare-handle::after { content: ""; position: absolute; top: 50%; margin-top: -5px; border: 5px solid transparent; }
+.compare-handle::before { left: 7px; border-left-width: 0; border-right: 6px solid #3a3631; }
+.compare-handle::after { right: 7px; border-right-width: 0; border-left: 6px solid #3a3631; }
+.compare-range { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.compare-range:focus-visible ~ .compare-line .compare-handle { outline: 3px solid var(--accent); outline-offset: 2px; }
 .compare-tag { position: absolute; top: 10px; background: #000a; color: #fff; font-size: 12px; padding: 2px 8px; border-radius: 4px; pointer-events: none; }
 .compare-tag.left { left: 10px; }
 .compare-tag.right { right: 10px; }
@@ -178,7 +191,7 @@ label.dot-size input[type="range"] { flex: 1; min-width: 0; margin: 0; padding: 
 .cross { width: 26px; height: 26px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center;
   justify-content: center; font-size: 18px; line-height: 1; flex: none; background: var(--panel, #fff);
   color: var(--muted); border: 1px solid var(--line); cursor: pointer; }
-.cross:hover:not(:disabled), .cross:focus-visible { color: #fff; background: var(--danger); border-color: var(--danger); }
+.cross:focus-visible { color: #fff; background: var(--danger); border-color: var(--danger); }
 .card .cross { position: absolute; top: 6px; right: 6px; margin: 0; z-index: 1; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
 .history li .cross { margin-left: auto; }
 .card img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
@@ -212,6 +225,7 @@ label.dot-size input[type="range"] { flex: 1; min-width: 0; margin: 0; padding: 
 .card.product img { aspect-ratio: 1; }
 .card.product button { align-self: stretch; width: auto; margin-top: auto; }
 .card.product figcaption { flex: 1; padding-bottom: 6px; }
+.card.product figcaption strong { overflow-wrap: anywhere; }
 .badge { align-self: flex-start; margin-top: 4px; font-size: 11px; padding: 1px 8px; border-radius: 99px; background: var(--accent); color: var(--accent-text) !important; }
 .own-tile { max-width: 460px; margin: 0 auto; }
 .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
@@ -285,15 +299,19 @@ label.button input[type="file"] { display: none; }
 .pick-summary img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; flex: none; }
 .pick-summary div { display: flex; flex-direction: column; min-width: 0; }
 .pick-summary .hint { font-size: 13px; }
+.pick-summary strong { overflow-wrap: anywhere; }
+.preparing { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: var(--accent); font-weight: 600; font-size: 14px; }
+label.button.disabled { pointer-events: none; }
 .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
 .photo-buttons { display: grid; gap: 10px; margin-bottom: 6px; }
 @media (hover: hover) and (pointer: fine) { .only-touch { display: none !important; } }
 
 .room-view { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
 .room-stage, .room-panel { min-width: 0; }
-.stage-frame { position: relative; border-radius: var(--radius); overflow: hidden; background: #0d0c0b; }
+/* The photo (or the before / after frame) at its own aspect, centred on the dark frame. */
+.stage-frame { position: relative; display: flex; justify-content: center; align-items: flex-start; min-height: 120px; scroll-margin-top: 8px; border-radius: var(--radius); overflow: hidden; background: #0d0c0b; }
 .stage-frame .compare { border-radius: 0; }
-.stage-photo, .stage-frame .compare img { width: 100%; display: block; max-height: calc(100vh - 140px); object-fit: contain; }
+.stage-photo, .stage-frame .compare img:not(.compare-before) { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(100vh - 140px); }
 .scan-overlay { position: absolute; inset: 0; background: #0006; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .scan-line { position: absolute; left: 0; right: 0; top: 0; height: 30%; background: linear-gradient(to bottom, transparent, #ffffff40 85%, #fff9); border-bottom: 2px solid #fff; animation: scan 1.8s ease-in-out infinite alternate; }
 @keyframes scan { from { transform: translateY(-100%); } to { transform: translateY(333%); } }
@@ -312,17 +330,19 @@ label.button input[type="file"] { display: none; }
 .layer.current { border-color: var(--accent); }
 .layer-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 0; padding: 6px 8px; text-align: left; }
 .layer-pick img { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; flex: none; }
-.layer-pick span { display: flex; flex-direction: column; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-pick > span { display: flex; flex-direction: column; min-width: 0; font-size: 14px; }
+/* The name itself, up to two lines (an ellipsis on the flex box cut names mid-letter). */
+.layer-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .layer-pick small { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .layer-remove { border: 0; border-left: 1px solid var(--line); border-radius: 0; width: 44px; font-size: 20px; line-height: 1; color: var(--muted); }
-.layer-remove:hover { color: var(--danger); }
 
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { border-radius: 99px; font-size: 13px; padding: 5px 12px; }
 .chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); box-shadow: none; }
 
 .tray { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; max-height: 360px; overflow-y: auto; padding: 2px; }
-.tray-item { padding: 4px; display: flex; flex-direction: column; gap: 2px; text-align: left; font-size: 12px; }
+/* min-width 0: a long name (nowrap) widened its tile to the whole tray */
+.tray-item { padding: 4px; display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: left; font-size: 12px; }
 .tray-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 5px; margin-bottom: 2px; }
 .tray-item.active { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
 .tray-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -339,16 +359,70 @@ label.button input[type="file"] { display: none; }
 @media (max-width: 900px) {
   .room-view { grid-template-columns: minmax(0, 1fr); }
   .room-panel { position: static; }
-  .stage-photo, .stage-frame .compare img { max-height: 62vh; }
+  .stage-photo, .stage-frame .compare img:not(.compare-before) { max-height: 62vh; max-height: 62svh; }
 }
 @media (max-width: 600px) {
   .room-start { padding: 16px; }
   .stage-frame { margin: 0 -16px; border-radius: 0; }
   .tray { display: flex; overflow-x: auto; overflow-y: hidden; max-height: none; scroll-snap-type: x proximity; margin: 0 -16px; padding: 2px 16px 6px; }
   .tray-item { flex: 0 0 104px; scroll-snap-align: start; }
-  button, .button, .chip { min-height: 40px; }
   .layer-pick, .layer-remove { min-height: 48px; }
 }
+
+/* A finger, whatever the width (a phone on its side is 640-932 px wide): tap targets of
+   40 px, round crosses kept round, and fields of 16 px (iOS Safari zooms the page into a
+   field under 16 px and stays zoomed). */
+@media (pointer: coarse) {
+  button, .button, .chip { min-height: 40px; }
+  .cross, .chip-pair .cross { width: 40px; height: 40px; min-height: 40px; }
+  input, select, textarea { font-size: 16px; }
+  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+  .topbar a { display: inline-flex; align-items: center; min-height: 40px; }
+  .stepper button, .presets button { min-width: 40px; }
+  summary { min-height: 40px; display: flex; align-items: center; }
+  button, .button, .chip, a, label { touch-action: manipulation; }
+}
+/* Hover colours only where there is a hover: after a tap on a phone they stuck. */
+@media (hover: hover) {
+  .cross:hover:not(:disabled) { color: #fff; background: var(--danger); border-color: var(--danger); }
+  .layer-remove:hover { color: var(--danger); }
+}
+
+/* A phone held upright: the photo stays at the top of the screen while the panel scrolls
+   under it, and the tiles come right after the product tabs, so a tile picked is seen
+   landing in the room. (`display: contents` makes the frame a child of the room's grid,
+   the box it sticks within.) */
+@media (max-width: 900px) and (orientation: portrait) {
+  .room-view { gap: 10px; }
+  .room-stage { display: contents; }
+  .stage-frame { position: sticky; top: 0; z-index: 5; box-shadow: 0 6px 12px -8px #0008; }
+  .stage-photo, .stage-frame .compare img:not(.compare-before), .stage-frame .split-canvas { max-height: 46vh; max-height: 46svh; }
+  .room-stage > p, .room-stage > .notice { margin: 0; }
+  .room-stage > .hint { order: 1; } /* the size note after the panel, not between the photo and the tiles */
+  .room-panel > .kind-tabs { order: -3; }
+  .room-panel > .tray-hint, .room-panel > .tray { order: -2; }
+  .room-panel > .layers { order: -1; }
+}
+/* A phone on its side (390-430 px tall): the photo on the left at the screen's height, the
+   panel on the right scrolling on its own, so the photo and the tiles are on screen together. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .room-view { grid-template-columns: minmax(0, 1fr) minmax(250px, 40%); gap: 12px; }
+  .room-panel { position: sticky; top: 8px; max-height: calc(100vh - 16px); max-height: calc(100svh - 16px); overflow-y: auto; }
+  /* room under the photo for the size note: scrolled to its end, the page shows the whole stage */
+  .stage-photo, .stage-frame .compare img:not(.compare-before), .stage-frame .split-canvas { max-height: calc(100vh - 64px); max-height: calc(100svh - 64px); }
+  .room-panel > * { flex-shrink: 0; } /* a scroll box: its children keep their height */
+  .room-panel > .kind-tabs { order: -3; }
+  .room-panel > .tray-hint, .room-panel > .tray { order: -2; }
+  .room-panel > .layers { order: -1; }
+  .tray { max-height: none; }
+  .stage-frame { margin: 0; border-radius: var(--radius); }
+}
+/* The slab's two steppers one under the other where the panel is narrow (a 45 px field). */
+@media (max-width: 900px), (pointer: coarse) {
+  .slab-edge-adjust > .slab-edge-steppers { flex-direction: column; align-items: stretch; gap: 10px; }
+  .slab-edge-steppers > * { flex: none; }
+}
+.slab-edge-adjust .edge-measure-field > label { margin: 0; }
 
 .stage-frame.stale .compare, .stage-frame.stale .stage-photo { opacity: 0.45; filter: grayscale(0.4); }
 .stale-tag { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); background: #000b; color: #fff; font-size: 13px; padding: 5px 12px; border-radius: 99px; pointer-events: none; }

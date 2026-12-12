@@ -31,6 +31,7 @@ const used = { lineWidth: [] as number[], radius: [] as number[] };
 
 const ctx = {
   drawImage: vi.fn(),
+  clearRect: vi.fn(),
   beginPath: vi.fn(),
   closePath: vi.fn(),
   moveTo: vi.fn(),

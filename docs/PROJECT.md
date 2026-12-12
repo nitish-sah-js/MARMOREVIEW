@@ -54,6 +54,7 @@ backend/app/api/tilescan.py             the tile scan: where the tile is in a se
 backend/app/api/rooms.py                a room: upload, scan, its surfaces and splits
 backend/app/api/editor.py               the manual editor: segment, loops, the edge, its preview
 backend/app/api/compose.py              the room view: every chosen surface drawn with its tile
+backend/app/api/share.py                a room shared with a customer: the token, and what it lets them see
 backend/app/api/admin_rooms.py          the admin's rooms and the real-room benchmark
 backend/app/api/files.py                /files (who may have a file) and the health check
 backend/app/services/scanning.py        the upload's models; finding a room and its scan again

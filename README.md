@@ -381,6 +381,20 @@ uv pip install --python .venv "git+https://github.com/microsoft/MoGe.git"
 .venv/Scripts/python -m uvicorn app.main:app --reload --port 8000
 ```
 
+**Showing it on a phone.** The command above listens on this computer only
+(`127.0.0.1`), so a phone cannot reach it. Two ways:
+- *Same Wi-Fi, quick look:* add `--host 0.0.0.0` and open
+  `http://<this computer's IP>:8000` on the phone (allow port 8000 for private
+  networks in Windows Firewall). The camera tile scan and the share sheet need
+  https, so over plain http the seller gets "Choose a photo" instead.
+- *A real demo (https, links that work anywhere):* keep the server on
+  `127.0.0.1:8000` and put a tunnel in front of it, e.g.
+  `cloudflared tunnel --url http://127.0.0.1:8000`. Start uvicorn with
+  `--forwarded-allow-ips 127.0.0.1` so it reads the caller's real address (the
+  sign-in rate limits are per address: without it every seller is one caller)
+  and the https scheme. Share links carry the address they were made on, so
+  make them on the tunnel's address, never on `localhost`.
+
 **The admin account** (the one that owns the rows from before the sellers
 existed, and that sees every seller's):
 ```
@@ -409,8 +423,7 @@ admin's email and password are read from it, so
 `.venv/Scripts/python scripts/create_admin.py` needs no arguments at all.
 
 Model downloads (first use only): MoGe-2 ViT-L ~1.3 GB (Hugging Face cache; about
-a minute and a half to load the first time), OneFormer Swin-L ~0.9 GB
-(SegFormer-B5 ~340 MB only if it is chosen or OneFormer fails), SAM 2.1
+a minute and a half to load the first time), OneFormer Swin-L ~0.9 GB, SAM 2.1
 small ~180 MB. The label model needs only `transformers` (installed above). The
 Marigold lighting model is ~2 GB in the Hugging Face cache (downloaded on the first
 upload, through `diffusers` from `requirements-ml.txt`).
@@ -420,12 +433,13 @@ Model licences (checked 2026-10-28 from the LICENSE files / Hugging Face model c
   lighting model): CreativeML Open RAIL++-M - commercial use is allowed, under the
   licence's use-based restrictions (which must be passed on to whoever receives the
   model). Check the model card's licence before a commercial deploy.
-- SegFormer-B5 (`nvidia/segformer-*`, only the fallback / opt-in label model): NVIDIA
-  Source Code License for SegFormer – non-commercial ("research or evaluation purposes
-  only"). `MARBLE_LABEL_FALLBACK=off` makes it unreachable (see the switch above).
 - OneFormer Swin-L (`shi-labs/oneformer_ade20k_swin_large`): MIT (model card).
 - SAM 2.1 (`facebook/sam2.1-hiera-small`, `sam2` package): Apache-2.0.
-- MoGe-2 (`Ruicheng/moge-2-vitl-normal`, `moge` package): MIT.
+- MoGe-2 (`Ruicheng/moge-2-vitl-normal` at commit `cb0e8bb…`, `moge` package): MIT
+  at that commit. On 2026-12-11 the author removed the weights from that repo and
+  republished the same file (same sha256) as `microsoft/moge-2-vitl-normal` under
+  CC BY-NC-SA 4.0 (non-commercial). The app loads the pinned MIT commit
+  (`depth.DEFAULT_MOGE_REVISION`), never `main`.
 
 Four licence questions that are **not settled** (none of the lines above clears
 anything; each needs a person who can answer for it before the first paying seller
@@ -433,13 +447,14 @@ uses a deploy):
 1. **OneFormer** (labels every upload): its code and model card say MIT, but the
    ADE20K site says its data is for non-commercial research, and a dataset card says
    BSD-3. Does the data's licence reach the weights?
-2. **SegFormer-B5**: non-commercial, and picked automatically when the chosen label
-   model fails to load. Is `MARBLE_LABEL_FALLBACK=off` set, and in the deployed code?
-3. **Mask2Former** (opt-in): its model zoo says CC BY-NC 4.0 while its model card
+2. **Mask2Former** (opt-in): its model zoo says CC BY-NC 4.0 while its model card
    says "other". Is it ever chosen on a commercial deploy?
-4. **Marigold** (lighting): CreativeML Open RAIL++-M allows commercial use under its
+3. **Marigold** (lighting): CreativeML Open RAIL++-M allows commercial use under its
    use restrictions, which must be passed on. Has the model card been read, and are the
    restrictions passed on, before the deploy?
+4. **MoGe-2** (depth for every upload): the pinned commit says MIT, but the author
+   relicensed the same weights CC BY-NC-SA 4.0 on 2026-12-11. Does the earlier MIT
+   grant still cover a commercial deploy?
 - Mask2Former (`facebook/mask2former-swin-large-ade-semantic`, opt-in): the model card
   says "other"; the Mask2Former model zoo says CC BY-NC 4.0, so treat it as
   non-commercial until somebody who can answer for it says otherwise.
@@ -521,25 +536,23 @@ Env vars:
 - `MARBLE_SEGMENTER=classic` – skip SAM 2 (clicks and object outlines use the
   classical path); `MARBLE_SAM_MODEL` (default `facebook/sam2.1-hiera-small`);
 - `MARBLE_GEOMETRY=classic` – skip MoGe-2 (this also turns the room scan off);
-  `MARBLE_MOGE_MODEL` (default `Ruicheng/moge-2-vitl-normal`);
+  `MARBLE_MOGE_MODEL` (default `Ruicheng/moge-2-vitl-normal`); `MARBLE_MOGE_REVISION`
+  (the commit to load; the default model is pinned to its MIT commit, another model
+  loads its `main` unless this is set); `MARBLE_GEOMETRY=da3` – Depth Anything 3
+  instead (`depth-anything/DA3METRIC-LARGE` for the depth, `DA3-BASE` for the focal
+  when the photo has no EXIF; both Apache-2.0), a candidate to replace MoGe-2 and
+  not the default: its geometry is measurably less consistent on our rooms
+  (`docs/depth-model-alternatives-2026-12-11.md`). Install it as
+  `requirements-ml.txt` says. `MARBLE_DA3_RES` (default 504) is its input size;
 - `MARBLE_LABELER=off` – skip the label model, i.e. no automatic scan (manual
   editor only); `MARBLE_LABEL_MODEL` – the label model's checkpoint id: default
   `shi-labs/oneformer_ade20k_swin_large` (OneFormer, ~0.22 s per photo, ~1 GB of
   GPU memory at peak), `facebook/mask2former-swin-large-ade-semantic` (Mask2Former,
-  ~0.17 s; less accurate on our test rooms) or
-  `nvidia/segformer-b5-finetuned-ade-640-640` (SegFormer-B5, ~0.1 s, ~0.8 GB; the
-  previous default; other SegFormer ADE20K checkpoints work too). If the chosen
-  model fails to load or to label a small test image, SegFormer-B5 is used (with a
-  warning in the log) - unless the licence lock below is set.
-- `MARBLE_LABEL_FALLBACK` – the licence lock. **On by default** (today's behaviour: a
-  failed label model falls back to SegFormer-B5). `off` (also `0`, `false`, `no`):
-  SegFormer-B5 is non-commercial, so it is never loaded, neither as the fallback nor
-  as the chosen model (`MARBLE_LABEL_MODEL` naming SegFormer, or any id that is not
-  Mask2Former or OneFormer, gives no labeller); a failed label model then means the
-  scan says "unavailable" and the manual tools still work. **A commercial deploy
-  sets it to `off`.** Read each time a label model is loaded, but the result is kept
-  for the life of the server process (like `MARBLE_LABELER`), so set it before the
-  server starts.
+  ~0.17 s; less accurate on our test rooms), or a fine-tuned folder whose name
+  contains `oneformer` or `mask2former`. Any other id, or a chosen model that fails
+  to load or to label a small test image, means no labeller (a warning in the log):
+  the scan says "unavailable" and the manual tools still work. Nothing else is tried;
+  SegFormer-B5, the old fallback, was non-commercial and has been removed.
 - `MARBLE_INTRINSIC` – light the tile with the Marigold lighting model's shading; **on
   by default** (`auto`). `off`: new uploads do not create model shading and any cached
   `shading.npy` is ignored, so the tile is lit from the blurred photo instead. A
@@ -568,6 +581,33 @@ Env vars:
 - `MARBLE_WALL_MERGE_GUARD` – off by default; `on` keeps a wall its own plane where the
   scan would join it to a near-parallel surface (a box 12 cm in front of it) as one plane
   that fits neither. Read on every scan;
+- `MARBLE_BENT_WALL_MERGE` – off by default; `on` joins a second wall plane to the wall it
+  repeats: most of its points lie within the larger plane's own band (a long wall the depth
+  map bends was found as two walls, with a torn edge between them). Read on every scan;
+- `MARBLE_WALL_TOPS` – off by default; `on` judges "a cabinet in front of a wall" by the two
+  planes' tops as well as their middles, so a half wall under a beam on the same plane stays
+  a wall (it only ever keeps a wall). Read on every scan;
+- `MARBLE_LATE_WALL_CAP` – on by default: a room is offered at most four walls, counted among
+  the walls the furniture rule left. `off` counts them in the plane search as before, where
+  a plane later dropped as furniture could take a real wall's place (a bare room: five wall
+  planes, the back wall the fifth by size, three walls offered). Read on every scan;
+- `MARBLE_WALL_CROSSINGS` – on by default: a wall ends where it ends. Where one wall's plane,
+  taken as infinite, passes through another wall, the second wall's pixels along that line were
+  given to the first (a strip of the first wall's tile, in its own grid, down the middle of the
+  second, with a bare patch at its foot); they are the second wall's. `off` leaves every pixel
+  with its nearest plane as before. Read on every scan;
+- `MARBLE_PILASTERS` – on by default: a pillar that is a flat piece of a wall (the label model
+  calls it "column", an object) joins that wall and is tiled with it: flat, parallel to the
+  wall, within 300 mm of its plane, beside it and behind no other wall's plane (not a pier seen
+  through a doorway). A free-standing or round column stays an object. The same for a pillar
+  the label model already calls wall but whose face stands in front of the wall's plane, so
+  that no wall had it (a corner column between two tiled walls); such a face must stand 1 m tall
+  (a skirting or a low cupboard front the model calls wall is left). `off` leaves both as before.
+  Read on every scan;
+- `MARBLE_SEAM_ENDS` – off by default; `on` ends a seam where the surface ends: near a seam
+  a plane takes a pixel labelled another surface only where its own pixels lie across the
+  seam from it (past a wall's end, the floor seen through a doorway got a tab of wall tile).
+  Seams with the ceiling are left as they are. Read on every scan;
 - `MARBLE_SKIRTING` – off by default; `on` lets the room view draw a skirting: a 100 mm
   strip of the floor's tile standing upright along the foot of each wall
   (`pipeline/skirting.py`), which the compose request turns on or off (`skirting`, on
@@ -706,6 +746,9 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 | GET | `/api/rooms/{id}` | the room (photo, size) with its current scan: reopening a room from its link |
 | GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`..., `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
 | POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?, thickness_mm?, overhang_mm?, edge_profile?}], skirting?}` (1-3 layers, each surface in one layer; a countertop brings its front edge; the optional edge fields are a room-preview override; `skirting`, true when left out, is read only with `MARBLE_SKIRTING` on) -> `{image_url, skirting}` (`skirting`: `on`, `off`, or `none` when the switch is off or the room has no walls in its frame); 409 without a scan, 400 if the product is not offered for a surface or the caller may not use it |
+| POST | `/api/rooms/{id}/shares` | `{marble_ids}` (signed in; products the caller owns) -> `{token, room_id, marble_ids}`: a share of this room with those tiles, for the link "Send to customer" makes (`#room=<id>&share=<token>&...`); the tiles on the room's split parts join it |
+| POST | `/api/shares/open` | `{token}` -> `{room_id, products}` and the share kept in the httpOnly `mv_share` cookie; 404 for a token nobody issued |
+| GET | `/api/rooms/{id}/shared` | the products this browser's shares show on that room (`[]` when none): with them the room can be composed, split and fixed, and their photos fetched |
 | POST | `/api/rooms/{id}/scan/surfaces` | `{kind, mask_id, quad, quad_width_mm, quad_height_mm?, replaces?, clad?, width_set?}`: add a hand-selected surface (from `/segment`) to the scan, or replace one of the same kind; cut against the scan's objects -> the new scan. `width_set: true`: the customer typed or measured `quad_width_mm`, and it sets the scale of the whole room (every surface is drawn with it; 400 when it is more than 5 times, or less than a fifth of, what the photo shows); without it the width is the editor's own estimate and the surface is saved at the room's measure. `clad: true` (walls only): the selection is an object (a box, a pillar) and is saved as one surface per face, each on its own plane from the depth points, grouped as one "Box N" (each surface's `group`); replacing any face replaces the whole object. The response adds `clad: {group, faces}`, or `{faces: 1, reason: "one_plane" \| "no_depth"}` when it was saved as one surface |
 | POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` -> mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback` / `manual`), `focal_px` |
 | POST | `/api/rooms/{id}/segment/loop` | `{polygon, mode: redraw/add/cut, base_mask_id?, surface, snap?}` (`snap: false` = apply the shape exactly): edit a selection with a rough loop (add / cut need `base_mask_id`) -> the same answer as `/segment`; the new mask records its parent, so the save knows what was added / cut |
@@ -784,8 +827,7 @@ The folder map, where new code goes, the layer rules and the gates before a comm
   main tile in another browser (parts already set to it still render).
 - Reflections only mirror what stands on the surface's far edge.
 - **Licence:** the lighting model, Marigold, is Open RAIL++-M (commercial use under
-  its use restrictions). The SegFormer fallback label model is non-commercial
-  (see "Model licences").
+  its use restrictions).
 - The lighting model's shading is an estimate: it can brighten the floor near a
   window strongly and leave a faint trace of a large old pattern (seen on the
   synthetic checkerboard room in the comparison, `fall_image/`). Very bright window

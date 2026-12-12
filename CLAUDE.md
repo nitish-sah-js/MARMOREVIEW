@@ -142,6 +142,12 @@ The modules, from the endpoints down to `pipeline/`:
   is the room's (`focal_source` "exif"), and both it and the geometry model's
   own estimate are stored (`Room.focal_exif_px`), as is whether the head arrived
   at all (`Room.exif_head_received`) - without that the two cannot be told apart.
+  `MARBLE_GEOMETRY=da3` swaps in `Da3Estimator` (Depth Anything 3, Apache-2.0; not the
+  default): DA3-Metric's depth is focal x output / 300 with the focal **at the network's
+  input size** (`da3_points`; the photo's focal made a room 3.2x too deep), the focal from
+  EXIF or DA3-Base. Its `api` module imports exporters the app never installs, so
+  `_da3_api` stubs them. `scripts/benchmark.py --run --fresh-depth` scores a depth model
+  on its own points (the frozen ones are MoGe's).
 - `geometry.py` mask (+ points) -> `Plane(quad, width_mm, height_mm, source, focal_px)`.
   Order of trust: `points` (MoGe plane fit) -> `vanishing` (`estimate_camera`) -> `fallback`.
 - `texture.py` slab -> periodic `TiledTexture` at `px_per_mm`.
@@ -344,16 +350,30 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   probabilities) always wins and a kitchen counter is never recognised as one.
   `MARBLE_LABEL_MODEL` (checkpoint id) picks the class via
   `labeler_class`: OneFormer Swin-L (default, best on the Scene rooms), Mask2Former
-  Swin-L, SegFormer-B5 (fallback if the chosen model fails to load or to label a test image). All return class
+  Swin-L; any other id, or a model that fails to load or to label a test image, means
+  no labeller (scan "unavailable"; nothing else is tried). All return class
   probabilities at 1/4 input res (`_scores`; mask-classification models via
   `semantic_scores` = class prob × mask prob); `code_scores` sums them per code
   (`class_lut`), then `upsampled_argmax` upsamples the 6 code scores in row bands.
 - `layout.py` `fit_room_planes` labels + points → `ScanPlane`s (floor, ceiling, walls
-  left to right, countertop top + `-edge`); `_fit_walls` joins near-parallel wall planes as one
+  left to right, countertop top + `-edge`); **a wall's support is held to the wall where its plane
+  crosses another wall** (`_whole_walls`, right after the walls' `assign`; `MARBLE_WALL_CROSSINGS`, on
+  by default): `assign` gives a pixel to its nearest plane, a plane is infinite, and along the line
+  where wall A's plane passes through wall B, B's own points are on both, so A got a strip of B far
+  from A (a real room: 2,778 px, 24 px wide, floor to ceiling; `coverage` then let A's plane own it,
+  A's tile in A's grid down the middle of B, and the furniture rule made the strip's foot an object:
+  a bare patch). A piece of a wall's support apart from its largest one, with another wall's support
+  around it (`CROSSING_INSIDE` of the wall-labelled pixels within `CROSSING_RING_PX`) and in that
+  wall's band too (`CROSSING_ON_PLANE`), is that wall's; a piece seen through an opening, off the
+  other wall's plane, stays. `_fit_walls` joins near-parallel wall planes as one
   (a wall the search split), and with `MARBLE_WALL_MERGE_GUARD=on` (off by default) the larger
   keeps its own plane where the joined one keeps under `MERGE_KEEP_LARGER` of its points and the
   other stands clear of it (a step, `MERGE_STEP_BANDS`: a box 12 cm before a bathroom wall was
-  joined to it as a plane that fitted neither; a bent wall's slices stay joined); `_edge_top_strips` recovers the
+  joined to it as a plane that fitted neither; a bent wall's slices stay joined), and with
+  `MARBLE_BENT_WALL_MERGE=on` (off by default) a plane `_same_plane` leaves apart is still joined
+  when more than half of the smaller part's points lie in the larger plane's support band
+  (`_one_bent_wall`: a long wall seen at a slant, bent 1.6 deg by the depth map, was 153 mm apart
+  at the camera against the 150 allowed, two walls with a torn edge between them); `_edge_top_strips` recovers the
   horizontal top between a detected front edge and the fitted wall boundary when
   the semantic model called a far L-shaped arm `object`. It accepts only broad
   horizontal components, never a vertical side/end face. A countertop's **front
@@ -399,15 +419,49 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   in the floor's band too, and the depth model lays a rounded corner flat; the wall rising
   from it is what tells). Never an OBJECT pixel, never a wall's support; `drop_furniture_walls`
   removes "walls" in front of another wall that rises > 300 mm higher (cabinets labelled
-  wall) and wall pieces below the countertop (else 900 mm) apart from the wall's largest
-  piece (open shelves under a counter), turning their pixels into OBJECT.
+  wall; by the walls' median heights, with `MARBLE_WALL_TOPS=on`, off by default, by their tops too,
+  `WALL_TOP_PCT`, so the switch only ever keeps a wall: a half wall under a beam on the same plane has a low median and reaches the
+  ceiling, and was dropped as a cabinet) and wall pieces below the countertop (else 900 mm) apart from the wall's largest
+  piece (open shelves under a counter), turning their pixels into OBJECT. **The walls are counted
+  there** (`MAX_WALLS` = 4, the largest of the walls that rule left; `MARBLE_LATE_WALL_CAP`, on by
+  default): counted in `_fit_walls` (the switch `off`), a plane dropped as furniture afterwards had
+  taken a real wall's place (the bare room of 2026-12-08: five planes, the back wall the fifth by
+  size, three walls offered). A wall that is not kept stays WALL in the labels, bare.
+  `join_pilasters` (right after it; `MARBLE_PILASTERS`, on by default): an OBJECT piece the label
+  model calls "column, pillar" (`ClassHints.columns`, `labels.COLUMN_NAMES`) that is flat, parallel
+  to a kept wall, within `PILASTER_REACH_MM` (300) of its plane, beside its support and behind no
+  other wall's plane (a pier seen through a doorway, in the corridor beyond the side wall, is not
+  this room's: a person left it untiled on a real room) is that wall: labelled WALL with the object
+  pixels within `PILASTER_RIM_PX` of it (the codes and the classes part by a pixel or two at an
+  outline; left, the object refinement widened that hairline to a gap), in the wall's support, and
+  the wall's `ScanPlane.proud` (the last field: `ScanPlane` is also built by position), which
+  `coverage.surface_alphas` does not depth-gate (it stands off the plane) and leaves out of the
+  residual it interpolates for the wall beside it. It is tiled on the wall's plane, in the wall's
+  grid. A free-standing or round column stays an object. **The same for a pillar the label model
+  calls wall** (`_proud_wall_pieces`; needs no classes): WALL-labelled pixels no wall supports (off
+  every plane by more than the support band, which is a share of the *plane's* distance: 85 mm for a
+  wall 2.8 m away) that are *in front* of their nearest wall's plane, flat, within reach, beside its
+  support and in the room join it as `proud` (a corner column's side, 125 mm proud, was left in
+  plaster between two tiled walls); behind the plane (a recess, a view through an opening) they are
+  left, and so is a piece that does not stand `PILASTER_MIN_HEIGHT_MM` (1 m) tall above the floor's
+  plane (a skirting, a shelf's edge, a low cupboard front the label model calls wall: the depth gate
+  is what keeps the tile off them; nothing joins without a floor). Pieces one above the other on one
+  plane (`PILASTER_STACK` of the narrower one's columns) are one pilaster and their heights add up: a
+  shelf across the column cuts it in two. In `coverage.surface_alphas` a wall with `proud` also takes what the walls left of the
+  wall-labelled pixels within `PROUD_CLOSE_PX` of it (the depth's ramp between the two planes, a
+  hairline of photo).
 - `objects.py` `refine_objects` redraws OBJECT outlines next to surfaces at full res
   (SAM 2 boxes + GrabCut snap, else GrabCut); a region SAM gets wrong as a whole
   (touching furniture spanning the photo) is prompted per tile along its outline
   (`SamRefiner.refine_tiled`, box + object point + surface point) before GrabCut;
   removal is conservative (edge ring or MoGe-proven pixels only).
 - `coverage.py` `surface_alphas`: float alpha per plane; near seams the first-hit plane
-  wins (straight, supersampled seams); objects cut out with `SAFETY_PX`, on shell
+  wins (straight, supersampled seams; with `MARBLE_SEAM_ENDS=on`, off by default, a plane takes a
+  pixel labelled another kind only where its own support lies across that seam from it,
+  `_across_seams`: a plane is infinite, a surface is not, and past a wall's end the floor seen
+  through a doorway, within the wall's depth tolerance behind its plane, became a tab of wall
+  tile; the search runs `ACROSS_REACH_PX` along the line across the seam, and seams with the
+  ceiling are left alone: a beam the label model calls "ceiling" stays the wall's); objects cut out with `SAFETY_PX`, on shell
   surfaces narrowed by edge refine (`refined_object_alpha`: photo-guided, never more
   than the `SAFETY_PX` cut, OBJECT pixels stay 1) plus `remove_slivers` (thin tile / small
   islands next to objects → 0); `MARBLE_EDGE_REFINE=off` disables both. With the room's
@@ -577,6 +631,18 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `Event.owner_id` say whose a row is; `Marble.source` says whether it is a
   seller's (`seller`) or a customer's own upload (`customer`). The customer
   session is a cookie (`mv_customer`), so the browser never asserts who it is.
+- **A room share is the one way a customer sees a seller's tiles** (`api/share.py`,
+  `RoomShare`): "Send to customer" in RoomView (`ShareButton`, `useShare`) makes a token
+  for one room and the products laid on it (plus the tiles on its split parts the creator
+  may see); the link is `#room=<id>&share=<token>&...`. Opening it (`POST /api/shares/open`)
+  puts the token in the httpOnly `mv_share` cookie (so `<img>` file URLs carry it), and
+  `auth.shared_marbles(request, room_id)` is the extra `shared` set `can_see_marble` /
+  `owned_marble` take: that room's compose, splits and `/api/render`, and those products'
+  photos (`/files`, any room). Only the token's hash is stored; a token nobody issued is no
+  token; a deactivated creator's shares stop working. A token is not an id: never accept
+  one from a body field other than the open call. Three cookies: `mv_auth`, `mv_customer`,
+  `mv_share`. Known, left: compose draws split-part tiles stored in the scan
+  (`drawing.parts`) without an owner check (the room's id is the only key).
 - The files follow the rows: `/files/{kind}/{name}` checks the owner for
   `marbles` and `tiles` and serves the rest open. A route that hands out a
   seller's photo without the check is a leak.
@@ -651,7 +717,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   scan, compose, chips, `AdjustPanel`) → "Fix a surface" opens `Visualize` with a
   surface to replace; its result goes back through `/scan/surfaces`. A
   customer's tile belongs to their session - the `mv_customer` cookie, not an id
-  the browser sends (`session.ts` is gone).
+  the browser sends.
   "Fix a surface" goes straight to the floor (there is only ever one). For walls and
   countertops it **always asks** (the chooser, also with a single wall): a surface's chip
   redraws it, "Add a missing wall" appends one, the cross beside a chip removes it after
@@ -726,6 +792,25 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
   first point / Finish shape). The editor canvas fits the screen height (no scrolling on
   phones, where its `touch-action: none` would block it).
+- **The editors on a phone** (CanvasEditor, SplitEditor): one drawing pointer at a time; a
+  second finger drops the gesture (nothing is sent) and pinch-zooms / pans the view
+  (`useZoom` / `ZoomBox`, maths in `lib/scale.ts`: a CSS transform, so `getBoundingClientRect`
+  mapping stays exact; "Reset zoom"). `pointercancel` discards. A finger moves the quad's
+  corners only with the *Corners* tool (a mouse still grabs them with any tool); Click fires on
+  release with an Include/Exclude switch; split lines also draw press-drag-release. While an
+  edit is in flight the canvas is locked and says so. The canvas is two layers: the photo, and
+  everything else redrawn once per frame. The tool row sits above the canvas (sticky on phones).
+- **Phone CSS**: `@media (pointer: coarse)` in styles.css gives 40 px tap targets, 16 px fields
+  (iOS zooms into a smaller one) and round 40 px crosses at any width; hover colours only under
+  `(hover: hover)`. Editor and seller rules live in `editor.css` / `seller.css`, imported in
+  `main.tsx` after styles.css. A portrait phone keeps the room photo sticky at 46svh above the
+  tray; a phone on its side puts the panel beside the photo. BeforeAfter takes the pointer itself
+  (`touch-action: pan-y`: a vertical swipe scrolls, a sideways drag moves the divider).
+- **Requests time out** (`api/client.ts`): 60 s, or 180 s for a FormData upload, then a plain
+  sentence. Photos are read by `lib/image.ts` (createImageBitmap, else `<img>` + canvas; a
+  seller's photo over 4096 px is sent as an upright 4096 px JPEG, `shrinkForUpload`).
+- Signing in or out resets the customer side (shell action `signedInChanged`): a phone handed
+  from the seller to a customer shows none of the seller's room or tiles.
 - Fix mode starts from the scan outline (`/selection`) with the Add tool; each edit pushes a
   history entry (Undo pops it onto a redo stack, Redo / Ctrl+Y brings it back, a new edit empties
   it; `editHistory.ts`, client-side). The *Dot size* slider (`dotScale`, 30-150 %, remembered in
@@ -909,14 +994,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   more than one worker each has its own; a deployment behind a load balancer
   needs a shared limiter (Redis) to make the limit mean what it says.
 - **Env vars have three lifetimes.** Read per call (`monkeypatch.setenv` works):
-  everything in `pipeline/config.py` (`BAND`, `FLOOR_RECLAIM`, `WALL_MERGE_GUARD` and `SKIRTING` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
+  everything in `pipeline/config.py` (`BAND`, `FLOOR_RECLAIM`, `WALL_MERGE_GUARD`, `BENT_WALL_MERGE`, `WALL_TOPS`, `SEAM_ENDS`, `LATE_WALL_CAP`, `WALL_CROSSINGS`, `PILASTERS` and `SKIRTING` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
   `LABEL_FOLDING`, the training logs, the rate limits, `ALLOWED_ORIGINS`,
   `SECURE_COOKIES`. Captured at import (restart): `STORAGE`, `MOGE_MODEL`,
   `LABEL_MODEL`, `SAM_MODEL`, `WORKTOPS`, `PROMOTE_COUNTERS`.
   Latched on first model load in a singleton (a failed load is never retried;
-  restart): `GEOMETRY`, `LABELER`, `MOGE_PARK`, and the intrinsic decomposer itself.
-  `LABEL_FALLBACK` (the licence lock) is read per call in `labels._load_labeler`, but the
-  labeller it returns is latched like `LABELER`, so it holds from the first load.
+  restart): `GEOMETRY`, `LABELER`, `MOGE_PARK`, `MOGE_REVISION`, `DA3_RES`, and the intrinsic decomposer itself.
+- **MoGe-2 loads a pinned commit** (`depth.DEFAULT_MOGE_REVISION`, the MIT release), never the
+  repo's `main`: on 2026-12-11 the author emptied `Ruicheng/moge-2-vitl-normal` (moved to
+  `microsoft/moge-2-vitl-normal`, CC BY-NC-SA 4.0, the same file) and `main` answered 404, so
+  every upload lost its depth and its scan ("MoGe-2 unavailable"). `test_moge_weights.py`.
 - **The tile under the band is a local mean, not its pattern.** `band.retone` re-tones the rim
   to the Gaussian mean of the laid tile near it, so a joint or a vein that crosses the band is not
   continued there (a plain tile shows a smooth strip, a patterned one loses its lines for a few px),
@@ -965,26 +1052,38 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - The quad corner threshold is the backend's 4° `MIN_QUAD_CORNER_SIN_SHALLOW` on both
   sides (a worktop seen edge-on is a legitimate thin rectangle); `make_parity.py`
   brackets it, so a stricter browser constant fails the parity test.
-- Reference tests skip missing images, so keep all three variants committed (the edge
-  variants exist only for `kitchen` and `portrait`). The harness clears only
+- Reference tests skip missing images, so keep every variant's folder committed (the
+  edge variants exist only for `kitchen`, `l-kitchen` and `portrait`). The harness clears only
   `SLAB_EDGE`, `GLOSS`, `SHADING_MODE`, `MIP`; scan-time flags can still move pixels.
 - The owner comes from the session, never the request (`owner_id` in a body is
   ignored; `source` / `session_id` are derived server-side). Compose, `/api/render`
   and the split editor may only use a product the caller may see.
-- The session cookie means `allow_origins` cannot be a wildcard; `MARBLE_SHOP_KEY` /
-  `X-Shop-Key` no longer exist. The admin deletes a room with what was made from it
+- The session cookie means `allow_origins` cannot be a wildcard. The admin deletes a room with what was made from it
   (`DELETE /api/admin/rooms/{id}`); there is no cleanup path for renders.
 - `export_training.py` copies customer room photos into datasets: treat retention and
-  privacy explicitly. The SegFormer fallback is non-commercial and is picked
-  automatically when the chosen label model fails, unless `MARBLE_LABEL_FALLBACK=off`
-  (the lock a commercial deploy sets: no SegFormer at all, scan "unavailable"); there is no `LICENSE` for the
+  privacy explicitly. There is no `LICENSE` for the
   product code - see the README's model-licence section before a commercial deploy.
 - Diagnostic scripts write to the server's storage (`bench_scan.py` adds products,
   `diagnose_top.py --rescan` replaces a scan): point `MARBLE_STORAGE` elsewhere
   when that matters.
 - First MoGe-2 use downloads ~1.3 GB of weights and takes ~90 s to load; OneFormer
-  Swin-L ~0.9 GB, SegFormer-B5 ~340 MB, SAM 2.1 small ~180 MB. Transformers logs a
+  Swin-L ~0.9 GB, SAM 2.1 small ~180 MB. Transformers logs a
   "LOAD REPORT" for OneFormer / Mask2Former (Swin `layernorm` MISSING): harmless, the
   segmentation models don't use that final norm (labels match the HF processor's).
 - Line detection uses LSD at two scales on purpose: Canny/Hough found nothing on
   evenly lit real rooms (soft wall/ceiling edges).
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+Rules:
+- When graphify-out/graph.json exists, use the graph before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. For a precise structural lookup, run a terse `file:line` command — `graphify def NAME`, `graphify callers NAME` / `graphify callees NAME` (add `--depth 3` for callers of callers), `graphify chain FROM TO`, `graphify importers FILE`, `graphify tests NAME`, or `graphify outline FILE`; `callers` already cross-checks with rg, so do not grep again to confirm. Use `graphify query "<question>"` for a broad question about how a feature spans files. Read raw files only for the lines these commands point to. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
+
+## Graph freshness
+
+At the start of a session, before the first graph query, run `graphify update .` (edits made while no session or watcher was running are not in the graph yet). The graph says where things are and what calls what; read the named lines before saying how something behaves.

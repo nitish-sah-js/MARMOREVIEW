@@ -40,6 +40,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
           <h2>Sellers ({sellers.length})</h2>
         </div>
         <p className="hint">Every account. Only the admin sees the sellers' libraries and their edits.</p>
+        <div className="table-scroll">
         <table className="admin-table">
           <thead>
             <tr>
@@ -80,6 +81,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
             ))}
           </tbody>
         </table>
+        </div>
       </section>
 
       <section className="panel">
@@ -106,7 +108,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
               <figure key={r.id} className="card">
                 <DeleteCross label={`Delete the room of ${new Date(r.created_at).toLocaleString()}`}
                   disabled={busy} onClick={() => void removeRoom(r)} />
-                <img src={r.image_url} alt={`Room ${r.id}`} />
+                <img src={r.image_url} alt={`Room ${r.id}`} loading="lazy" decoding="async" />
                 <figcaption>
                   <strong>{new Date(r.created_at).toLocaleString()}</strong>
                   <span>
@@ -143,7 +145,8 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
               {training.products} product(s), {training.photos} photo(s) and {training.edits} edit(s) kept from{" "}
               {training.sellers.length} seller(s).
             </p>
-            <table className="admin-table">
+            <div className="table-scroll">
+        <table className="admin-table">
               <thead>
                 <tr>
                   <th>Seller</th>
@@ -163,6 +166,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
                 ))}
               </tbody>
             </table>
+        </div>
           </>
         ) : (
           <p className="hint">Nothing yet.</p>
@@ -185,7 +189,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
           {marbles.map((m) => (
             <figure key={m.id} className="card">
               <DeleteCross label={`Delete ${m.name}`} disabled={busy} onClick={() => void removeProduct(m)} />
-              <img src={m.image_url} alt={m.name} />
+              <img src={m.image_url} alt={m.name} loading="lazy" decoding="async" />
               <figcaption>
                 <strong>{m.name}</strong>
                 <span>
@@ -208,7 +212,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
           {tiles.map((t) => (
             <figure key={t.id} className="card">
               <DeleteCross label={`Delete the saved photo ${t.name}`} disabled={busy} onClick={() => void removeTile(t)} />
-              <img src={t.image_url} alt={t.name} />
+              <img src={t.image_url} alt={t.name} loading="lazy" decoding="async" />
               <figcaption>
                 <strong>{t.name}</strong>
                 <span>
@@ -230,7 +234,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
         <ul className="history">
           {history.map((h) => (
             <li key={h.id}>
-              {h.image_url ? <img src={h.image_url} alt="" /> : <span className="history-mark" aria-hidden="true" />}
+              {h.image_url ? <img src={h.image_url} alt="" loading="lazy" decoding="async" /> : <span className="history-mark" aria-hidden="true" />}
               <div>
                 <strong>{h.what}</strong>
                 <span className="hint">

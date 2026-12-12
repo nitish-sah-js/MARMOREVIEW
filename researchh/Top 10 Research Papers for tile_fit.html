@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Top 10 Research Papers for tile_fit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,600;6..72,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f6f3ef; --surface:#ffffff; --surface2:#fdfbf8; --ink:#1c1917; --muted:#6b6259; --line:#e6ddd1;
+  --accent:#9a3412; --accent-bg:#fff1e6; --teal:#0f766e; --teal-bg:#ecfdf5; --amber:#92400e; --amber-bg:#fef3c7;
+  --red:#991b1b; --red-bg:#fef2f2; --radius:16px;
+  --serif:"Newsreader", Georgia, serif; --sans:"Inter", system-ui, -apple-system, Segoe UI, Roboto, sans-serif; --mono:"JetBrains Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#141210; --surface:#1e1b18; --surface2:#23201d; --ink:#f5efe8; --muted:#a8a09a; --line:#332e2a; --accent:#fdba74; --accent-bg:#431407; --teal:#5eead4; --teal-bg:#042f2e; --amber-bg:#451a03; --red-bg:#450a0a; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.6}
+a{color:var(--accent);text-decoration:underline;text-underline-offset:3px;word-break:break-word}
+button,[role="button"]{min-height:36px}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px 64px}
+.hero{padding:36px 0 8px}
+.eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;color:var(--accent)}
+h1{font-family:var(--serif);font-size:clamp(36px,6vw,58px);line-height:.95;letter-spacing:-.02em;margin:12px 0 14px;font-weight:700}
+h1 em{font-style:italic;font-weight:600}
+.lede{font-size:18px;line-height:1.55;color:var(--muted);max-width:720px}
+.lede strong{color:var(--ink)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:28px 0}
+@media(max-width:700px){.stats{grid-template-columns:1fr 1fr}}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px}
+.stat b{font-family:var(--serif);font-size:28px;line-height:1;display:block}
+.stat span{font-size:13px;color:var(--muted);line-height:1.4;display:block;margin-top:6px}
+.callout{background:var(--ink);color:#fff;border-radius:18px;padding:24px;margin:8px 0 18px}
+@media(prefers-color-scheme:dark){.callout{background:#fff;color:#111}}
+.callout h2{font-family:var(--serif);font-size:24px;margin:0 0 10px;line-height:1.1}
+.callout p{margin:0;opacity:.9;font-size:15px;line-height:1.6}
+.callout ol{margin:12px 0 0;padding-left:20px}
+.callout li{margin:6px 0}
+.correction{background:var(--amber-bg);border:1px solid #f59e0b55;border-radius:14px;padding:16px 18px;font-size:14.5px;line-height:1.6;margin:18px 0}
+.correction strong{color:var(--amber)}
+.controls{position:sticky;top:0;z-index:10;background:color-mix(in srgb, var(--bg) 92%, transparent);backdrop-filter:blur(10px);padding:14px 0 10px;border-bottom:1px solid var(--line);margin-bottom:20px}
+.search{width:100%;padding:12px 14px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-size:15px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chip{border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:8px 13px;border-radius:999px;font-size:13.5px;font-weight:600;cursor:pointer}
+.chip.active{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tablewrap{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin:22px 0}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;padding:12px 14px;background:var(--surface2);border-bottom:1px solid var(--line);font-size:12px;letter-spacing:.06em;text-transform:uppercase}
+td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:none}
+@media(max-width:760px){.tablewrap{display:none}}
+.sectionhead{margin:36px 0 6px}
+.sectionhead h2{font-family:var(--serif);font-size:30px;margin:0;line-height:1}
+.sectionhead p{color:var(--muted);margin:6px 0 0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:22px;margin:16px 0;scroll-margin-top:110px}
+.card-top{display:flex;gap:16px;align-items:flex-start}
+.rank{flex:0 0 auto;width:52px;height:52px;border-radius:12px;background:var(--accent);color:#fff;display:grid;place-items:center;font-family:var(--serif);font-size:24px;font-weight:700}
+.rank.top3{background:var(--ink)}
+.card h3{font-family:var(--serif);font-size:23px;line-height:1.15;margin:2px 0 6px;letter-spacing:-.01em}
+.meta{font-size:13.5px;color:var(--muted);line-height:1.5}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.tag{font-size:12px;font-weight:700;letter-spacing:.02em;padding:5px 8px;border-radius:999px;background:var(--surface2);border:1px solid var(--line)}
+.tag.flaw{background:var(--accent-bg);color:var(--accent);border-color:transparent}
+.tag.ok{background:var(--teal-bg);color:var(--teal);border-color:transparent}
+.tag.warn{background:var(--amber-bg);color:var(--amber);border-color:transparent}
+.tag.no{background:var(--red-bg);color:var(--red);border-color:transparent}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}
+@media(max-width:700px){.grid2{grid-template-columns:1fr}}
+.box{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:14px}
+.box h4{margin:0 0 6px;font-size:12px;letter-spacing:.08em;text-transform:uppercase}
+.box p,.box li{font-size:14.5px;line-height:1.6;margin:0}
+.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.links a{font-size:13.5px;font-weight:600;background:var(--bg);border:1px solid var(--line);padding:8px 11px;border-radius:999px;text-decoration:none;color:var(--ink)}
+.links a:hover{border-color:var(--accent)}
+details{margin-top:14px;border-top:1px dashed var(--line);padding-top:12px}
+summary{cursor:pointer;font-weight:700;font-size:14.5px;min-height:36px;display:flex;align-items:center}
+.honour{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:700px){.honour{grid-template-columns:1fr}}
+.honour article{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px}
+.honour h4{margin:0 0 6px;font-size:16px;line-height:1.3}
+.honour p{font-size:14px;color:var(--muted);margin:0;line-height:1.6}
+.small{font-size:13.5px;color:var(--muted);line-height:1.6}
+.footer{margin-top:36px;padding-top:20px;border-top:1px solid var(--line);font-size:13.5px;color:var(--muted);line-height:1.7}
+.hidden{display:none!important}
+.kicker{font-family:var(--mono);font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="eyebrow">For tile_fit • Single-image visualiser • Research 2 Dec 2026</div>
+    <h1>The 10 papers that actually fix <em>your</em> edges, seams &amp; countertops</h1>
+    <p class="lede">Your app finds the floor well and edges it badly. This list is ranked <strong>for your exact pipeline</strong> — MoGe-2 + OneFormer Swin-L + RANSAC planes + SAM 2.1 + Marigold IID on a 6&nbsp;GB laptop — not for generic popularity. Every paper was verified live on arXiv / conference / project pages on 2 Dec 2026.</p>
+    <div class="stats">
+      <div class="stat"><b>0.991</b><span>Floor median IoU — but only <strong>76%</strong> of outline within 3&nbsp;px</span></div>
+      <div class="stat"><b>0.810</b><span>Wall mean IoU — <strong>63%</strong> within 3&nbsp;px, 16/36 rooms under 0.80</span></div>
+      <div class="stat"><b>4 / 12</b><span>Kitchens where countertop is missed entirely; size 15–30% off</span></div>
+      <div class="stat"><b>1.5–2.5 px</b><span>Measured floor of the current halo / rim method around objects</span></div>
+    </div>
+  </header>
+
+  <div class="callout">
+    <h2>Answer first: don’t buy a new segmenter. Add a high-res edge stage.</h2>
+    <p>No paper here guarantees ~1&nbsp;px edges at 1200–1600&nbsp;px short side out of the box. Native outputs are 256–1536&nbsp;px. A ~1&nbsp;px result is plausible only as a <em>system</em>: coarse mask + 1024&nbsp;px refiner on local crops + line snap. And no 6&nbsp;GB laptop holds 4 of these models resident at once — all verdicts below assume sequential load/unload, fp16, small/tiny variant where one exists.</p>
+    <ol>
+      <li><strong>BiRefNet (#1)</strong> — per-surface / local-patch refiner on top of your coarse masks.</li>
+      <li><strong>HQ-SAM 2 (#2)</strong> — drop-in checkpoint swap for SAM 2.1 you already run. Cheapest win.</li>
+      <li><strong>Depth Pro (#3)</strong> — sharpest metric depth for wall–floor creases, but <strong>research-only licence — cannot ship commercially</strong>. Use as benchmark; test Depth Anything 3 Metric as the shippable alternative.</li>
+    </ol>
+  </div>
+
+  <div class="correction">
+    <strong>Correction to your flaws.md premise — verified:</strong> ADE20K’s <em>150-class</em> list has no baseboard, but the full 847-class taxonomy does: <code>394: baseboard, mopboard, skirting board</code> — <a href="https://raw.githubusercontent.com/bytedance/fc-clip/2b0bbe213070d44da9182530fa2e826fef03f974/fcclip/data/datasets/ade20k_847_with_prompt_eng.txt" target="_blank" rel="noopener">847-class list</a>. <em>countertop</em> <strong>is</strong> in the 150-class list. So flaw (6) is a 150-class fold artefact, and flaw (4) is a detection / thin-structure problem — fixable with the 847 taxonomy, open-vocab prompting (SAM 3, #4), or fine-tuning on a small labelled set.
+    <br><span class="small">Also: no peer-reviewed paper was found that <em>is</em> this product (perspective photo → tile floor/walls/countertop, pixel-accurate). The only one on floor-material replacement is Zhi et al. 2022 — panorama-only, empty rooms, GAN-based (honourable mention). Commercial visualisers (Edensign, Roomagen) publish no paper.</span>
+  </div>
+
+  <div class="controls">
+    <input class="search" id="search" type="search" placeholder="Search papers — e.g. matting, depth, skirting, BiRefNet…" aria-label="Search papers">
+    <div class="chips" role="group" aria-label="Filter by flaw">
+      <button class="chip active" data-filter="all">All 10</button>
+      <button class="chip" data-filter="edge">Edges &amp; halo — Flaws 1, 2, 5</button>
+      <button class="chip" data-filter="geometry">Geometry &amp; seam — Flaw 3</button>
+      <button class="chip" data-filter="counter">Countertop &amp; skirting — Flaws 4, 6</button>
+      <button class="chip" data-filter="light">Relighting</button>
+      <button class="chip" data-filter="fits">Fits 6 GB ✓</button>
+    </div>
+    <p class="small" id="count" style="margin:8px 2px 0">Showing 10 papers</p>
+  </div>
+
+  <div class="tablewrap" aria-label="At a glance">
+    <table>
+      <thead><tr><th>#</th><th>Paper</th><th>Flaws</th><th>Native res.</th><th>6 GB verdict (sequential, fp16)</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><strong>BiRefNet</strong> (2024)</td><td>1, 2, 5</td><td>1024 (HR 2048)</td><td>Yes — Swin-T 39 MB; Swin-L 215 MB</td></tr>
+        <tr><td>2</td><td><strong>HQ-SAM / HQ-SAM 2</strong> (2023/2024)</td><td>1, 2, 5</td><td>1024 (SAM 2)</td><td>Yes — drop-in on SAM 2.1</td></tr>
+        <tr><td>3</td><td><strong>Depth Pro</strong> (ICLR 2025)</td><td>1, 3, 5</td><td>1536</td><td>Marginal — ~1.9 GB weights; <strong>research-only</strong></td></tr>
+        <tr><td>4</td><td><strong>SAM 3</strong> (2025)</td><td>4, 6, 3</td><td>1024-class input</td><td><strong>No as resident</strong> — 848M, gated; use offline</td></tr>
+        <tr><td>5</td><td><strong>PlaneRecTR</strong> (ICCV 2023)</td><td>1, 3</td><td>Low-res masks</td><td>Yes, ResNet-50 — old stack</td></tr>
+        <tr><td>6</td><td><strong>Layout Anything</strong> (WACV 2026)</td><td>1, 3</td><td>—</td><td>Unknown — <strong>no code/weights found</strong></td></tr>
+        <tr><td>7</td><td><strong>RGB↔X</strong> (SIGGRAPH 2024)</td><td>Relighting</td><td>~512–768</td><td>No alongside others — sequential only</td></tr>
+        <tr><td>8</td><td><strong>Matting Anything</strong> (CVPRW 2024)</td><td>2 (halo)</td><td>SAM 1024 + 2.7M head</td><td>Yes — cheapest in list</td></tr>
+        <tr><td>9</td><td><strong>SAMRefiner</strong> (ICLR 2025)</td><td>1, 2, 5</td><td>SAM 1024</td><td>Yes — no new weights</td></tr>
+        <tr><td>10</td><td><strong>Marigold 2025</strong></td><td>Relighting upgrade</td><td>~768 effective</td><td>Marginal — sequential only</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="sectionhead"><h2>The Top 10 — in the order to try them</h2><p>Each card keeps the report’s hedges: what’s paper-claimed vs. judged, licence limits, and where ~1 px is <em>not</em> guaranteed.</p></div>
+
+  <!-- 1 -->
+  <article class="card" data-cats="edge fits" data-search="birefnet bilateral dichotomous high resolution segmentation edge refiner">
+    <div class="card-top"><div class="rank top3">1</div><div><h3>BiRefNet — Bilateral Reference for High-Resolution Dichotomous Image Segmentation</h3><div class="meta">Peng Zheng et al. • CAAI Artificial Intelligence Research, 2024 • arXiv:2401.03407 (v1 7 Jan 2024, v7 25 Jul 2025)</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 1 • Outline accuracy</span><span class="tag flaw">Flaw 2 • Ragged / halo</span><span class="tag flaw">Flaw 5 • Full-res</span><span class="tag">1024 native • HR 2048</span><span class="tag ok">6 GB: YES — sequential</span></div>
+    <p><strong>Why it’s #1:</strong> The only verified candidate whose training <em>and</em> inference are natively high-resolution, with public weights and a small variant. CascadePSP (2020) is the predecessor it supersedes; SegRefiner is diffusion-based at 256 px and can worsen masks out-of-distribution; HQ-SAM is still 256 px logits upsampled.</p>
+    <div class="grid2">
+      <div class="box"><h4>Method in plain words</h4><p>A localisation module finds the object globally, then a reconstruction module rebuilds the mask using bilateral reference — hierarchical patches of the <em>original</em> image inward, gradient maps outward — with auxiliary gradient supervision. Binary segmenter: apply per surface, or as a refiner that re-predicts a coarse floor/wall/countertop boundary at high res.</p></div>
+      <div class="box"><h4>Practical limits — read before building</h4><p>Single 1024 pass upsampled to 1200–1600 px is <strong>~1–2 px at best, not guaranteed ~1 px</strong>. Credible route: BiRefNet on overlapping full-res crops around the boundary. Swin-L 215 MB / 83.3 ms, Swin-B 101 MB / 61.4 ms, Swin-T 39 MB / 40.9 ms (A100, 1024, paper Table 7 via secondary summary). Cannot invent labels — needs a coarse mask. DIS training data restricts commercial use of that dataset (not necessarily MIT code — check).</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2401.03407" target="_blank" rel="noopener">arXiv ↗</a><a href="https://github.com/ZhengPeng7/BiRefNet" target="_blank" rel="noopener">Code — GitHub ↗</a></div>
+    <details><summary>⚠ Successor warning — BiRefNet-V2</summary><p class="small">BiRefNet-V2 (arXiv:2611.11272, 8 Nov 2026) replaces Swin-L with mostly-frozen DINOv3-L, 312.4M total / 84.9M trainable, SOTA on 13 DIS/COD/HRSOD sets, ~3.2 GB peak. <strong>But a secondary check on 12 Nov 2026 found its GitHub returned 404 and weights were not downloadable.</strong> Do not switch until repo/weights are live; keep v1 as deployable. <a href="https://arxiv.org/abs/2611.11272" target="_blank" rel="noopener">V2 arXiv</a> • <a href="https://github.com/ZhengPeng7/BiRefNet-V2" target="_blank" rel="noopener">V2 GitHub (check if live)</a></p></details>
+  </article>
+
+  <!-- 2 -->
+  <article class="card" data-cats="edge fits" data-search="hq-sam hq sam 2 segment anything high quality token">
+    <div class="card-top"><div class="rank top3">2</div><div><h3>HQ-SAM / HQ-SAM 2 — Segment Anything in High Quality</h3><div class="meta">Lei Ke, Mingqiao Ye, Martin Danelljan et al. • NeurIPS 2023 • arXiv:2306.01567 • HQ-SAM 2: Nov 2024 extension to SAM 2 / 2.1 (beta checkpoints, no separate arXiv)</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 1</span><span class="tag flaw">Flaw 2 • Halo</span><span class="tag flaw">Flaw 5 • 256 px logits</span><span class="tag ok">6 GB: YES — drop-in</span><span class="tag warn">HQ-SAM 2 = beta</span></div>
+    <p><strong>Cheapest upgrade in the list.</strong> No new pipeline, same FPS as SAM 2.1. HQ-SAM raised DIS mBIoU 52.8→70.4 and four-set average 71.1→81.8. HQ-SAM 2 (large): COCO AP 50.9 vs 50.0, DAVIS J&amp;F 91.0 vs 89.8 at same speed (index / summary of paper).</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>A learnable High-Quality Output Token in SAM’s mask decoder fuses early (detail) + late (semantic) ViT features, adding &lt;0.5% parameters, reusing all pretrained SAM weights; trained on 44k fine masks (HQSeg-44K) in 4 h on 8 GPUs. HQ-SAM 2 is a checkpoint swap: <code>sam2.1_hq_hiera_large.pt</code>.</p></div>
+      <div class="box"><h4>Limits</h4><p>Decoder still predicts at 256×256 and upsamples to 1024 — it improves <em>what’s</em> in the logits, not their resolution. Expect clear reduction in 1.5–2.5 px halo, but <strong>~1 px not guaranteed</strong> — pair with #1 or #8 for the final pixel. Large is 224.7M; tiny/small Hiera (38.9M/46M) are the realistic 6 GB choice. Validate beta checkpoints on your 12-kitchen set first.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2306.01567" target="_blank" rel="noopener">arXiv ↗</a><a href="https://github.com/SysCV/SAM-HQ" target="_blank" rel="noopener">Code ↗</a><a href="https://github.com/syscv/sam-hq/blob/HEAD/sam-hq2/README.md" target="_blank" rel="noopener">HQ-SAM 2 README ↗</a></div>
+  </article>
+
+  <!-- 3 -->
+  <article class="card" data-cats="edge geometry" data-search="depth pro apple sharp monocular metric depth focal">
+    <div class="card-top"><div class="rank top3">3</div><div><h3>Depth Pro — Sharp Monocular Metric Depth in Less Than a Second</h3><div class="meta">Aleksei Bochkovskii et al. (Apple) • ICLR 2025 • arXiv:2410.02073</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 1 • Wall IoU</span><span class="tag flaw">Flaw 3 • Seam / plane error</span><span class="tag flaw">Flaw 5 • Depth res.</span><span class="tag">1536 native</span><span class="tag warn">6 GB: MARGINAL</span><span class="tag no">Licence: RESEARCH-ONLY</span></div>
+    <p><strong>Best depth candidate to replace / audit MoGe-2</strong> for wall–floor creases that RANSAC depends on. Claims multiplicative-factor gain in boundary accuracy, 1–2 orders faster than fine-grained rivals; 1536 px is ~3× Metric3D v2 pixels at &lt;½ params and ~⅓ runtime (paper, index).</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Multi-scale ViT (DINOv2 encoder over image pyramid) trained with real+synthetic curriculum and boundary-promoting losses, plus dedicated boundary metrics and a SOTA single-image focal-length estimator. Outputs metric depth, no camera metadata needed.</p></div>
+      <div class="box"><h4>Limits — licence decides</h4><p>1536 output can localise a crease to ~1–2 px <em>in depth</em>, but depth sharpness ≠ mask sharpness. 0.3 s on V100 for 2.25 MP. Weights 1.9 GB, ~2.5 GB GPU reported. <strong>Do not quote a single param count — sources conflict (350M / 504M / ~950M).</strong> Apple ML Research licence: research only, commercial: no. A/B-test offline vs MoGe-2, ship winner among MoGe-2 / Depth Anything 3 Metric / UniDepth V2. Depth Pro 2 (Nov 2026) has no peer-reviewed paper yet — watch only.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2410.02073" target="_blank" rel="noopener">arXiv ↗</a><a href="https://github.com/apple/ml-depth-pro" target="_blank" rel="noopener">Code / weights ↗</a><a href="https://huggingface.co/apple/DepthPro-hf" target="_blank" rel="noopener">Hugging Face ↗</a></div>
+  </article>
+
+  <!-- 4 -->
+  <article class="card" data-cats="counter geometry" data-search="sam 3 segment anything concepts skirting baseboard countertop open vocabulary">
+    <div class="card-top"><div class="rank">4</div><div><h3>SAM 3 — Segment Anything with Concepts</h3><div class="meta">Nicolas Carion et al. (Meta) • arXiv:2511.16719, 20 Nov 2025 (v2 28 Mar 2026) • No conference venue on arXiv</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 4 • Countertop missed</span><span class="tag flaw">Flaw 6 • No skirting class</span><span class="tag flaw">Flaw 3 • Seam</span><span class="tag no">6 GB: NO as resident</span><span class="tag warn">Gated • SAM Licence</span></div>
+    <p><strong>The finder, not the tracer.</strong> Prompt “kitchen countertop slab”, “bare concrete countertop”, “skirting board” / “baseboard” / “mopboard” and it returns <em>all</em> instances — including thin, untextured slabs a closed-set model merges into wall/cabinet. 48.8 zero-shot mask AP on LVIS vs 38.5 previous best. Supersedes Grounded-SAM (two models, box is a poor prompt for a thin baseboard).</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Promptable Concept Segmentation: detector + memory tracker sharing one vision encoder take a noun phrase, image exemplar, or both, and return masks + identities for every match. Recognition/localisation decoupled with a presence head. Trained on a data engine with 4M unique concept labels.</p></div>
+      <div class="box"><h4>How to use it on a laptop product</h4><p>848M params, ~1.7 GB bf16, gated HF (<code>facebook/sam3</code>), Python 3.12+ / PyTorch 2.7+ / CUDA 12.6+, 30 ms/image on H200. Masks are SAM-family — <strong>~1 px is not its promise</strong>. Use as <strong>offline auto-labeller</strong>: run once per image / on a server to label baseboard + countertop, then distil into the small OneFormer/Mask2Former or BiRefNet head that ships. SAM Licence allows commercial with restrictions — legal review required. SAM 3.1 (27 Mar 2026) is a video-speed update, same size/licence.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2511.16719" target="_blank" rel="noopener">arXiv ↗</a><a href="https://github.com/facebookresearch/sam3/blob/main/README.md" target="_blank" rel="noopener">Code ↗</a><a href="https://ai.meta.com/sam3" target="_blank" rel="noopener">Project ↗</a></div>
+  </article>
+
+  <!-- 5 -->
+  <article class="card" data-cats="geometry fits" data-search="planerec tr plane recovery single view mask2former">
+    <div class="card-top"><div class="rank">5</div><div><h3>PlaneRecTR — Unified Query Learning for 3D Plane Recovery from a Single View</h3><div class="meta">Jingjia Shi, Shuaifeng Zhi, Kai Xu • ICCV 2023 • arXiv:2307.13756</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 1 • Walls</span><span class="tag flaw">Flaw 3 • Seam geometry</span><span class="tag ok">6 GB: YES — ResNet-50 only</span><span class="tag warn">Old stack: torch 1.10</span></div>
+    <p>Predicts plane <em>instances</em> jointly — floor, each wall, countertop slab each get their own mask + normal + offset — instead of one RANSAC fit over a noisy semantic mask. Floor ∩ wall gives the seam geometrically. SOTA on ScanNet / NYUv2-Plane at publication; supersedes PlaneRCNN / PlaneTR / PlaneNet.</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Mask2Former-style transformer: pixel module extracts dense features, unified plane queries jointly predict classification, plane params, mask and depth embedding; plane module produces dense masks/depths and filters non-planes.</p></div>
+      <div class="box"><h4>Limits</h4><p>Masks are low-res — <strong>won’t give ~1 px alone</strong>; use as geometry stage, refine with #1/#2/#9. Needs camera intrinsics (<code>--fx --fy --ox --oy</code>) — Depth Pro / MoGe-2 can supply focal. Repo is Python 3.7 / detectron2, needs porting. Trained on ScanNet/NYU, not kitchens — countertop planes will be weakest, may need SAM 3 labels to fine-tune. PlaneRecTR++ (TPAMI 2026) is multi-view, <em>not</em> a single-image drop-in.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2307.13756" target="_blank" rel="noopener">arXiv ↗</a><a href="https://github.com/SJingjia/PlaneRecTR" target="_blank" rel="noopener">Code ↗</a><a href="https://openaccess.thecvf.com/content/ICCV2023/html/Shi_PlaneRecTR_Unified_Query_Learning_for_3D_Plane_Recovery_from_a_ICCV_2023_paper.html" target="_blank" rel="noopener">ICCV paper ↗</a></div>
+  </article>
+
+  <!-- 6 -->
+  <article class="card" data-cats="geometry" data-search="layout anything room layout oneformer transformer">
+    <div class="card-top"><div class="rank">6</div><div><h3>Layout Anything — One Transformer for Universal Room Layout Estimation</h3><div class="meta">Md Sohag Mia, Muhammad Abdullah Adnan • WACV 2026, pp. 1565–1574 • arXiv:2512.02952, 2 Dec 2025</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 1 • Walls 63%</span><span class="tag flaw">Flaw 3 • Wall–floor boundary</span><span class="tag no">No code / weights found</span><span class="tag warn">6 GB: UNKNOWN</span></div>
+    <p><strong>Ranked #6 despite no code</strong> because the formulation is the correct fix for the wall problem <em>and</em> it reuses OneFormer — the segmenter already in your stack. Perspective-image, end-to-end, no cuboid prior. SOTA: pixel error 5.43% / corner error 4.02% on LSUN, 7.04%/5.17% Hedau, 4.03%/3.15% Matterport3D-Layout; 114 ms.</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Adapts OneFormer (task-conditioned queries + contrastive learning) with DiNAT-L backbone. Adds layout-degeneration augmentation preserving Manhattan constraints, and differentiable geometric losses enforcing planar consistency + sharp boundaries. Supersedes RoomNet / HorizonNet / LED²-Net (panorama-only, heavy post-processing).</p></div>
+      <div class="box"><h4>Limits — blueprint, not drop-in</h4><p><strong>No code or pretrained weights found</strong> on arXiv / WACV / web on 2 Dec 2026. Pixel error ~5% is coarse, not a boundary-px claim — <strong>~1 px not credible alone</strong>; use its boundary as a prior and snap with #1/#2 + DeepLSD. DiNAT-L (~223M in OneFormer form), 114 ms on RTX 4090 — laptop needs DiNAT-S/B or Swin-T variant + retraining.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2512.02952" target="_blank" rel="noopener">arXiv ↗</a><a href="https://openaccess.thecvf.com/content/WACV2026/papers/Mia_Layout_Anything_One_Transformer_for_Universal_Room_Layout_Estimation_WACV_2026_paper.pdf" target="_blank" rel="noopener">WACV PDF ↗</a></div>
+  </article>
+
+  <!-- 7 -->
+  <article class="card" data-cats="light" data-search="rgb x intrinsic decomposition synthesis material lighting diffusion">
+    <div class="card-top"><div class="rank">7</div><div><h3>RGB↔X — Image Decomposition and Synthesis Using Material- and Lighting-Aware Diffusion Models</h3><div class="meta">Zheng Zeng et al. • ACM SIGGRAPH 2024 • arXiv:2405.00666</div></div></div>
+    <div class="tags"><span class="tag flaw">Relighting / material swap</span><span class="tag warn">6 GB: NO alongside others</span><span class="tag warn">Can hallucinate geometry</span></div>
+    <p>The <em>other half</em> of the product: the new tile must look lit by the room, not pasted on. Only verified interior paper that does <strong>both</strong> directions — decompose, swap material, re-render. Marigold IID (#10) only decomposes; Intrinsic Image Diffusion only decomposes.</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Two fine-tuned Stable Diffusion models for interiors. RGB→X decomposes into albedo, normal, roughness, metallicity, irradiance (one channel at a time, prompt as switch). X→RGB synthesises from full <em>or partial</em> intrinsic channels — swap albedo/roughness/metallicity on the surface, keep original irradiance + normals, render tile under real lighting.</p></div>
+      <div class="box"><h4>Limits</h4><p>Diffusion <strong>does not preserve pixel-accurate geometry</strong> — can hallucinate grout, shift edges, change pattern scale. Use for appearance on the already-warped tile, or offline reference, never as warping stage. Two SD pipelines, sequential only, slow on laptop. Caveat: authors’ HF README notes the combined roughness+metallicity checkpoint was lost; demo uses separate checkpoints. Interiors only.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2405.00666" target="_blank" rel="noopener">arXiv ↗</a><a href="https://zheng95z.github.io/publications/rgbx24.html" target="_blank" rel="noopener">Project ↗</a><a href="https://github.com/zheng95z/rgbx" target="_blank" rel="noopener">Code ↗</a><a href="https://huggingface.co/zheng95z/rgb-to-x" target="_blank" rel="noopener">RGB→X weights ↗</a><a href="https://huggingface.co/zheng95z/x-to-rgb" target="_blank" rel="noopener">X→RGB weights ↗</a></div>
+  </article>
+
+  <!-- 8 -->
+  <article class="card" data-cats="edge fits" data-search="matting anything mam alpha matte halo trimap free">
+    <div class="card-top"><div class="rank">8</div><div><h3>Matting Anything (MAM)</h3><div class="meta">Jiachen Li, Jitesh Jain, Humphrey Shi • CVPR Workshops 2024, pp. 1775–1785 • arXiv:2306.05399</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 2 • Halo / rim</span><span class="tag ok">6 GB: YES — 2.7M extra</span><span class="tag">Only sub-pixel route</span></div>
+    <p><strong>The halo is a transparency problem, not a binary-mask problem.</strong> A binary mask, however sharp, leaves a rim where the original pixel is a blend. MAM turns a SAM mask into per-pixel alpha, so tile composites with correct partial coverage. ViTMatte needs a trimap you can’t auto-produce; Matte Anything is a heavier 3-model assembly.</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Reuses frozen SAM features + mask, adds a lightweight Mask-to-Matte (M2M) module — only 2.7M trainable params — that iteratively refines binary mask → alpha matte. Prompt is the box/point/mask you already have from OneFormer/SAM 2.1.</p></div>
+      <div class="box"><h4>Limits</h4><p>Alpha ∈ [0,1] is the <em>only</em> route here that can represent a sub-pixel edge and make a 1–2 px rim invisible — but it doesn’t move the geometric edge to ~1 px by itself. Inherits SAM 1024 input and mask quality. Evaluated mainly on semantic/instance (often human) matting, not floor/wall junctions — validate on your rim cases; treat each <em>occluding object</em>, not the floor, as the matte target.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2306.05399" target="_blank" rel="noopener">arXiv ↗</a><a href="https://github.com/SHI-Labs/Matting-Anything" target="_blank" rel="noopener">Code ↗</a><a href="https://openaccess.thecvf.com/content/CVPR2024W/MMFM/html/Li_Matting_Anything_CVPRW_2024_paper.html" target="_blank" rel="noopener">CVPRW paper ↗</a></div>
+  </article>
+
+  <!-- 9 -->
+  <article class="card" data-cats="edge fits" data-search="samrefiner taming segment anything universal mask refinement coarse">
+    <div class="card-top"><div class="rank">9</div><div><h3>SAMRefiner — Taming Segment Anything Model for Universal Mask Refinement</h3><div class="meta">Yuqi Lin et al. • ICLR 2025 • arXiv:2502.06756</div></div></div>
+    <div class="tags"><span class="tag flaw">Flaw 1 • Coarse masks</span><span class="tag flaw">Flaw 2</span><span class="tag flaw">Flaw 5</span><span class="tag ok">6 GB: YES — no new weights</span><span class="tag ok">Lowest-risk first trial</span></div>
+    <p><strong>Start here this week:</strong> it refines <em>any</em> coarse mask using the SAM already loaded — a prompting algorithm, not a model. Replaces CascadePSP’s learned refiner with SAM itself; SegRefiner is a separate diffusion U-Net that can degrade masks out-of-distribution.</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Noise-tolerant prompting mines prompts <em>from the coarse mask itself</em> — distance-guided points, context-aware elastic boxes, Gaussian-style masks — and feeds them to SAM. Split-then-merge handles multi-object semantic case (floor + walls + countertop + objects). SAMRefiner++ adds self-boosted IoU adaptation, no extra annotation.</p></div>
+      <div class="box"><h4>Limits</h4><p>Bounded by SAM quality (256 px logits → 1024). Will fix gross errors (wrong extent, ragged boundary, missing slab) far more reliably than it guarantees ~1 px — pair with #1 for the final pixel. Multi-object adds runtime (one SAM call per split). Paper’s focus is refining masks as training data; zero-shot transfer to floor/wall/countertop is plausible but <strong>not demonstrated in the paper — measure, don’t assume</strong>.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2502.06756" target="_blank" rel="noopener">arXiv ↗</a><a href="https://github.com/linyq2117/SAMRefiner" target="_blank" rel="noopener">Code ↗</a></div>
+  </article>
+
+  <!-- 10 -->
+  <article class="card" data-cats="light" data-search="marigold affordable adaptation diffusion iid lighting albedo">
+    <div class="card-top"><div class="rank">10</div><div><h3>Marigold: Affordable Adaptation of Diffusion-Based Image Generators for Image Analysis</h3><div class="meta">Bingxin Ke et al. • arXiv:2505.09358, May 2025 • Journal extension of CVPR 2024 Marigold depth (arXiv:2312.02145)</div></div></div>
+    <div class="tags"><span class="tag flaw">Relighting — incumbent upgrade</span><span class="tag warn">6 GB: MARGINAL — sequential</span><span class="tag warn">Open RAIL++-M licence</span></div>
+    <p><strong>Lowest-risk paper in the list</strong> — an upgrade to a component you already run. You use Marigold IID Lighting; v1-1 is the current supported version. Appearance v1-1: albedo + roughness + metallicity. Lighting v1-1: albedo + diffuse shading + non-diffuse residual, I = A·S + R. Safer than RGB↔X for a homography pipeline because it doesn’t hallucinate geometry.</p>
+    <div class="grid2">
+      <div class="box"><h4>Method</h4><p>Fine-tune pretrained Stable Diffusion 2 with minimal architectural change on small synthetic datasets for dense prediction (depth, normals, IID). 2025 extension adds Latent Consistency Model training + high-res processing — best result in 1–4 DDIM steps vs tens before.</p></div>
+      <div class="box"><h4>Limits</h4><p>IID is a lighting signal, <strong>not an edge signal — it won’t help the 1 px / 3 px outline metrics at all</strong>. Effective res ~768 px from SD2, must be upsampled (fine for low-frequency shading, not edges). SD2 UNet (~860M class) fp16 + VAE won’t sit resident with OneFormer + SAM 2.1 + Depth Pro — run, unload, cache the shading map. Check CreativeML Open RAIL++-M commercial terms.</p></div>
+    </div>
+    <div class="links"><a href="https://arxiv.org/abs/2505.09358" target="_blank" rel="noopener">arXiv ↗</a><a href="https://huggingface.co/prs-eth/marigold-iid-appearance-v1-1" target="_blank" rel="noopener">Appearance v1-1 ↗</a><a href="https://huggingface.co/prs-eth/marigold-iid-lighting-v1-1" target="_blank" rel="noopener">Lighting v1-1 ↗</a></div>
+  </article>
+
+  <div id="empty" class="card hidden" style="text-align:center;padding:32px"><h3 style="font-family:var(--serif)">No papers match that filter</h3><p class="small">Try “All 10” or a different search term.</p></div>
+
+  <div class="sectionhead"><h2>Honourable mentions — just missed</h2><p>One of these could displace a Top 10 pick the moment its code lands.</p></div>
+  <div class="honour">
+    <article><h4>SAM2Refiner — Towards Fine-grained Interactive Segmentation (ICCV 2025)</h4><p>Paper-best on fine-grained masks: avg mIoU 93.1% / mBIoU 88.9%, +4.9/+8.6 over HQ-SAM. <strong>Missed only because no code/weights found</strong> on 2 Dec 2026. If code appears, it displaces HQ-SAM 2 (#2). <a href="https://arxiv.org/abs/2502.09660" target="_blank" rel="noopener">arXiv</a> • <a href="https://openaccess.thecvf.com/content/ICCV2025/papers/Yao_Towards_Fine-grained_Interactive_Segmentation_in_Images_and_Videos_ICCV_2025_paper.pdf" target="_blank" rel="noopener">ICCV PDF</a></p></article>
+    <article><h4>DeepLSD — Line Segment Detection with Deep Image Gradients (CVPR 2023)</h4><p>Sub-pixel line segments for wall–floor, wall–wall and countertop front edges. Doesn’t segment, so can’t rank alone — but as a <em>snap</em> stage (fit BiRefNet/HQ-SAM boundary to DeepLSD lines where it should be straight) it’s the most credible route to a true ~1 px straight seam. Lightweight, MIT. <a href="https://arxiv.org/abs/2212.07766" target="_blank" rel="noopener">arXiv</a> • <a href="https://github.com/cvg/DeepLSD" target="_blank" rel="noopener">Code</a></p></article>
+    <article><h4>Depth Anything 3 (Nov 2025)</h4><p>Single transformer, depth-ray prediction, any-view. Metric-Large (350M) gives metric depth under Apache 2.0 (secondary source). Missed: multi-view-first, monocular is relative unless metric variant used, boundary sharpness at 504 px process res below Depth Pro’s 1536. <strong>First commercial fallback if Depth Pro’s licence blocks shipping.</strong> <a href="https://arxiv.org/html/2511.10647v1" target="_blank" rel="noopener">Paper</a></p></article>
+    <article><h4>Zhi et al. — Virtual Staging from a Single Panorama (SIGGRAPH 2022)</h4><p>The <em>only</em> peer-reviewed paper that actually demonstrates floor-material replacement (+ specular/sun removal, furniture insertion). Missed: panorama-only, empty rooms only, GAN-based. Read for the decomposition design, not code. <a href="https://doi.org/10.1145/3528223.3530148" target="_blank" rel="noopener">DOI</a> • <a href="http://www.cs.cmu.edu/~ILIM/projects/AA/ZindDecomp/" target="_blank" rel="noopener">Project</a></p></article>
+    <article><h4>SegRefiner — Model-Agnostic Refinement with Discrete Diffusion (NeurIPS 2023)</h4><p>Strong on high-res DIS/BIG in its own paper, global+local patch refinement. Missed: separate 256 px diffusion U-Net, and a later 2026 comparison reports it <em>worsening</em> masks out-of-distribution (−10.9 IoU on DAVIS585, −15.0 on ECSSD in that suite) — too fragile vs SAMRefiner (#9). <a href="https://arxiv.org/abs/2312.12425" target="_blank" rel="noopener">arXiv</a></p></article>
+  </div>
+
+  <div class="sectionhead"><h2>What’s superseded — don’t start here</h2></div>
+  <div class="card" style="padding:18px">
+    <ul style="margin:0;padding-left:18px;font-size:14.5px;line-height:1.7">
+      <li><strong>CascadePSP (2020), PointRend</strong> → superseded by BiRefNet (#1) and SAM refiners (#2, #9).</li>
+      <li><strong>HQ-SAM (2023)</strong> → superseded for this pipeline by HQ-SAM 2 (#2); 2023 paper remains the citable HQ-Token source.</li>
+      <li><strong>SAM 2.1 (in pipeline)</strong> → <em>not</em> superseded for on-laptop use. Keep SAM 2.1 + HQ-SAM 2; SAM 3 is 848M/gated.</li>
+      <li><strong>ViTMatte</strong> → still SOTA <em>with</em> a trimap, but superseded for tile_fit by Matting Anything (#8), which needs none.</li>
+      <li><strong>RoomNet / LSUN layout / HorizonNet / LED²-Net</strong> → superseded for perspective layout by Layout Anything (#6); HorizonNet/LED²-Net are panorama-only. HAWP/DeepLSD remain useful as line detectors.</li>
+      <li><strong>PlaneRCNN / PlaneTR / PlaneNet</strong> → superseded by PlaneRecTR (#5).</li>
+      <li><strong>Depth Anything V2 / Metric3D v2</strong> → superseded on boundary sharpness by Depth Pro (#3); Metric3D v2 needs intrinsics handling Depth Pro doesn’t.</li>
+      <li><strong>MoGe-2 (in pipeline)</strong> → <em>not</em> superseded. Depth Pro is an A/B rival, not a proven replacement, and its licence blocks shipping.</li>
+      <li><strong>Grounded-SAM, OpenSeeD (2023)</strong> → superseded in capability by SAM 3 (#4); Grounded-SAM remains the lightest text→mask stack if SAM 3 can’t run even offline.</li>
+      <li><strong>Marigold IID (in pipeline)</strong> → not superseded, <em>upgraded</em> — use Marigold 2025 v1-1 (#10).</li>
+      <li><strong>Intrinsic Image Diffusion (CVPR 2024)</strong> → superseded by RGB↔X (#7) and Marigold IID (#10).</li>
+    </ul>
+  </div>
+
+  <div class="sectionhead"><h2>Open questions — stated plainly</h2></div>
+  <div class="card" style="padding:18px">
+    <ul style="margin:0;padding-left:18px;font-size:14.5px;line-height:1.7">
+      <li><strong>No code/weights found (2 Dec 2026):</strong> SAM2Refiner; Layout Anything. Re-check arXiv before committing engineering time.</li>
+      <li><strong>~1 px claim:</strong> No Top 10 paper reports boundary error in pixels at 1200–1600 px for floor/wall/countertop junctions. All ~1 px statements here are informed judgements from native resolution + method, not paper claims. You need your own benchmark — extend your 76%/63%-within-3 px metric to 1 px.</li>
+      <li><strong>PlaneRecTR / Layout Anything VRAM &amp; input res:</strong> not stated in abstracts retrieved; 6 GB verdicts are estimates from backbone size, not measured runs.</li>
+      <li><strong>Depth Pro 2 (Nov 2026):</strong> 24M–872M, S model “suggested for laptops”, research-only, arXiv ID conflicting in secondary sources — not verified to a peer-reviewed paper; watch-list only.</li>
+      <li><strong>Licences (not legal advice):</strong> Depth Pro research-only; SAM 3 SAM Licence (commercial with restrictions, gated); Marigold IID Open RAIL++-M; BiRefNet DIS data restriction noted in secondary source. Legal review required before shipping. Apache 2.0 fallbacks (SAM 2.1, Depth Anything 3) are lowest friction.</li>
+      <li><strong>Deployment assumption:</strong> No budget / latency / deployment target was given, so “6 GB alongside 3 other models” is read as <em>sequential</em> load/unload. If all models must be resident, none except #8/#9 coexist with OneFormer Swin-L + SAM 2.1 on 6 GB — you’d need server-assisted or distilled design.</li>
+      <li><strong>Skirting product decision still missing</strong> (from flaws.md): tile it with the wall, tile it as a skirting of the floor’s tile, or leave it? No code can be right without that decision.</li>
+    </ul>
+  </div>
+
+  <div class="sectionhead"><h2>A sensible reading order for this week</h2></div>
+  <div class="card">
+    <ol style="margin:0;padding-left:20px;line-height:1.8;font-size:15px">
+      <li><strong>Day 1 — SAMRefiner (#9):</strong> no new weights, implement prompting, measure on your 12-kitchen / floor set.</li>
+      <li><strong>Day 2 — HQ-SAM 2 (#2):</strong> checkpoint swap, same benchmark. Keep or drop on numbers.</li>
+      <li><strong>Then BiRefNet (#1) on crops + DeepLSD snap:</strong> the only credible path toward ~1 px straight seams.</li>
+      <li><strong>Offline — SAM 3 (#4) as labeller</strong> for baseboard + bare countertops, then fine-tune the small model that ships.</li>
+      <li><strong>Benchmark Depth Pro (#3) offline</strong> vs MoGe-2; decide the shippable depth model on licence + your seam metric.</li>
+    </ol>
+  </div>
+
+  <footer class="footer">
+    <p><strong>Sources &amp; verification:</strong> Deep research report dated 2 Dec 2026. “Verified live” = arXiv abstract page opened 2 Dec 2026; “index” = search-result text — both flags are preserved in the cards above where the report attached them. Code/weights status is as found on 2 Dec 2026. Confidence and caveats are carried from the report, not added.</p>
+    <p>Your flaws file: <em>The flaws of the main feature, 2026-12-02</em> — floor IoU, wall IoU, countertop and skirting analysis are quoted from its measured benchmark (36 rooms, 2026-12-01) as cited in the report.</p>
+    <p class="kicker">Built for tile_fit — Nepal / India launch • Single photo in, tiled room out, in real scale &amp; perspective</p>
+  </footer>
+</div>
+<script>
+const chips=[...document.querySelectorAll('.chip')];
+const cards=[...document.querySelectorAll('.card[data-cats]')];
+const search=document.getElementById('search');
+const count=document.getElementById('count');
+const empty=document.getElementById('empty');
+let filter='all';
+function apply(){
+  const q=(search.value||'').toLowerCase().trim();
+  let visible=0;
+  cards.forEach(c=>{
+    const cats=c.dataset.cats||'';
+    const text=(c.textContent+' '+(c.dataset.search||'')).toLowerCase();
+    const okFilter = filter==='all' || cats.includes(filter);
+    const okSearch = !q || text.includes(q);
+    const show = okFilter && okSearch;
+    c.classList.toggle('hidden', !show);
+    if(show) visible++;
+  });
+  empty.classList.toggle('hidden', visible!==0);
+  count.textContent = visible===10 && filter==='all' && !q ? 'Showing 10 papers' : `Showing ${visible} paper${visible===1?'':'s'}`;
+}
+chips.forEach(ch=>ch.addEventListener('click',()=>{
+  chips.forEach(c=>c.classList.remove('active'));
+  ch.classList.add('active');
+  filter=ch.dataset.filter;
+  apply();
+}));
+search.addEventListener('input', apply);
+</script>
+</body>
+</html>

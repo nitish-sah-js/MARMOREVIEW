@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Marble, Kind } from "../api";
-import { useOwnTile } from "../hooks/useOwnTile";
+import { defaultTileName, useOwnTile } from "../hooks/useOwnTile";
 import { ErrorNote } from "./ErrorNote";
 import { PhotoInput } from "./PhotoInput";
 
@@ -26,6 +26,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   const [width, setWidth] = useState("600");
   const [height, setHeight] = useState("600");
   const [surface, setSurface] = useState<Kind>("floor");
+  const [name, setName] = useState("");
   const { busy, error, add } = useOwnTile();
   const sizeOk = [width, height].every((v) => v.trim() !== "" && Number(v) >= MIN_MM && Number(v) <= MAX_MM);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
@@ -36,7 +37,7 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!file || !sizeOk) return;
-    const tile = await add(file, Number(width), Number(height), surface);
+    const tile = await add(file, Number(width), Number(height), surface, name);
     if (tile) onAdded(tile);
   }
 
@@ -80,6 +81,16 @@ export function OwnTileForm({ onAdded, onCancel }: Props) {
           </button>
         ))}
       </div>
+      <label>
+        Name (optional)
+        <input
+          value={name}
+          maxLength={80}
+          autoComplete="off"
+          placeholder={sizeOk ? defaultTileName(surface, Number(width), Number(height)) : "My tile"}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
       {!sizeOk && <p className="hint warn">Enter a size between {MIN_MM} and {MAX_MM} mm.</p>}
       <ErrorNote message={error} />
       <div className="row actions">

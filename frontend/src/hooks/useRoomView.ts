@@ -37,7 +37,7 @@ export interface Props {
   products: Marble[];
   initial: { product: Marble; kind: Kind };
   /** Reopen this room (from its link) instead of asking for a photo. */
-  restore?: { room: Room; layers: StoredLayer[]; skirting?: boolean } | null;
+  restore?: { room: Room; layers: StoredLayer[]; skirting?: boolean; share?: string } | null;
   onFix: (room: Room, surface: ScanSurface | undefined, kind: Kind) => void;
   /** A scan changed by the manual editor; applied to the current room. */
   scanPatch?: ScanPatch | null;
@@ -75,6 +75,14 @@ export function useRoomView(props: Props) {
   const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
   const [room, setRoom] = useState<Room | null>(restore?.room ?? null);
   const [scanning, setScanning] = useState(false);
+  // The photo is being decoded and shrunk in the browser (a 12-50 MP photo takes a moment
+  // on a phone): said at once, so the tap is seen to have done something.
+  const [preparing, setPreparing] = useState(false);
+  // The server's copy of the photo, once it has loaded: until then the stage keeps the local
+  // preview (swapped at once, a slow network showed a black frame where the photo was).
+  const [serverPhotoLoaded, setServerPhotoLoaded] = useState<string | null>(null);
+  // The photo on screen; brought back into view when the editor hands a fixed surface back.
+  const stageRef = useRef<HTMLDivElement>(null);
   const [layers, setLayers] = useState<Layers>(() => {
     if (restore) {
       // A layer whose tile is not offered for its kind (or not in this browser)
@@ -165,6 +173,15 @@ export function useRoomView(props: Props) {
   // The manual editor saved a surface into the scan.
   useEffect(() => {
     if (!scanPatch) return;
+    // Back from the editor: the page kept the editor's scroll, which on a phone left the
+    // photo mostly above the screen. Show the photo (only if it is not already in view).
+    const raf = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame : (f: () => void) => setTimeout(f, 0);
+    raf(() => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const top = stage.getBoundingClientRect().top;
+      if (top < 0 || top > window.innerHeight / 2) stage.scrollIntoView?.({ block: "start" });
+    });
     setRoom((r) => (r && r.id === scanPatch.roomId ? { ...r, scan: scanPatch.scan } : r));
     setKind(scanPatch.kind);
     // Asked to tile every side of an object, but it was saved as one surface: say why.
@@ -178,6 +195,21 @@ export function useRoomView(props: Props) {
     if (photo?.startsWith("blob:")) URL.revokeObjectURL(photo); // a reopened room's photo is the server's
   }, [photo]);
 
+  // The server's photo is shown once it has loaded (a reopened room's is the server's already).
+  const roomImage = room?.image_url ?? null;
+  useEffect(() => {
+    if (!roomImage) return;
+    let live = true;
+    preloadImage(roomImage).then(() => {
+      // a photo that fails to load is shown anyway: the browser says what is wrong with it
+      if (live) setServerPhotoLoaded(roomImage);
+    });
+    return () => {
+      live = false;
+    };
+  }, [roomImage]);
+  const stagePhoto = roomImage && (serverPhotoLoaded === roomImage || !photo) ? roomImage : photo;
+
   // The room's link in the address bar: a reload (or sending the link) reopens the room.
   useEffect(() => {
     const here = window.location.hash;
@@ -186,7 +218,8 @@ export function useRoomView(props: Props) {
         const l = layers[k];
         return l ? [{ k, p: l.product.id, t: l.target, l: l.look, e: l.edge }] : [];
       });
-      const link = roomLink(room.id, kind, stored, skirting);
+      // a shared room keeps its share token in the address: a link copied from there still opens it
+      const link = roomLink(room.id, kind, stored, skirting, restore?.room.id === room.id ? restore.share : undefined);
       // The seller's own page and the admin's are separate: do not steal their hash.
       if (here !== link && !here.startsWith("#seller") && !here.startsWith("#admin")) {
         window.history.replaceState(null, "", link);
@@ -253,12 +286,19 @@ export function useRoomView(props: Props) {
   }, [room, composeKey, skirting]); // composeKey stands for composeLayers
 
   async function onPhoto(file: File | undefined) {
-    if (!file || scanning) return;
+    if (!file || scanning || preparing) return;
     const seq = ++photoSeq.current;
     setError(null);
     setComposeError(null);
+    setPreparing(true);
     try {
-      const { blob, form } = await prepareRoomUpload(file);
+      let prepared: Awaited<ReturnType<typeof prepareRoomUpload>>;
+      try {
+        prepared = await prepareRoomUpload(file);
+      } finally {
+        if (seq === photoSeq.current) setPreparing(false);
+      }
+      const { blob, form } = prepared;
       if (seq !== photoSeq.current) return;
       setPhoto(URL.createObjectURL(blob));
       setRoom(null);
@@ -283,6 +323,7 @@ export function useRoomView(props: Props) {
     setError(null);
     setComposeError(null);
     setScanning(false);
+    setPreparing(false);
   }
 
   function pickProduct(p: Marble) {
@@ -453,7 +494,15 @@ export function useRoomView(props: Props) {
     const id = parts[key];
     return id === null ? "No tile" : productById.get(id)?.name ?? "Tile";
   }
-  const status = scanning ? "Scanning your room…" : composing && !result ? "Laying your tiles…" : null;
+  const status = preparing
+    ? "Preparing your photo…"
+    : scanning
+      ? "Scanning your room… about 15 seconds"
+      : composing && !result
+        ? "Laying your tiles…"
+        : null;
+  // A new photo cannot be chosen while one is being prepared or scanned.
+  const photoBusy = scanning || preparing;
   // In split mode with a part picked, the tray shows (and sets) that part's tile.
   function trayActive(id: string): boolean {
     if (splitting && selectedPart && splitTarget) {
@@ -483,7 +532,9 @@ export function useRoomView(props: Props) {
     partTileName,
     photo,
     pickedBox,
+    photoBusy,
     pickProduct,
+    preparing,
     redoSplit,
     removeError,
     removeLayer,
@@ -511,6 +562,8 @@ export function useRoomView(props: Props) {
     splitTarget,
     splitting,
     splitTool,
+    stagePhoto,
+    stageRef,
     startOver,
     status,
     surfacesOf,

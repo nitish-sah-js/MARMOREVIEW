@@ -1,7 +1,9 @@
 """The files, and the one place that decides who may have one.
 
 The sellers' own photos (`marbles`, `tiles`) are theirs: only the seller and the admin
-may fetch them. Everything else (a room's photo, its scan, a render, a mask) is
+may fetch them, and whoever holds a room share that names the product (the tray's
+thumbnail of a shared room: an <img> sends no header, the share's cookie it does send).
+Everything else (a room's photo, its scan, a render, a mask) is
 addressed by a random id and stays open, the way the customer's room links already
 are. A route that hands out a seller's photo without this check is a leak.
 """
@@ -43,7 +45,7 @@ def get_file(kind: str, name: str, request: Request):
             row = s.exec(select(model).where(model.image == Path(name).name)).first()
         if row is None:
             raise HTTPException(404, "not found")
-        allowed = (auth.can_see_marble(user, row, customer_sid)
+        allowed = (auth.can_see_marble(user, row, customer_sid, auth.shared_marbles(request, None))
                    if model is Marble else auth.can_see_tile(user, row))
         if not allowed:
             # 404, not 403: the answer must not confirm that the file is there.

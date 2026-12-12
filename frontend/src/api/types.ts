@@ -174,6 +174,20 @@ export interface ComposeAnswer {
   skirting?: SkirtingState;
 }
 
+/** A share of a room just made: the token its link carries (`backend/app/api/share.py`). */
+export interface ShareMade {
+  token: string;
+  room_id: string;
+  /** the products it shows: the ones named, and the tiles the room's split parts carry */
+  marble_ids: string[];
+}
+
+/** A share link opened: its room, and the products it shows there. */
+export interface OpenedShare {
+  room_id: string;
+  products: Marble[];
+}
+
 export interface AddSurfaceParams {
   kind: Kind;
   mask_id: string;

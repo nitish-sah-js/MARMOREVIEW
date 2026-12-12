@@ -1,8 +1,10 @@
 /**
- * The room's link (#room=…&kind=…&layers=…) and what it reopens with.
+ * The room's link (#room=…&share=…&kind=…&layers=…) and what it reopens with.
  *
  * A link carries the room, the kind being looked at and the layers (the tiles
- * and their look). Reopening it must not fail: the backend refuses a compose
+ * and their look). A seller's share link carries a token too (`share=`): it lets
+ * whoever opens it see the products laid on that room, and nothing else
+ * (`backend/app/api/share.py`). Reopening it must not fail: the backend refuses a compose
  * whose product is not offered for the surface ("X is not offered for wall"),
  * so the kind is settled first and only products that offer it are considered.
  */
@@ -26,26 +28,50 @@ export interface RoomLink {
   /** The skirting is on, unless the link says `&skirting=off` (any other value, or none: on).
    *  Optional so a link built by hand (a test's) stands; `parseRoomLink` always says. */
   skirting?: boolean;
+  /** The share token of a seller's share link (absent: an ordinary room link). */
+  share?: string;
 }
+
+/** What a share token looks like (`secrets.token_urlsafe(32)` on the server). A link whose
+ *  `share=` is anything else is read as an ordinary room link: like a token nobody issued. */
+const SHARE_TOKEN = /^[A-Za-z0-9_-]{20,100}$/;
 
 /** The room's link: the room and its layers, so a reload (or the link) reopens it.
- *  The skirting is written only when it is off, so a link with it on is what it always was. */
-export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[], skirting = true): string {
+ *  The skirting is written only when it is off, and the share token only when there is
+ *  one, so a link with neither is what it always was. */
+export function roomLink(roomId: string, kind: Kind, layers: StoredLayer[], skirting = true, share?: string): string {
+  const token = share ? `&share=${share}` : "";
   const off = skirting ? "" : "&skirting=off";
-  return `#room=${roomId}&kind=${kind}${off}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
+  return `#room=${roomId}${token}&kind=${kind}${off}&layers=${encodeURIComponent(JSON.stringify(layers))}`;
 }
 
+const ROOM_LINK = /^#room=([0-9a-f]{16})(?:&share=([^&]*))?(?:&kind=(floor|wall|countertop))?(?:&skirting=([^&]*))?(?:&layers=(.*))?$/;
+
 export function parseRoomLink(hash: string): (RoomLink & { skirting: boolean }) | null {
-  const m = hash.match(/^#room=([0-9a-f]{16})(?:&kind=(floor|wall|countertop))?(?:&skirting=([^&]*))?(?:&layers=(.*))?$/);
+  const m = hash.match(ROOM_LINK);
   if (!m) return null;
-  const kind = (m[2] as Kind | undefined) ?? null;
-  const skirting = m[3] !== "off";
+  const kind = (m[3] as Kind | undefined) ?? null;
+  const skirting = m[4] !== "off";
+  const share = m[2] && SHARE_TOKEN.test(m[2]) ? { share: m[2] } : {}; // an ordinary link has no `share` key at all
   try {
-    const layers = m[4] ? (JSON.parse(decodeURIComponent(m[4])) as StoredLayer[]) : [];
-    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [], skirting };
+    const layers = m[5] ? (JSON.parse(decodeURIComponent(m[5])) as StoredLayer[]) : [];
+    return { id: m[1], kind, layers: Array.isArray(layers) ? layers : [], skirting, ...share };
   } catch {
-    return { id: m[1], kind, layers: [], skirting };
+    return { id: m[1], kind, layers: [], skirting, ...share };
   }
+}
+
+/** The kinds in the order a room's layers are kept in its link. */
+const LINK_ORDER: Kind[] = ["floor", "wall", "countertop"];
+
+/** A room view's layers (one per kind) as its link keeps them. */
+export function storedLayers(
+  layers: Partial<Record<Kind, { product: { id: string }; target: "all" | string; look: Look; edge?: EdgeSettings }>>,
+): StoredLayer[] {
+  return LINK_ORDER.flatMap((k) => {
+    const l = layers[k];
+    return l ? [{ k, p: l.product.id, t: l.target, l: l.look, e: l.edge }] : [];
+  });
 }
 
 /**

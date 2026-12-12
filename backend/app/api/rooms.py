@@ -96,6 +96,7 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
     for key in body.parts:
         if not partition.valid_key(key, len(body.lines)):
             raise HTTPException(400, f"part {key!r} does not match the {len(body.lines)} line(s)")
+    customer_sid, shared = auth.customer_session_id(request), auth.shared_marbles(request, room_id)
     with scan.room_lock(room_id):  # load-modify-save
         room_scan = scan.load_scan(room_id)
         surf = next((x for x in room_scan.surfaces if x.id == surface_id), None) if room_scan else None
@@ -106,8 +107,9 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
         for key, marble_id in body.parts.items():
             if marble_id is None:
                 continue
-            # a part may only be tiled with a product the caller may see
-            m = auth.owned_marble(user, marble_id, auth.customer_session_id(request))
+            # a part may only be tiled with a product the caller may see (a share of
+            # this room counts)
+            m = auth.owned_marble(user, marble_id, customer_sid, shared)
             if PRODUCT_SURFACE[surf.kind] not in set(m.surfaces.split(",")):
                 raise HTTPException(400, f"{m.name} is not offered for {surf.label.lower()}")
         surf.splits = [list(map(float, ln)) for ln in body.lines]

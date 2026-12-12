@@ -26,6 +26,7 @@ import time
 import cv2
 import numpy as np
 
+from . import config
 from .depth import RoomGeometry
 from .geometry import intrinsics
 from .labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
@@ -35,6 +36,12 @@ from .objects import MAX_REFINED, _dilate, _erode, _grabcut, band_px
 log = logging.getLogger("marble")
 
 SEAM_BAND_PX = 24  # near a seam the planes decide; elsewhere the labels decide
+# With MARBLE_SEAM_ENDS a plane's own pixels are looked for along the line across a seam: this far
+# along it (that line is oblique to the seam in the photo, so SEAM_BAND_PX from the plane's support
+# is more than SEAM_BAND_PX along it: at that reach a ceiling lost the last rows of its seam with a
+# wall), and this far beside it (a support's outline is the depth grid's, a few px ragged).
+ACROSS_REACH_PX = 2 * SEAM_BAND_PX
+ACROSS_SIDE_PX = 2
 SAFETY_PX = 1  # surfaces shrink this far away from (refined) OBJECT outlines...
 EDGE_SIGMA = 0.7  # ...beyond which a 1 px soft edge smooths the outline's pixel steps
 COARSE_SAFETY_PX = 2  # ...and this far away from countertops (label resolution)
@@ -55,6 +62,10 @@ SLIVER_AREA_FRAC = 2e-4  # ...islands up to this fraction of the image, mostly b
 GATE_TOL_FRAC = SUPPORT_TOL_FRAC  # full alpha within max(this, the plane's band) of the plane...
 GATE_RAMP = 1 / 3  # ...falling smoothly to 0 over a further third of that (4 % by default)
 GATE_MAX_RES = 1.0  # residuals are clipped here; also the residual of "no evidence"
+# Beside a pilaster (`ScanPlane.proud`) its wall takes what the walls left of the wall-labelled
+# pixels this close to it: the step between the pilaster's face and the wall next to it is a
+# few pixels of depth between the two planes, on neither, and showed as a hairline of photo.
+PROUD_CLOSE_PX = 6
 GATE_MIN_VALID = 0.5  # an invalid point is filled from its 3x3 neighbours if this many are valid
 GATE_CLEAR = 3.0  # a removed region reaching this many tolerances off the plane is an object:
 # its outline is snapped to the photo
@@ -264,6 +275,85 @@ def _near(mask: np.ndarray) -> np.ndarray:
     return cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 3) <= SEAM_BAND_PX
 
 
+def _support_across(own: np.ndarray, ys: np.ndarray, xs: np.ndarray, p: ScanPlane, across: np.ndarray,
+                    K: np.ndarray) -> np.ndarray:
+    """Per pixel (ys, xs): whether `own` has a pixel within ACROSS_REACH_PX of it along the image
+    of `across`, a direction in `p`'s plane, taken at the point where the pixel's ray meets
+    that plane (either way along it). A pixel whose ray does not meet the plane has none; one
+    where the direction points along the ray cannot be judged and counts as having it."""
+    h, w = own.shape
+    f, cx, cy = K[0, 0], K[0, 2], K[1, 2]
+    rays = np.stack([(xs - cx) / f, (ys - cy) / f, np.ones(len(xs))], 1)
+    cos = rays @ p.normal
+    hit = cos > _MIN_COS
+    X = rays * (p.distance / np.where(hit, cos, 1.0))[:, None]
+    X2 = X + (0.01 * X[:, 2])[:, None] * across[None, :]
+    ok = hit & (X2[:, 2] > 1e-6)
+    z2 = np.where(ok, X2[:, 2], 1.0)
+    dx, dy = f * X2[:, 0] / z2 + cx - xs, f * X2[:, 1] / z2 + cy - ys
+    length = np.hypot(dx, dy)
+    flat = ok & (length < 1e-3)  # the direction is along the ray: no line in the photo
+    ok &= ~flat
+    dx, dy = dx / np.maximum(length, 1e-3), dy / np.maximum(length, 1e-3)
+    found = flat.copy()
+    for k in range(1, ACROSS_REACH_PX + 1):
+        for sign in (1, -1):
+            x = np.rint(xs + sign * k * dx).astype(np.int64)
+            y = np.rint(ys + sign * k * dy).astype(np.int64)
+            inside = ok & (x >= 0) & (x < w) & (y >= 0) & (y < h)
+            found[inside] |= own[y[inside], x[inside]]
+    return found
+
+
+def _across_seams(shell: list[ScanPlane], eligible: list[np.ndarray], labels: np.ndarray,
+                  K: np.ndarray) -> list[np.ndarray]:
+    """`eligible` with every plane held to its own extent at a seam (MARBLE_SEAM_ENDS).
+
+    Near a seam the planes decide who owns a pixel, so that the seam is their straight line
+    and not the labels' outline; but a plane is infinite and a surface is not. A plane may
+    take a pixel labelled another kind only where its own support lies **across the seam**
+    from that pixel: along the direction in its own plane at right angles to the line where
+    it meets the plane that kind's label belongs to (up a wall from the floor's line, out
+    over the floor from a wall's line). Beside a surface's end there is none: the floor seen
+    through a doorway, a few cm behind the wall's plane, is hit "through" the wall first and
+    passes its depth gate (99b6d728df2044fc: a tab of wall tile 25 px along the floor at each
+    wall end). Pixels of the plane's own kind, of no shell kind, or where no plane of the
+    label's kind is eligible are as before; so are parallel planes, which have no seam, and
+    every seam with the ceiling: it is never tiled, and the label model calls a concrete beam
+    along a wall's top "ceiling" 25 px deep (a9cb3d3b: held to its extent there, the wall lost
+    the beam a person had kept on it)."""
+    side = 2 * ACROSS_SIDE_PX + 1
+    out = []
+    for i, p in enumerate(shell):
+        keep = eligible[i].copy()
+        if p.kind == "ceiling":
+            out.append(keep)
+            continue
+        own = cv2.dilate(p.support.astype(np.uint8), np.ones((side, side), np.uint8)).astype(bool)
+        for kind, code in SHELL_CODES.items():
+            if kind == p.kind or kind == "ceiling":
+                continue
+            ys, xs = np.nonzero(eligible[i] & (labels == code))
+            if not len(ys):
+                continue
+            judged = np.zeros(len(ys), bool)
+            found = np.zeros(len(ys), bool)
+            for j, q in enumerate(shell):
+                if q.kind != kind:
+                    continue
+                at = eligible[j][ys, xs]
+                seam = np.cross(p.normal, q.normal)
+                norm = float(np.linalg.norm(seam))
+                if not at.any() or norm < 1e-3:
+                    continue
+                across = np.cross(seam / norm, p.normal)
+                found[at] |= _support_across(own, ys[at], xs[at], p, across, K)
+                judged |= at
+            keep[ys[judged & ~found], xs[judged & ~found]] = False
+        out.append(keep)
+    return out
+
+
 def _ownership(planes: list[ScanPlane], eligible: list[np.ndarray], K: np.ndarray,
                farthest: bool = False) -> list[np.ndarray]:
     """Per plane, the fraction of each pixel whose ray hits it first (or last, with
@@ -345,7 +435,11 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
     def gated(p: ScanPlane, a: np.ndarray) -> np.ndarray:
         if geo is None or p.kind == "ceiling" or not a.any():
             return a
-        return a * depth_gate(image_bgr, geo, p, a > 0, sampler)
+        if p.proud is None:
+            return a * depth_gate(image_bgr, geo, p, a > 0, sampler)
+        # A pilaster stands off its wall's plane: its points are no evidence against the
+        # wall, neither on it nor on the wall beside it (the residual is interpolated).
+        return a * np.maximum(depth_gate(image_bgr, geo, p, (a > 0) & ~p.proud, sampler), p.proud)
 
     shell = [p for p in planes if p.kind in SHELL_CODES]
     if shell:
@@ -366,6 +460,8 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
                 if kind != p.kind:
                     ok &= ~orphan[kind]
             eligible.append(ok)
+        if config.seam_ends_enabled():
+            eligible = _across_seams(shell, eligible, labels, K)
         if geo is not None:
             # A pixel whose point lies on another eligible plane and not on this one is
             # that plane's: a plane in front would take it, then lose it to its gate.
@@ -375,8 +471,9 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
                 if p.kind == "ceiling" or not e.any():
                     on.append(e)
                 else:
-                    res = _owned_residual(geo, _residual(geo, p), e, sampler)
-                    on.append(e & (res < (1 + GATE_RAMP) * _gate_tol(p)))
+                    proud = p.proud if p.proud is not None else np.zeros(e.shape, bool)
+                    res = _owned_residual(geo, _residual(geo, p), e & ~proud, sampler)
+                    on.append(e & ((res < (1 + GATE_RAMP) * _gate_tol(p)) | proud))
             for i in range(len(shell)):
                 others = [o for j, o in enumerate(on) if j != i]
                 if others:
@@ -391,6 +488,13 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
         cut = 1.0 - obj
         for p, a in zip(shell, _ownership(shell, eligible, K)):
             out[p.id] = gated(p, a * cut)
+        for p in shell:
+            if p.proud is not None and geo is not None:
+                side = 2 * PROUD_CLOSE_PX + 1
+                beside = cv2.dilate(p.proud.astype(np.uint8), np.ones((side, side), np.uint8)).astype(bool)
+                beside &= labels == SHELL_CODES[p.kind]
+                left = np.clip(1.0 - np.sum([out[q.id] for q in shell], axis=0), 0.0, 1.0)
+                out[p.id] = out[p.id] + np.where(beside, left * cut, 0.0).astype(np.float32)
         if refine:
             for p in shell:
                 out[p.id] = remove_slivers(out[p.id], labels)

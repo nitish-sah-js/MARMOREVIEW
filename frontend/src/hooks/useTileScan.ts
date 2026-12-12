@@ -4,12 +4,14 @@
  * renders what this hands it.
  *
  * The server finds the tile on a small copy of the photo (1600 px); the original travels
- * with the upload, and the server cuts the tile from it at full resolution.
+ * with the upload (shrunk to the server's own 4096 px, `lib/image.shrinkForUpload`), and the
+ * server cuts the tile from it.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../api";
-import { downscaleImage } from "../lib/image";
+import { downscaleImage, UnreadablePhotoError } from "../lib/image";
+import { isTyping } from "../lib/keys";
 import { type Corners, WHOLE_PHOTO } from "../lib/tileOutline";
 
 /** What the scan gives the form. `corners` null: the photo is used as it is. */
@@ -32,7 +34,8 @@ export interface TileScan {
   openCamera: () => void;
   /** A photo from the scanner (the shutter, or its own chooser): always ends on the corners. */
   choose: (file: File) => Promise<void>;
-  /** A photo picked in the form: opens the corners only when a tile was found in it. */
+  /** A photo picked in the form: opens the corners only when a tile was found in it, and
+   *  only asks (`waiting`) when the seller is typing in a field meanwhile. */
   offer: (file: File) => Promise<void>;
   /** The shutter: `take` makes the photo; cancelling meanwhile drops it, a failure is said. */
   shoot: (take: () => Promise<File>) => Promise<void>;
@@ -41,6 +44,20 @@ export interface TileScan {
   confirm: () => Promise<void>;
   asItIs: () => void;
   close: () => void;
+}
+
+/** The scan as the form sees it too: what it says while a picked photo is looked at. */
+export interface TileScanFlow extends TileScan {
+  /** A photo picked in the form is being looked at for a tile (the form says so). */
+  looking: boolean;
+  /** A tile was found while the seller was typing: the form asks before the corners open. */
+  waiting: boolean;
+  /** Why the photo picked in the form cannot be used (it cannot be opened here). */
+  offerError: string | null;
+  /** The seller wants to see the tile that was found: the corners open. */
+  review: () => void;
+  /** The seller keeps the photo as it is: the tile that was found is forgotten. */
+  dismiss: () => void;
 }
 
 /** The size of the copy the server looks at (its own limit for finding the tile). */
@@ -71,13 +88,16 @@ function isWholePhoto(c: Corners): boolean {
   return c.every(([x, y], i) => Math.abs(x - WHOLE_PHOTO[i][0]) < 1e-6 && Math.abs(y - WHOLE_PHOTO[i][1]) < 1e-6);
 }
 
-export function useTileScan(onDone: (r: ScanResult) => void): TileScan {
+export function useTileScan(onDone: (r: ScanResult) => void): TileScanFlow {
   const [step, setStep] = useState<TileScan["step"]>("closed");
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [corners, setCorners] = useState<Corners>(WHOLE_PHOTO);
   const [found, setFound] = useState(false);
   const [sharp, setSharp] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [looking, setLooking] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [offerError, setOfferError] = useState<string | null>(null);
   const file = useRef<File | null>(null);
   const small = useRef<Blob | null>(null);
   const aspect = useRef<number | null>(null);
@@ -103,6 +123,9 @@ export function useTileScan(onDone: (r: ScanResult) => void): TileScan {
     asked.current++;
     setStep("closed");
     setError(null);
+    setLooking(false);
+    setWaiting(false);
+    setOfferError(null);
     showPhoto(null);
   }, [showPhoto]);
 
@@ -133,6 +156,12 @@ export function useTileScan(onDone: (r: ScanResult) => void): TileScan {
         aspect.current = answer.aspect;
       } catch (e) {
         if (n !== asked.current) return;
+        if (e instanceof UnreadablePhotoError) {
+          // nothing to drag corners on: back to the camera and the choosers, with the reason
+          setError(e.message);
+          setStep("camera");
+          return;
+        }
         // the seller can still drag the corners, or use the photo as it is
         small.current = f;
         showPhoto(f);
@@ -150,9 +179,14 @@ export function useTileScan(onDone: (r: ScanResult) => void): TileScan {
   const offer = useCallback(
     async (f: File) => {
       const n = ++asked.current;
+      setLooking(true);
+      setWaiting(false);
+      setOfferError(null);
       try {
         const { copy, answer } = await find(f);
-        if (n !== asked.current || !answer.found) return;
+        if (n !== asked.current) return;
+        setLooking(false);
+        if (!answer.found) return;
         file.current = f;
         small.current = copy;
         showPhoto(copy);
@@ -161,9 +195,15 @@ export function useTileScan(onDone: (r: ScanResult) => void): TileScan {
         setSharp(answer.sharp);
         aspect.current = answer.aspect;
         setError(null);
-        setStep("adjust");
-      } catch {
-        // nothing changes: the photo is uploaded as it is, as before the scanner existed
+        // a full-screen editor over a field being typed in is a surprise: ask in the form first
+        if (isTyping(document.activeElement)) setWaiting(true);
+        else setStep("adjust");
+      } catch (e) {
+        if (n !== asked.current) return;
+        setLooking(false);
+        // a photo this browser cannot open is said; any other failure changes nothing (the
+        // photo is uploaded as it is, as before the scanner existed)
+        if (e instanceof UnreadablePhotoError) setOfferError(e.message);
       }
     },
     [find, showPhoto],
@@ -226,6 +266,17 @@ export function useTileScan(onDone: (r: ScanResult) => void): TileScan {
     found,
     sharp,
     error,
+    looking,
+    waiting,
+    offerError,
+    review: () => {
+      setWaiting(false);
+      setStep("adjust");
+    },
+    dismiss: () => {
+      setWaiting(false);
+      showPhoto(null);
+    },
     openCamera: () => {
       setError(null);
       setStep("camera");

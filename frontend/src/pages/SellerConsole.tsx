@@ -4,7 +4,7 @@ import { ProfilePanel } from "../components/ProfilePanel";
 import { tileLink } from "../lib/restore";
 import { EDGE_PROFILES } from "../lib/edgeProfiles";
 import { DeleteCross } from "../components/DeleteCross";
-import { useSellerConsole, SURFACES, OVERHANG_PRESETS, MIN_THICKNESS_MM, MAX_THICKNESS_MM, MIN_OVERHANG_MM, MAX_OVERHANG_MM, MM_INPUT_STEP, THICKNESS_PRESETS, FILTERS, type Props } from "../hooks/useSellerConsole";
+import { cardId, useSellerConsole, SURFACES, MIN_SIDE_MM, MAX_SIDE_MM, OVERHANG_PRESETS, MIN_THICKNESS_MM, MAX_THICKNESS_MM, MIN_OVERHANG_MM, MAX_OVERHANG_MM, MM_INPUT_STEP, THICKNESS_PRESETS, FILTERS, type Props } from "../hooks/useSellerConsole";
 import { ErrorNote } from "../components/ErrorNote";
 import { PhotoInput } from "../components/PhotoInput";
 import { TileScanner } from "../components/TileScanner";
@@ -20,7 +20,9 @@ export function SellerConsole(props: Props) {
     error,
     filter,
     finish,
+    formRef,
     height,
+    heightText,
     hint,
     history,
     marbles,
@@ -35,6 +37,7 @@ export function SellerConsole(props: Props) {
     removeHistory,
     removeTile,
     resetForm,
+    saved,
     saveEdit,
     saveProduct,
     saveToLibrary,
@@ -45,18 +48,20 @@ export function SellerConsole(props: Props) {
     blurNote,
     setFilter,
     setFinish,
-    setHeight,
+    setHeightText,
     setName,
     setOverhangMm,
     setOverhangText,
     setProfile,
     setThicknessMm,
     setThicknessText,
-    setWidth,
+    setWidthText,
     showHistory,
+    showSaved,
     shownImage,
     shownMarbles,
     shownTiles,
+    sideNote,
     startEdit,
     startEditProduct,
     startPublish,
@@ -70,11 +75,13 @@ export function SellerConsole(props: Props) {
     toggleHistory,
     toggleSurface,
     width,
+    widthText,
   } = useSellerConsole(props);
 
   return (
     <div className="shop">
       <form
+        ref={formRef}
         className="panel shop-form"
         onSubmit={mode === "edit" ? saveEdit : mode === "publish" ? publishSaved : mode === "product" ? saveProduct : publish}
       >
@@ -85,8 +92,8 @@ export function SellerConsole(props: Props) {
             // a scanned tile is shown at the size typed: what the server will store
             <img
               src={shownImage}
-              alt="Selected marble"
-              style={scanned ? { aspectRatio: `${width} / ${height}`, objectFit: "fill" } : undefined}
+              alt="Selected tile"
+              style={scanned && width && height ? { aspectRatio: `${width} / ${height}`, objectFit: "fill" } : undefined}
             />
           ) : (
             <span>Choose slab photo</span>
@@ -94,6 +101,23 @@ export function SellerConsole(props: Props) {
           {/* named on the input too: once a photo is shown, the label's own text is gone */}
           <PhotoInput aria-label="Choose slab photo" onFile={(chosen) => pickFile(chosen ?? null)} disabled={mode === "publish"} />
         </label>
+        {scan.looking && (
+          <p className="hint scan-status" role="status">
+            Looking for the tile in the photo…
+          </p>
+        )}
+        {scan.waiting && (
+          <div className="scan-offer" role="status">
+            <span>We found the tile in the photo.</span>
+            <button type="button" className="small" onClick={scan.review}>
+              Check its corners
+            </button>
+            <button type="button" className="ghost small" onClick={scan.dismiss}>
+              Keep the whole photo
+            </button>
+          </div>
+        )}
+        <ErrorNote message={scan.offerError} />
         {mode !== "publish" && (
           <button type="button" className="ghost small" onClick={scan.openCamera}>
             Scan with the camera
@@ -106,13 +130,16 @@ export function SellerConsole(props: Props) {
         <div className="row">
           <label>
             Width (mm)
-            <input type="number" min={50} max={5000} value={width} onChange={(e) => setWidth(Number(e.target.value))} />
+            <input type="number" inputMode="numeric" min={MIN_SIDE_MM} max={MAX_SIDE_MM} value={widthText}
+              onChange={(e) => setWidthText(e.target.value)} />
           </label>
           <label>
             Height (mm)
-            <input type="number" min={50} max={5000} value={height} onChange={(e) => setHeight(Number(e.target.value))} />
+            <input type="number" inputMode="numeric" min={MIN_SIDE_MM} max={MAX_SIDE_MM} value={heightText}
+              onChange={(e) => setHeightText(e.target.value)} />
           </label>
         </div>
+        {sideNote && <p className="hint warn">{sideNote}</p>}
         {sizeNote && <p className="hint warn">{sizeNote}</p>}
         {blurNote && <p className="hint warn">{blurNote}</p>}
         <label>
@@ -157,6 +184,7 @@ export function SellerConsole(props: Props) {
                 <input
                   id="slab-thickness"
                   type="number"
+                  inputMode="decimal"
                   min={MIN_THICKNESS_MM}
                   max={MAX_THICKNESS_MM}
                   step={MM_INPUT_STEP}
@@ -207,6 +235,7 @@ export function SellerConsole(props: Props) {
                 <input
                   id="slab-overhang"
                   type="number"
+                  inputMode="decimal"
                   min={MIN_OVERHANG_MM}
                   max={MAX_OVERHANG_MM}
                   step={MM_INPUT_STEP}
@@ -272,16 +301,17 @@ export function SellerConsole(props: Props) {
             </button>
           </div>
         )}
+        {saved && (
+          <p className="saved-note" role="status">
+            <span>{saved.text}</span>
+            <button type="button" className="ghost small" onClick={showSaved}>
+              Show it
+            </button>
+          </p>
+        )}
       </form>
 
       <div className="shop-side">
-        <section className="panel">
-          <div className="section-head">
-            <h2>Your account</h2>
-          </div>
-          <ProfilePanel />
-        </section>
-
         <section className="panel">
           <div className="section-head">
             <h2>Section</h2>
@@ -297,37 +327,6 @@ export function SellerConsole(props: Props) {
         </section>
 
         <section className="panel">
-          <div className="section-head">
-            <h2>History</h2>
-            <button className="ghost small" onClick={toggleHistory}>
-              {showHistory ? "Hide history" : "Show history"}
-            </button>
-          </div>
-          <p className="hint">What the shop changed on its photos, newest first.</p>
-          {showHistory && (
-            <>
-              {history.length === 0 && <p className="hint">Nothing yet.</p>}
-              <ul className="history">
-                {history.map((h) => (
-                  <li key={h.id}>
-                    {h.image_url ? (
-                      <img src={h.image_url} alt="" />
-                    ) : (
-                      <span className="history-mark" aria-hidden="true" />
-                    )}
-                    <div>
-                      <strong>{h.what}</strong>
-                      <span className="hint">{new Date(h.at).toLocaleString()}</span>
-                    </div>
-                    <DeleteCross label={`Delete the history line: ${h.what}`} onClick={() => void removeHistory(h)} />
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </section>
-
-        <section className="panel">
           <h2>My tiles ({filter === "all" ? tiles.length : `${shownTiles.length} of ${tiles.length}`})</h2>
           <p className="hint">Kept here for the shop: publish one to the catalog when you want the customers to see it.</p>
           {shownTiles.length === 0 && <p className="hint">No saved tiles here.</p>}
@@ -335,9 +334,9 @@ export function SellerConsole(props: Props) {
             {shownTiles.map((t) => {
               const edge = edgeSummary(t);
               return (
-                <figure key={t.id} className="card">
+                <figure key={t.id} id={cardId("tiles", t.id)} tabIndex={-1} className="card">
                   <DeleteCross label={`Forget ${t.name}`} onClick={() => void removeTile(t)} />
-                  <img src={t.image_url} alt={t.name} />
+                  <img src={t.image_url} alt={t.name} loading="lazy" decoding="async" />
                   <figcaption>
                     <strong>{t.name}</strong>
                     <span>
@@ -362,14 +361,14 @@ export function SellerConsole(props: Props) {
 
         <section className="panel">
           <h2>Catalog ({filter === "all" ? marbles.length : `${shownMarbles.length} of ${marbles.length}`})</h2>
-          {shownMarbles.length === 0 && <p className="hint">No marbles here.</p>}
+          {shownMarbles.length === 0 && <p className="hint">No tiles in the catalog here.</p>}
           <div className="catalog">
             {shownMarbles.map((m) => {
               const edge = edgeSummary(m);
               return (
-                <figure key={m.id} className="card">
+                <figure key={m.id} id={cardId("catalog", m.id)} tabIndex={-1} className="card">
                   <DeleteCross label={`Delete ${m.name}`} onClick={() => void remove(m)} />
-                  <img src={m.image_url} alt={m.name} />
+                  <img src={m.image_url} alt={m.name} loading="lazy" decoding="async" />
                   <figcaption>
                     <strong>{m.name}</strong>
                     <span>
@@ -395,6 +394,45 @@ export function SellerConsole(props: Props) {
             })}
           </div>
         </section>
+
+        <section className="panel">
+          <div className="section-head">
+            <h2>History</h2>
+            <button className="ghost small" onClick={toggleHistory}>
+              {showHistory ? "Hide history" : "Show history"}
+            </button>
+          </div>
+          <p className="hint">What the shop changed on its photos, newest first.</p>
+          {showHistory && (
+            <>
+              {history.length === 0 && <p className="hint">Nothing yet.</p>}
+              <ul className="history">
+                {history.map((h) => (
+                  <li key={h.id}>
+                    {h.image_url ? (
+                      <img src={h.image_url} alt="" loading="lazy" decoding="async" />
+                    ) : (
+                      <span className="history-mark" aria-hidden="true" />
+                    )}
+                    <div>
+                      <strong>{h.what}</strong>
+                      <span className="hint">{new Date(h.at).toLocaleString()}</span>
+                    </div>
+                    <DeleteCross label={`Delete the history line: ${h.what}`} onClick={() => void removeHistory(h)} />
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
+
+        {/* folded: on a phone it sat between the form and the lists, password fields and all */}
+        <details className="panel account-panel">
+          <summary>
+            <h2>Your account</h2>
+          </summary>
+          <ProfilePanel />
+        </details>
       </div>
       <TileScanner scan={scan} />
     </div>

@@ -40,6 +40,35 @@ def _frozen(tmp_path, kitchen):
     return root
 
 
+def test_fresh_depth_scans_with_the_depth_models_points_not_the_frozen_ones(tmp_path, kitchen, monkeypatch):
+    """`--fresh-depth`: the room's depth is estimated again by today's depth model (a model
+    swap is judged on its own points), without a focal, as an upload without EXIF."""
+    from app.pipeline import depth
+
+    s, geo, result = kitchen
+    root = _frozen(tmp_path, kitchen)
+    asked, seen = [], []
+
+    class Est:
+        name = "fake"
+
+        def estimate(self, photo, focal_px=None):
+            asked.append(focal_px)
+            return dataclasses.replace(geo, focal_px=123.0)
+
+    monkeypatch.setattr(depth, "get_estimator", lambda: Est())
+
+    def scan_fn(rid, photo, g):
+        seen.append(g.focal_px)
+        return result, s.labels
+
+    report = bench.run(root, scan_fn=scan_fn, log=lambda m: None, fresh_depth=True)
+    assert asked == [None] and seen == [123.0]
+    assert report["depth"] == "fake" and not report["failed"]
+    stored = bench.run(root, scan_fn=scan_fn, log=lambda m: None)
+    assert stored["depth"] == "stored" and seen[-1] == geo.focal_px
+
+
 def _masks(h=100, w=80):
     return {k: np.zeros((h, w), bool) for k in bench.KINDS}
 

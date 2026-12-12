@@ -2,12 +2,11 @@
 
 An ADE20K semantic model gives class probabilities per pixel; the 150 classes are
 folded into the few codes the room scan needs (probabilities summed per code, then the
-argmax over codes). Three models are supported (`MARBLE_LABEL_MODEL`,
-by checkpoint id): OneFormer Swin-L (default), Mask2Former Swin-L and SegFormer-B5.
+argmax over codes). Two model families are supported (`MARBLE_LABEL_MODEL`, by
+checkpoint id): OneFormer Swin-L (default) and Mask2Former Swin-L.
 Optional: without a model the caller falls back to the classical path (`get_labeler()`
-returns None); if the chosen model fails to load or run, SegFormer is tried instead -
-unless the licence lock `MARBLE_LABEL_FALLBACK=off` is set (SegFormer is non-commercial):
-then SegFormer is never loaded and a failed model means no labeller.
+returns None). A model that fails to load or run means no labeller: nothing else is
+tried (the old fallback, SegFormer-B5, was non-commercial and has been removed).
 """
 from __future__ import annotations
 
@@ -19,13 +18,10 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from . import config
-
 log = logging.getLogger(__name__)
 
 OTHER, FLOOR, WALL, CEILING, COUNTERTOP, OBJECT = 0, 1, 2, 3, 4, 5
 
-SEGFORMER_ID = "nvidia/segformer-b5-finetuned-ade-640-640"
 MASK2FORMER_ID = "facebook/mask2former-swin-large-ade-semantic"
 ONEFORMER_ID = "shi-labs/oneformer_ade20k_swin_large"
 LABEL_MODEL_ID = os.environ.get("MARBLE_LABEL_MODEL", ONEFORMER_ID)
@@ -60,6 +56,9 @@ FIXTURE_NAMES = frozenset({
     "flowerpot", "vase", "bottle", "towel", "television receiver", "television", "screen",
     "monitor", "computer", "lamp", "fan", "radiator", "bidet", "urinal",
 })
+# What the model calls a pillar. One that is a flat piece of a wall (a pilaster) is that wall
+# (`layout.join_pilasters`); a free-standing column stays an object.
+COLUMN_NAMES = frozenset({"column", "pillar"})
 _MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _STD = np.array([0.229, 0.224, 0.225], np.float32)
 
@@ -89,20 +88,24 @@ class ClassHints:
     """What the label model said about the objects, per pixel (`class_hints`):
     `classes` the model's class id, `worktop_like` the classes a worktop the
     labeller did not name is called (shelf, cabinet...), `fixtures` the ones that
-    are never a worktop (sink, toilet, stove...)."""
+    are never a worktop (sink, toilet, stove...), `columns` the ones called a column or
+    pillar (None when the maker of the hints did not say: then no pilaster is looked for)."""
 
     classes: np.ndarray  # uint8 (h, w): the model's class id per pixel
     worktop_like: np.ndarray  # bool (h, w)
     fixtures: np.ndarray  # bool (h, w)
+    columns: np.ndarray | None = None  # bool (h, w)
 
 
 def class_hints(classes: np.ndarray, id2label: dict[int, str]) -> ClassHints:
-    """The worktop-like and fixture pixels of a class map."""
+    """The worktop-like, fixture and column pixels of a class map."""
     lut_w = np.zeros(256, bool)
     lut_f = np.zeros(256, bool)
+    lut_c = np.zeros(256, bool)
     lut_w[class_ids(id2label, WORKTOP_LIKE_NAMES)] = True
     lut_f[class_ids(id2label, FIXTURE_NAMES)] = True
-    return ClassHints(classes, lut_w[classes], lut_f[classes])
+    lut_c[class_ids(id2label, COLUMN_NAMES)] = True
+    return ClassHints(classes, lut_w[classes], lut_f[classes], lut_c[classes])
 
 
 def semantic_scores(class_logits, mask_logits):
@@ -173,7 +176,7 @@ def code_scores(probs, lut: np.ndarray, rule: str = "sum"):
     summed over the classes `lut` folds into each code. An object split between
     "box" and "cabinet" thus still beats a slightly stronger single "wall".
 
-    With "top1" (a per-pixel model like SegFormer) the best class decides instead:
+    With "top1" the best class decides instead:
     the code it maps to gets its probability, the others get nothing.
     """
     import torch
@@ -335,20 +338,6 @@ class _Labeler:
         return codes.astype(np.uint8), class_hints(classes, self.id2label)
 
 
-class SegformerLabeler(_Labeler):
-    """SegFormer-B5: per-pixel class logits at 1/4 of the input size."""
-
-    name = "segformer"
-
-    def _load(self, model_id: str, dtype):
-        from transformers import SegformerForSemanticSegmentation
-
-        return SegformerForSemanticSegmentation.from_pretrained(model_id, dtype=dtype)
-
-    def _scores(self, x):
-        return self.model(pixel_values=x).logits.float().softmax(1)
-
-
 class Mask2FormerLabeler(_Labeler):
     """Mask2Former: class x mask probabilities of its queries, at 1/4 of the input size."""
 
@@ -403,14 +392,15 @@ class OneFormerLabeler(_Labeler):
 
 
 def labeler_class(model_id: str) -> type[_Labeler]:
-    """Labeller class for a checkpoint id (anything not Mask2Former or OneFormer is
-    taken as a SegFormer ADE20K checkpoint)."""
+    """Labeller class for a checkpoint id, by the family its name contains; a
+    ValueError for any other id."""
     key = model_id.lower()
     if "mask2former" in key:
         return Mask2FormerLabeler
     if "oneformer" in key:
         return OneFormerLabeler
-    return SegformerLabeler
+    raise ValueError(f"label model {model_id!r} is not a OneFormer or Mask2Former checkpoint "
+                     "(its id or folder name must contain the family's name)")
 
 
 _labeler = None
@@ -426,31 +416,12 @@ def _working(lab: _Labeler) -> _Labeler:
 
 
 def _load_labeler(model_id: str) -> _Labeler | None:
-    """The model of `model_id`; if it fails to load or run, SegFormer-B5; None if
-    neither works. With the licence lock (`MARBLE_LABEL_FALLBACK=off`) SegFormer, the
-    non-commercial model, is never loaded: not as the fallback, and not when the chosen
-    id is one (any id that is not Mask2Former or OneFormer is taken as SegFormer)."""
-    cls = labeler_class(model_id)
-    locked = not config.label_fallback_enabled()
-    if locked and cls is SegformerLabeler:
-        log.warning("Label model %s is SegFormer (non-commercial) and MARBLE_LABEL_FALLBACK=off; "
-                    "no labeller", model_id)
-        return None
+    """The model of `model_id`, or None if it is not a supported family or fails to
+    load or run (then the scan is "unavailable"; nothing else is tried)."""
     try:
-        return _working(cls(model_id))
-    except Exception as e:  # missing package, no network for weights, ...
-        if cls is SegformerLabeler:
-            log.warning("Semantic labeller unavailable (%s)", e)
-            return None
-        if locked:
-            log.warning("Label model %s unavailable (%s); MARBLE_LABEL_FALLBACK=off, so no "
-                        "SegFormer fallback and no labeller", model_id, e)
-            return None
-        log.warning("Label model %s unavailable (%s); falling back to SegFormer", model_id, e)
-    try:
-        return _working(SegformerLabeler(SEGFORMER_ID))
-    except Exception as e:
-        log.warning("Semantic labeller unavailable (%s)", e)
+        return _working(labeler_class(model_id)(model_id))
+    except Exception as e:  # unknown family, missing package, no network for weights, ...
+        log.warning("Label model %s unavailable (%s); no semantic labeller", model_id, e)
         return None
 
 

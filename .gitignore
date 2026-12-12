@@ -10,3 +10,5 @@ frontend/dist/
 .claude/settings.local.json
 .env.local
 .env
+# Graphify's knowledge graph (rebuilt locally)
+graphify-out/

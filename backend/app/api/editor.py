@@ -124,8 +124,10 @@ def surface_selection(room_id: str, surface_id: str):
 def render(body: schemas.RenderIn, request: Request,
            user: User | None = Depends(auth.current_user)):
     room = scanning.find_room(body.room_id)
-    # the caller may only lay a product they may see: their own, or the admin's
-    auth.owned_marble(user, body.marble_id, auth.customer_session_id(request))
+    # the caller may only lay a product they may see: their own, the admin's, or one a
+    # share of this room shows them
+    auth.owned_marble(user, body.marble_id, auth.customer_session_id(request),
+                      auth.shared_marbles(request, body.room_id))
     img = storage.load_image("rooms", room.image)
     mask, plane = selections.mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
     # The surface as the room would be drawn after a save (`scaling.in_room_scale`): in the

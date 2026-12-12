@@ -48,15 +48,6 @@ def preload_enabled() -> bool:
     return flag("MARBLE_PRELOAD", True)
 
 
-def label_fallback_enabled() -> bool:
-    """`MARBLE_LABEL_FALLBACK` (on by default): when the chosen label model fails to
-    load or to label a test image, SegFormer-B5 is tried instead. `off` (also `0`,
-    `false`, `no`) is the licence lock for a commercial deploy: SegFormer is non-commercial,
-    so with the lock off it is never loaded, neither as the fallback nor as the chosen
-    model, and a failed label model means no labeller (the scan says "unavailable")."""
-    return flag("MARBLE_LABEL_FALLBACK", True)
-
-
 def slab_edge_enabled() -> bool:
     """The slab-edge rendering. Off only as an explicit rollback switch."""
     return flag("MARBLE_SLAB_EDGE", True)
@@ -83,6 +74,61 @@ def wall_merge_guard_enabled() -> bool:
     (a box set in front of a near wall was joined to it as a plane that fitted neither). Off by
     default; only `on`, `1`, `true` or `yes` turns it on, a blank or unknown value is off."""
     return _env("MARBLE_WALL_MERGE_GUARD", "off") in ("on", "1", "true", "yes")
+
+
+def bent_wall_merge_enabled() -> bool:
+    """One wall the depth map bends (`layout._fit_walls`, `_one_bent_wall`): a second wall plane
+    most of whose points the larger plane already holds in its own support band is that wall
+    again, and is joined to it (found as two, a long wall had a torn edge down its middle).
+    Off by default; only `on`, `1`, `true` or `yes` turns it on, a blank or unknown value is off."""
+    return _env("MARBLE_BENT_WALL_MERGE", "off") in ("on", "1", "true", "yes")
+
+
+def late_wall_cap_enabled() -> bool:
+    """Where the walls are counted (`layout.MAX_WALLS`): among the walls the furniture rule
+    left (`layout.drop_furniture_walls`), not in the plane search (`layout._fit_walls`).
+    Counted in the search, a plane the furniture rule then dropped had taken a real wall's
+    place (a bare room: five wall planes, the back wall the fifth by size, the fourth dropped
+    as furniture, three walls offered). On by default; `off` (also `0`, `false`, `no`) counts
+    them in the search as before."""
+    return flag("MARBLE_LATE_WALL_CAP", True)
+
+
+def wall_crossings_enabled() -> bool:
+    """A wall ends where it ends (`layout._whole_walls`): a wall's plane is infinite, and where
+    it crosses another wall that wall's pixels along the crossing line lie on both planes; given
+    to the nearer plane, a strip of the second wall became the first wall's (a pier's face on
+    the left, a strip of its tile, in its own grid, down the middle of the wall on the right,
+    with a bare patch at its foot). Such a piece, apart from the wall's own body, inside the
+    other wall and on its plane too, is the other wall's. On by default; `off` (also `0`,
+    `false`, `no`) leaves every pixel with its nearest plane as before."""
+    return flag("MARBLE_WALL_CROSSINGS", True)
+
+
+def pilasters_enabled() -> bool:
+    """A pilaster is its wall (`layout.join_pilasters`): what the label model calls a column or
+    pillar, but is a flat face parallel to a wall, within reach of its plane and beside it, is
+    that wall and is tiled with it (a bare room: the back wall tiled, the pillar at its end left
+    in the photo's plaster). A free-standing or round column stays an object. On by default;
+    `off` (also `0`, `false`, `no`) leaves every column an object as before."""
+    return flag("MARBLE_PILASTERS", True)
+
+
+def seam_ends_enabled() -> bool:
+    """A seam ends where the surface ends (`coverage._across_seams`): near a seam a plane takes
+    a pixel labelled another surface only where its own pixels lie across that seam from it,
+    not beside it (past a wall's end the floor seen through a doorway, just behind the wall's
+    plane, went to the wall: a tab of wall tile on the floor). Off by default; only `on`, `1`,
+    `true` or `yes` turns it on, a blank or unknown value is off."""
+    return _env("MARBLE_SEAM_ENDS", "off") in ("on", "1", "true", "yes")
+
+
+def wall_tops_enabled() -> bool:
+    """The furniture rule by the walls' tops (`layout.drop_furniture_walls`): a wall in front of
+    another is a cabinet only if the other rises above its top as well as its middle (a half
+    wall under a beam on the same plane was dropped as furniture). Off by default; only `on`,
+    `1`, `true` or `yes` turns it on, a blank or unknown value is off."""
+    return _env("MARBLE_WALL_TOPS", "off") in ("on", "1", "true", "yes")
 
 
 def skirting_enabled() -> bool:

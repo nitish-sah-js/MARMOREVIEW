@@ -15,6 +15,17 @@ function everySellers(): Promise<Marble[]> {
 }
 
 /**
+ * The products the shares this browser holds show on a room. A share link's token is
+ * opened first (the server keeps it in a cookie); a token nobody issued is no token. The
+ * room is asked either way: a reload's link may have lost its `share=` but the browser
+ * still holds the share.
+ */
+function sharedOn(link: RoomLink): Promise<Marble[]> {
+  const opened = link.share ? api.openShare(link.share).catch(() => null) : Promise.resolve(null);
+  return opened.then(() => api.sharedProducts(link.id)).catch(() => []);
+}
+
+/**
  * Follows the address: the page it names, and the room (`#room=...`) or the tile
  * (`#tile=...`) it points at, when the app starts and whenever the hash changes (a
  * pasted room link opens its room, not only the page).
@@ -25,22 +36,25 @@ export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>):
   /** Reopen the room a link points at, with a tile that fits it. */
   const restoreRoom = useCallback(
     (link: RoomLink) => {
-      Promise.all([api.getRoom(link.id), api.listMarbles()]).then(
-        ([room, mine]) => {
+      Promise.all([api.getRoom(link.id), api.listMarbles(), sharedOn(link)]).then(
+        ([room, mine, sharedAll]) => {
           replace(mine);
+          // a product of the person's own stays theirs (the catalogue's copy)
+          const shared = sharedAll.filter((s) => !mine.some((m) => m.id === s.id));
           const open = (choice: RestoreChoice) => {
             if (!choice.product || !choice.kind) return false;
             setNotice(null);
             dispatch({
               type: "restore", room, layers: choice.layers, skirting: link.skirting, product: choice.product, kind: choice.kind,
+              shared, ...(link.share ? { share: link.share } : {}),
             });
             return true;
           };
-          if (open(pickRestore(mine, link))) return;
+          if (open(pickRestore([...mine, ...shared], link))) return;
           // The admin may lay any seller's product ("Open" on a room of the admin's page):
           // with none of their own that fits, one of those, and the ones the link names.
           everySellers().then((all) => {
-            const choice = pickRestore(all, link);
+            const choice = pickRestore([...all, ...shared], link);
             for (const p of all) if (p.id === choice.product?.id || link.layers.some((l) => l.p === p.id)) add(p);
             if (!open(choice)) setNotice("This room link needs a tile we can't see. Pick a tile and upload the photo again.");
           });

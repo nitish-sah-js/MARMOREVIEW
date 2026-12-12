@@ -101,3 +101,15 @@ class ScanSurfaceIn(BaseModel):
     # the scale of the whole room (`scaling.in_room_scale`). False: it is the editor's own
     # estimate sent back, and says nothing.
     width_set: bool = False
+
+
+class ShareIn(BaseModel):
+    """A room shown to a customer: the products laid on it (`app/api/share.py`)."""
+
+    marble_ids: list[str] = Field(min_length=1, max_length=12)
+
+
+class OpenShareIn(BaseModel):
+    """A share link opened: its token (from the link's `share=`)."""
+
+    token: str = Field(min_length=1, max_length=200)

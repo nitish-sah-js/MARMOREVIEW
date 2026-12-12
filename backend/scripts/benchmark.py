@@ -660,11 +660,18 @@ def choose_holdout(rooms, kitchens, missed_kitchens, edge_rooms, seed: int, size
 
 def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=print,
         rooms: set[str] | None = None, split: str = "all", timing: bool = False,
-        training: Path | None = None) -> dict:
+        training: Path | None = None, fresh_depth: bool = False) -> dict:
     """Scan and score every benchmark room (`only`: one; `rooms`: those of a split).
-    `training`: the training log the edges a person drew are read from (the server's)."""
-    from app.pipeline import config
+    `training`: the training log the edges a person drew are read from (the server's).
+    `fresh_depth`: estimate each room's depth again with today's depth model
+    (`MARBLE_GEOMETRY`), without a focal as an upload without EXIF, instead of the
+    frozen points: how a depth model swap is judged."""
+    from app.pipeline import config, depth
     from app.pipeline.depth import RoomGeometry
+
+    est = depth.get_estimator() if fresh_depth else None
+    if fresh_depth and est is None:
+        raise SystemExit("--fresh-depth: no depth model loaded (see the log)")
 
     skirting = "on" if config.skirting_enabled() else None  # as the room view draws it (`MARBLE_SKIRTING`)
     rooms_dir = root / "rooms"
@@ -685,7 +692,7 @@ def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=pri
         for i, d in enumerate(dirs, 1):
             try:
                 photo = cv2.imdecode(np.fromfile(d / "image.jpg", np.uint8), cv2.IMREAD_COLOR)
-                geo = RoomGeometry.load(d / "geometry.npz")
+                geo = est.estimate(photo, None) if est is not None else RoomGeometry.load(d / "geometry.npz")
                 meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
                 times: dict[str, float] = {}
                 if timing:
@@ -723,6 +730,7 @@ def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=pri
         logging.getLogger("marble").removeHandler(steps)
     report = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "scan_version": scan.SCAN_VERSION,
               "switches": switches(), "skirting": skirting or "none", "split": split,
+              "depth": est.name if est is not None else "stored",
               "summary": summarise(per), "rooms": per, "failed": failed,
               "seconds": round(time.perf_counter() - started, 1)}
     if timing:
@@ -848,6 +856,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="with --run: only the rooms of this half of benchmark_holdout.json")
     ap.add_argument("--timing", action="store_true",
                     help="with --run: also time every step of an upload (depth, labels, scan, lighting)")
+    ap.add_argument("--fresh-depth", action="store_true",
+                    help="with --run: estimate the depth again with today's model (MARBLE_GEOMETRY), not the frozen points")
     ap.add_argument("--force", action="store_true", help="with --add: freeze a room nobody fixed by hand")
     ap.add_argument("--note", default="", help="with --add: who checked it, what to know")
     a = ap.parse_args(argv)
@@ -860,7 +870,8 @@ def main(argv: list[str] | None = None) -> None:
     elif a.add:
         _add(a.add, a.force, a.note)
     elif a.run:
-        report = run(bench_root(), only=a.room, rooms=split_rooms(a.split), split=a.split, timing=a.timing)
+        report = run(bench_root(), only=a.room, rooms=split_rooms(a.split), split=a.split, timing=a.timing,
+                     fresh_depth=a.fresh_depth)
         print(table(report["summary"]))
         if report.get("timing"):
             print("timing, median seconds per room: " + ", ".join(

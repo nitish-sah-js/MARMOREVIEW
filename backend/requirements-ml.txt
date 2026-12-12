@@ -8,3 +8,8 @@ huggingface_hub>=0.25
 diffusers>=0.33
 accelerate
 # Metric geometry (MoGe-2), not on PyPI: uv pip install "git+https://github.com/microsoft/MoGe.git"
+# Optional candidate (MARBLE_GEOMETRY=da3, Apache-2.0 weights): Depth Anything 3. Install it WITHOUT its
+# dependencies (they pin numpy<2, xformers, open3d, pycolmap, moviepy and would break this venv), then the
+# three its inference imports:
+#   uv pip install --python .venv --no-deps depth-anything-3==0.1.1
+#   uv pip install --python .venv einops addict evo

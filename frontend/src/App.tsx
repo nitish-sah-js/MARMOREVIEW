@@ -1,4 +1,4 @@
-import { useCallback, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 
 import type { Kind, Marble } from "./api";
 import { useAuth } from "./auth";
@@ -23,10 +23,30 @@ import { ErrorNote } from "./components/ErrorNote";
 export function App() {
   const { user, loading } = useAuth();
   const [shell, dispatch] = useReducer(shellReducer, window.location.hash, initialShell);
-  const { page, catalogueKind, ownTile, picked, browsing, fixing, scanPatch, restore } = shell;
+  const { page, catalogueKind, ownTile, picked, browsing, fixing, scanPatch, restore, shared } = shell;
   const catalogue = useCatalogue(user?.id);
   const { products, error, refresh, setNotice } = catalogue;
   useLinks(catalogue, dispatch);
+  /** What the room view and its editor may lay: the person's own, and what a seller's
+   *  share link shows on the room open (only there: the catalogue is the person's own). */
+  const roomProducts = useMemo(
+    () => (shared.length ? [...products, ...shared.filter((s) => !products.some((p) => p.id === s.id))] : products),
+    [products, shared],
+  );
+
+  // Somebody else signed in, or out: the customer side was the last person's, so it starts
+  // clean (the catalogue follows by itself, `useCatalogue`). The first answer of who is
+  // signed in is not a change: a room opened from a link while it was asked stays.
+  const who = loading ? undefined : (user?.id ?? null);
+  const lastWho = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (who === undefined) return;
+    if (lastWho.current !== undefined && lastWho.current !== who) {
+      setNotice(null);
+      dispatch({ type: "signedInChanged" });
+    }
+    lastWho.current = who;
+  }, [who, setNotice]);
 
   const pick = useCallback(
     (product: Marble, kind: Kind) => {
@@ -81,7 +101,7 @@ export function App() {
                   starts a new one: `restore.n` is its key. */}
               <RoomView
                 key={restore?.n ?? 0}
-                products={products}
+                products={roomProducts}
                 initial={picked}
                 restore={restore}
                 scanPatch={scanPatch}
@@ -96,7 +116,7 @@ export function App() {
               </button>
               <Visualize
                 key={fixing.room.id + (fixing.surface?.id ?? "")}
-                marbles={products}
+                marbles={roomProducts}
                 room={fixing.room}
                 kind={fixing.kind}
                 replaces={fixing.surface?.id}

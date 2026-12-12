@@ -31,7 +31,8 @@ REFERENCE_DIR = Path(__file__).resolve().parent / "reference_compose"
 # whatever the developer's own settings file says.
 SWITCHES = ("MARBLE_SLAB_EDGE", "MARBLE_GLOSS", "MARBLE_SHADING_MODE", "MARBLE_MIP",
             "MARBLE_STRAIGHTEN", "MARBLE_EDGE_REFINE", "MARBLE_BAND", "MARBLE_FLOOR_RECLAIM",
-            "MARBLE_WALL_MERGE_GUARD", "MARBLE_SKIRTING")
+            "MARBLE_WALL_MERGE_GUARD", "MARBLE_SKIRTING", "MARBLE_BENT_WALL_MERGE", "MARBLE_WALL_TOPS",
+            "MARBLE_SEAM_ENDS")
 
 
 @pytest.fixture(autouse=True)

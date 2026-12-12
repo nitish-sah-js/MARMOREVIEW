@@ -1,0 +1,9 @@
+# Not source: experiments, photos, tool state, generated files and secrets
+fall_image/
+researchh/
+samples/
+.superpowers/
+.freebuff/
+.claude/
+.env*
+frontend/src/__fixtures__/

@@ -165,6 +165,14 @@ FRONT_OF_WALL_FRAC = 0.5  # of the other wall's support points beyond the plane'
 RISES_ABOVE_MM = 300.0  # the other wall's median height above the floor exceeds its own by this
 LOW_WALL_MM = 900.0  # worktop height when no countertop was fitted
 LOW_WALL_PCT = 95  # a wall piece is low if this percentile of its points' heights is
+# With MARBLE_WALL_TOPS "rising above" also compares the walls' tops, this percentile of their
+# points' heights, besides their medians: a half wall under a beam on the same plane has a low
+# median and reaches the ceiling (1b3a64fb152a4180: median 677 mm, top 2395 mm, the wall behind
+# 2232 mm at its median); a cabinet's plane ends at its worktop. The five planes the rule drops
+# on the benchmark rooms have tops of 777 to 1198 mm and are dropped either way. Both must
+# hold: by the tops alone seven benchmark rooms lost a wall today's rule keeps (one of them a
+# wall the person kept), so the switch only ever keeps a wall.
+WALL_TOP_PCT = 95
 
 # Label specks: the labeller marks small blobs of an open floor (e.g. dark tiles of a
 # checkerboard) as OBJECT ("rug"). Such a blob is floor if it is small, enclosed by floor
@@ -210,6 +218,9 @@ class ScanPlane:
     # The columns a front face runs along (a countertop's edge only): the scan
     # keeps them, so the band can be computed again for another thickness.
     columns: np.ndarray | None = None
+    # A wall's pixels that stand off its plane: a pilaster (`join_pilasters`). The depth is
+    # no evidence against them (`coverage.surface_alphas` does not gate them).
+    proud: np.ndarray | None = None
 
 
 # ---------------------------------------------------------------- robust plane fitting
@@ -414,6 +425,21 @@ def _same_plane(a: _Fit, b: _Fit) -> bool:
     return a.normal @ b.normal > np.cos(np.radians(MERGE_DEG)) and abs(a.distance - b.distance) < d_tol
 
 
+def _one_bent_wall(a: tuple[_Fit, np.ndarray], b: tuple[_Fit, np.ndarray]) -> bool:
+    """Two wall planes (each with its points) that are one wall the depth map bends: within
+    MERGE_DEG, and more than half of the smaller part's points within the larger plane's own
+    support band (`_PixelPoints.assign` would give them to it anyway). `_same_plane` asks how
+    far apart the planes are at the camera, which says little about a wall seen at a slant:
+    1.6 degrees along a 5 m wall is 150 mm there, where the planes cross on the wall itself
+    (1b3a64fb152a4180: 153 mm, the smaller part a median 1.3 bands off the larger). On the 36
+    benchmark rooms no pair the merge leaves apart passes (the nearest: 2.1 bands, 2 allowed)."""
+    larger, smaller = (a, b) if len(a[1]) >= len(b[1]) else (b, a)
+    if larger[0].normal @ smaller[0].normal <= np.cos(np.radians(MERGE_DEG)):
+        return False
+    off = larger[0].residual(smaller[1]) / larger[0].distance
+    return float(np.median(off)) < max(SUPPORT_TOL_FRAC, larger[0].band)
+
+
 def _fit_walls(pts: np.ndarray, floor_n, band, rng) -> list[_Fit]:
     min_count = max(MIN_WALL_POINTS, MIN_WALL_FRACTION * len(pts))
     accept = _vertical(floor_n)
@@ -429,12 +455,13 @@ def _fit_walls(pts: np.ndarray, floor_n, band, rng) -> list[_Fit]:
         remaining = remaining[~res[1]]
 
     guard = config.wall_merge_guard_enabled()
+    bent = config.bent_wall_merge_enabled()
     merged = True
     while merged:  # merge near-identical planes (one wall split in two)
         merged = False
         for i in range(len(found)):
             for j in range(i + 1, len(found)):
-                if _same_plane(found[i][0], found[j][0]):
+                if _same_plane(found[i][0], found[j][0]) or (bent and _one_bent_wall(found[i], found[j])):
                     union = np.vstack([found[i][1], found[j][1]])
                     fit = _refine(union, np.ones(len(union), bool), band)
                     if fit is not None and guard:
@@ -453,6 +480,10 @@ def _fit_walls(pts: np.ndarray, floor_n, band, rng) -> list[_Fit]:
                 break
     found = [f for f in found if accept(f[0].normal)]
     found.sort(key=lambda f: -len(f[1]))
+    if config.late_wall_cap_enabled():
+        # MAX_WALLS is counted in drop_furniture_walls, among the walls it leaves: counted
+        # here, a plane dropped there as furniture had taken a real wall's place.
+        return [f for f, _ in found]
     return [f for f, _ in found[:MAX_WALLS]]
 
 
@@ -1373,6 +1404,59 @@ def _shape_arms(c: _Counter, f: float, shape, floor: _Fit | None) -> None:
         c.own[1 + k] = band
 
 
+CROSSING_RING_PX = 5  # the wall pixels around a piece of a wall's support that are looked at
+CROSSING_INSIDE = 0.5  # this share of them is another wall's support (it is on both sides of the piece)...
+CROSSING_ON_PLANE = 0.7  # ...and this share of the piece lies in that wall's band too: it is that wall
+
+
+def _whole_walls(supports: list[np.ndarray], walls: list[_Fit], pix: _PixelPoints,
+                 mask: np.ndarray) -> list[np.ndarray]:
+    """`supports` with every wall held to itself where its plane crosses another wall
+    (MARBLE_WALL_CROSSINGS).
+
+    `assign` gives a pixel to the plane nearest its point. A plane is infinite and a wall is
+    not: along the line where wall A's plane passes through wall B, B's own points lie within a
+    few mm of both, and the nearer one is A's as often as B's (the depth bends a wall by more
+    than that). So A's support got a strip of B, far from A; `coverage` then lets A's plane own
+    what is near its support, and the furniture rule turned the strip's foot into an object. A
+    piece of a wall's support apart from its largest one (its body is never given away), with
+    another wall's support on both its sides (of the pixels of `mask`, the wall-labelled ones,
+    around it: a piece ends at the floor) and lying in that wall's band too, is that wall's.
+    How the piece itself faces says nothing: the points are picked for being near A's plane, so
+    their own plane is A's (the owner's strip: cosine 1.00 with A, 0.01 with B)."""
+    if not config.wall_crossings_enabled() or len(supports) < 2:
+        return supports
+    out = [s.copy() for s in supports]
+    h, w = supports[0].shape
+    side = 2 * CROSSING_RING_PX + 1
+    for i, s in enumerate(supports):
+        count, comp, stats, _ = cv2.connectedComponentsWithStats(s.astype(np.uint8), connectivity=8)
+        if count <= 2:
+            continue
+        body = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        for c in range(1, count):
+            if c == body:
+                continue
+            x, y, bw, bh = (int(v) for v in stats[c, :4])
+            box = (slice(max(0, y - side), min(h, y + bh + side)), slice(max(0, x - side), min(w, x + bw + side)))
+            piece = comp[box] == c
+            ring = cv2.dilate(piece.astype(np.uint8), np.ones((side, side), np.uint8)).astype(bool) & ~piece
+            ring &= mask[box]
+            if not ring.any():
+                continue
+            for j, other in enumerate(supports):
+                if j == i or other[box][ring].mean() < CROSSING_INSIDE:
+                    continue
+                whole = np.zeros((h, w), bool)
+                whole[box] = piece
+                on = pix.assign(whole, [walls[j]])[0]
+                if on.sum() >= CROSSING_ON_PLANE * piece.sum():
+                    out[i] &= ~on
+                    out[j] |= on
+                break
+    return out
+
+
 def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
                     promoted_out: np.ndarray | None = None,
                     image_bgr: np.ndarray | None = None, hints=None) -> list[ScanPlane]:
@@ -1406,7 +1490,7 @@ def fit_room_planes(labels: np.ndarray, geo: RoomGeometry,
         add("ceiling", "ceiling", ceiling, pix.assign(labels == CEILING, [ceiling])[0])
 
     walls = _fit_walls(_class_points(labels, WALL, geo), floor_n, band, rng)
-    supports = pix.assign(labels == WALL, walls)
+    supports = _whole_walls(pix.assign(labels == WALL, walls), walls, pix, labels == WALL)
     order = sorted((s.nonzero()[1].mean(), i) for i, s in enumerate(supports) if s.any())
     for k, (_, i) in enumerate(order, 1):
         add(f"wall-{k}", "wall", walls[i], supports[i])
@@ -1619,6 +1703,156 @@ def _counter_height(planes: list[ScanPlane], floor: ScanPlane) -> float:
     return min(tops, default=LOW_WALL_MM)
 
 
+# A pilaster: what the label model calls a column, but is a flat piece of a wall.
+PILASTER_MIN_POINTS = 60  # fewer depth points say nothing of a piece's plane
+PILASTER_REACH_MM = 300.0  # its face stands at most this far off the wall's plane (either way: the depth bends)
+PILASTER_FLAT_MM = 40.0  # its points lie within this (or TOL_FRAC of the distance) of one plane parallel to the wall...
+PILASTER_FLAT = 0.8  # ...this share of them (a round column's do not)
+PILASTER_RING_PX = 5  # the pixels around it that are looked at
+PILASTER_TOUCH = 0.25  # this share of them is the wall's own
+# The object pixels this close to the column's own go with it: the codes and the classes are two
+# argmaxes of the same scores and part by a pixel or two at an outline, which left a hairline
+# of "object" around a joined pilaster (the object refinement then widened it to a gap).
+PILASTER_RIM_PX = 3
+# A wall-labelled piece is a pilaster only if it stands this tall (the 2nd to 98th percentile of
+# its heights above the floor's plane): a skirting, a beam, a shelf or a low cupboard front the
+# label model calls wall is flat, parallel to the wall and proud of it too, and the depth gate
+# is what kept the tile off it. On the tuning rooms the pieces that were not wall to the person
+# who corrected the room stood under 0.5 m, and every piece over 1.04 m was wall. Pieces one
+# above the other on one plane are one pilaster and their heights add up (a shelf across a
+# corner column cut it in two, and the part above it ran into the beam under the ceiling, proud
+# of the wall like the column: one frame, tiled with the wall): "above" is sharing
+# PILASTER_STACK of the narrower one's columns.
+PILASTER_MIN_HEIGHT_MM = 1000.0
+PILASTER_STACK = 0.5
+
+
+def _proud_wall_pieces(labels: np.ndarray, walls: list[ScanPlane], floor: ScanPlane | None,
+                       geo: RoomGeometry) -> dict[str, np.ndarray]:
+    """By wall id: the WALL-labelled pixels no wall supports that are a pilaster's face on that
+    wall: nearest to its plane of all the walls', in front of it by no more than
+    PILASTER_REACH_MM, flat (PILASTER_FLAT within PILASTER_FLAT_MM of the piece's own
+    offset), beside the wall's support (PILASTER_TOUCH), behind no other wall's plane, and
+    PILASTER_MIN_HEIGHT_MM tall together with the pieces stacked above and below it. Nothing
+    without the floor: a height cannot be told."""
+    if floor is None:
+        return {}
+    pp = _PixelPoints(geo, labels.shape)
+    grid = np.ix_(pp.iy, pp.ix)
+    orphan = (labels == WALL) & geo.valid[grid] & ~np.logical_or.reduce([p.support for p in walls])
+    out: dict[str, np.ndarray] = {}
+    if not orphan.any():
+        return out
+    pts = geo.points.astype(np.float64)
+    with np.errstate(invalid="ignore"):
+        front = np.stack([(p.distance - pts @ p.normal)[grid] for p in walls]).astype(np.float32)  # > 0: the camera's side
+        up = (floor.distance - pts @ floor.normal)[grid]  # mm above the floor's plane
+    front[:, ~orphan] = 0.0
+    nearest = np.abs(front).argmin(0)
+    side = 2 * PILASTER_RING_PX + 1
+    for i, p in enumerate(walls):
+        cand = orphan & (nearest == i) & (front[i] > 0) & (front[i] <= PILASTER_REACH_MM)
+        count, comp, stats, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+        flat = max(PILASTER_FLAT_MM, TOL_FRAC * p.distance)
+        faces: list[tuple[np.ndarray, float, float, int, int]] = []  # pixels, offset, height, first and last column
+        for c in range(1, count):
+            if stats[c, cv2.CC_STAT_AREA] < PILASTER_MIN_POINTS * geo.stride ** 2:
+                continue
+            piece = comp == c
+            off = front[i][piece]
+            mid = float(np.median(off))
+            if (np.abs(off - mid) <= flat).mean() < PILASTER_FLAT:
+                continue
+            ring = cv2.dilate(piece.astype(np.uint8), np.ones((side, side), np.uint8)).astype(bool) & ~piece
+            if p.support[ring].mean() < PILASTER_TOUCH:
+                continue
+            if all(np.median(front[j][piece]) >= -max(SUPPORT_TOL_FRAC, q.band) * q.distance
+                   for j, q in enumerate(walls) if j != i):
+                low, high = np.percentile(up[piece], (2, 98))
+                x0 = int(stats[c, cv2.CC_STAT_LEFT])
+                faces.append((piece, mid, float(high - low), x0, x0 + int(stats[c, cv2.CC_STAT_WIDTH]) - 1))
+        stack = list(range(len(faces)))  # each face's stack, by its first face
+
+        def first(k: int) -> int:
+            while stack[k] != k:
+                k = stack[k]
+            return k
+
+        for a in range(len(faces)):
+            for b in range(a):
+                (_, mid_a, _, a0, a1), (_, mid_b, _, b0, b1) = faces[a], faces[b]
+                shared = min(a1, b1) - max(a0, b0) + 1
+                if abs(mid_a - mid_b) <= flat and shared >= PILASTER_STACK * (min(a1 - a0, b1 - b0) + 1):
+                    stack[first(a)] = first(b)
+        for k, (piece, *_) in enumerate(faces):
+            if sum(f[2] for n, f in enumerate(faces) if first(n) == first(k)) >= PILASTER_MIN_HEIGHT_MM:
+                out[p.id] = out.get(p.id, np.zeros(labels.shape, bool)) | piece
+    return out
+
+
+def join_pilasters(labels: np.ndarray, planes: list[ScanPlane], geo: RoomGeometry,
+                   hints=None) -> tuple[np.ndarray, list[ScanPlane]]:
+    """A pilaster joins its wall (`MARBLE_PILASTERS`, on by default).
+
+    The label model calls a pillar "column", an object, also when it is a flat piece of a wall:
+    on a bare room the back wall was tiled and the pillar at its end kept the photo's plaster. A
+    piece of OBJECT pixels of that class (`hints.columns`) is a wall's when its points lie on
+    one plane parallel to that wall (PILASTER_FLAT of them within PILASTER_FLAT_MM), no more
+    than PILASTER_REACH_MM off the wall's plane, the wall's support is beside it
+    (PILASTER_TOUCH of the pixels around it), and it stands in the room: behind no other
+    wall's plane (a pier seen through a doorway, on the plane of this room's back wall but in
+    the corridor beyond its side wall, is not this room's). It is then labelled WALL, joins the wall's
+    support, and is the wall's `proud` (the depth gate leaves it alone), with the object
+    pixels within PILASTER_RIM_PX of it (its outline in the codes). A free-standing column
+    (off every wall's plane) and a round one (not flat) stay objects.
+
+    The same holds for a pillar the label model calls wall (`_proud_wall_pieces`): its face
+    stands off the wall's plane by more than the wall's support band, so no wall had it and
+    the depth gate left it in the photo's plaster (a corner column, its side 125 mm proud of a
+    wall whose band was 85). Such a piece joins the wall it stands proud of under the same
+    tests; one behind the plane (a recess, a view through an opening) is left."""
+    walls = [p for p in planes if p.kind == "wall"]
+    if not config.pilasters_enabled() or not walls:
+        return labels, planes
+    joined = _proud_wall_pieces(labels, walls, next((p for p in planes if p.kind == "floor"), None), geo)
+    columns = getattr(hints, "columns", None)
+    if columns is None:
+        columns = np.zeros(labels.shape, bool)
+    cores = columns & (labels == OBJECT)
+    rim = np.ones((2 * PILASTER_RIM_PX + 1,) * 2, np.uint8)
+    with_rim = (labels == OBJECT) & cv2.dilate(cores.astype(np.uint8), rim).astype(bool)
+    count, comp = cv2.connectedComponents(with_rim.astype(np.uint8), connectivity=8)
+    side = 2 * PILASTER_RING_PX + 1
+    for c in range(1, count):
+        piece = comp == c
+        pts = sample_points(geo.points, geo.valid, geo.stride, piece & cores).astype(np.float64)
+        if len(pts) < PILASTER_MIN_POINTS:
+            continue
+        ring = cv2.dilate(piece.astype(np.uint8), np.ones((side, side), np.uint8)).astype(bool) & ~piece
+        best: tuple[float, ScanPlane] | None = None
+        for p in walls:
+            off = pts @ p.normal - p.distance
+            mid = float(np.median(off))
+            flat = max(PILASTER_FLAT_MM, TOL_FRAC * p.distance)
+            if abs(mid) > PILASTER_REACH_MM or (np.abs(off - mid) <= flat).mean() < PILASTER_FLAT:
+                continue
+            if p.support[ring].mean() < PILASTER_TOUCH or (best is not None and abs(mid) >= best[0]):
+                continue
+            # In the room: on the camera's side of every other wall (within that wall's band).
+            if all(np.median(pts @ q.normal) - q.distance <= max(SUPPORT_TOL_FRAC, q.band) * q.distance
+                   for q in walls if q is not p):
+                best = (abs(mid), p)
+        if best is not None:
+            joined[best[1].id] = joined.get(best[1].id, np.zeros(labels.shape, bool)) | piece
+    if not joined:
+        return labels, planes
+    out = labels.copy()
+    out[np.logical_or.reduce(list(joined.values()))] = WALL
+    return out, [replace(p, support=p.support | joined[p.id],
+                         proud=joined[p.id] if p.proud is None else p.proud | joined[p.id])
+                 if p.id in joined else p for p in planes]
+
+
 def drop_furniture_walls(labels: np.ndarray, planes: list[ScanPlane],
                          geo: RoomGeometry) -> tuple[np.ndarray, list[ScanPlane]]:
     """Remove wall planes and wall pieces that are furniture, not the room's walls.
@@ -1626,13 +1860,17 @@ def drop_furniture_walls(labels: np.ndarray, planes: list[ScanPlane],
     A wall plane with at least FRONT_OF_WALL_FRAC of another wall's support points
     behind it (beyond its band, away from the camera) is in front of that wall; it is
     a cabinet the labeller took for wall if that wall rises above it (median height
-    RISES_ABOVE_MM higher; without a floor: if that wall is larger in the photo). A
+    RISES_ABOVE_MM higher, with MARBLE_WALL_TOPS its top too, `WALL_TOP_PCT`; without a
+    floor: if that wall is larger in the photo). A
     wall of the next room seen through a door lies behind a real wall too, but no
     higher than it; a chimney breast reaches as high as the wall behind and stays.
     Its pixels go to the remaining wall whose band they are in, the rest become OBJECT.
     With a floor, a wall's support pieces lying below the lowest countertop
     (`_counter_height`; LOW_WALL_PCT of their heights) are removed and become OBJECT,
-    except the wall's largest piece. Remaining walls are renumbered left to right.
+    except the wall's largest piece. Of the walls that are left the MAX_WALLS largest are
+    kept (MARBLE_LATE_WALL_CAP, on by default; off: `_fit_walls` cut them before this rule
+    saw them): a wall that is not kept stays wall in the labels, bare, and its pixels in a
+    kept wall's band go to that wall. Remaining walls are renumbered left to right.
     Returns the labels (a copy if changed) and the planes."""
     walls = [p for p in planes if p.kind == "wall"]
     if not walls:
@@ -1642,10 +1880,16 @@ def drop_furniture_walls(labels: np.ndarray, planes: list[ScanPlane],
     size = {p.id: int(p.support.sum()) for p in walls}
     height = {k: float(np.median(floor.distance - X @ floor.normal)) if floor is not None and len(X) else 0.0
               for k, X in pts.items()}
+    # With MARBLE_WALL_TOPS the wall behind must rise above the nearer one's top as well.
+    tops = config.wall_tops_enabled() and floor is not None
+    top = {k: float(np.percentile(floor.distance - X @ floor.normal, WALL_TOP_PCT)) if tops and len(X) else 0.0
+           for k, X in pts.items()}
 
     def rises(q: ScanPlane, p: ScanPlane) -> bool:
         if floor is None:
             return size[q.id] > size[p.id]
+        if tops and top[q.id] <= top[p.id] + RISES_ABOVE_MM:
+            return False
         return height[q.id] > height[p.id] + RISES_ABOVE_MM
 
     def in_front(p: ScanPlane) -> bool:
@@ -1659,16 +1903,23 @@ def drop_furniture_walls(labels: np.ndarray, planes: list[ScanPlane],
 
     dropped = [p for p in walls if in_front(p)]
     kept = [p for p in walls if p not in dropped]
+    cut: list[ScanPlane] = []
+    if config.late_wall_cap_enabled() and len(kept) > MAX_WALLS:
+        cut = sorted(kept, key=lambda p: -size[p.id])[MAX_WALLS:]
+        kept = [p for p in kept if p.id not in {c.id for c in cut}]
     out = labels
     supports = {p.id: p.support for p in kept}
-    if dropped:
-        out = labels.copy()
-        freed = np.logical_or.reduce([p.support for p in dropped])
-        fits = [_Fit(p.normal, p.distance, p.band) for p in kept]
+    fits = [_Fit(p.normal, p.distance, p.band) for p in kept]
+    for gone, furniture in ((dropped, True), (cut, False)):
+        if not gone:
+            continue
+        freed = np.logical_or.reduce([p.support for p in gone])
         for p, extra in zip(kept, _PixelPoints(geo, labels.shape).assign(freed, fits)):
-            supports[p.id] = p.support | extra
+            supports[p.id] = supports[p.id] | extra
             freed &= ~extra
-        out[freed] = OBJECT
+        if furniture:
+            out = labels.copy()
+            out[freed] = OBJECT
 
     if floor is not None:
         limit = _counter_height(planes, floor)
@@ -1692,7 +1943,7 @@ def drop_furniture_walls(labels: np.ndarray, planes: list[ScanPlane],
                 supports[p.id][piece] = False
                 out[piece] = OBJECT
 
-    if out is labels:
+    if out is labels and not cut:
         return labels, planes
     order = sorted((supports[p.id].nonzero()[1].mean(), i) for i, p in enumerate(kept) if supports[p.id].any())
     new_walls = {kept[i].id: replace(kept[i], id=f"wall-{k}", support=supports[kept[i].id])

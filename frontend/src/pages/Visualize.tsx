@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { type Layout, type Kind } from "../api";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { CanvasEditor, type LoopShape } from "../components/CanvasEditor";
@@ -20,12 +21,14 @@ export function Visualize(props: Props) {
     dotScale,
     draft,
     error,
+    exclude,
     finishDraft,
     fixMode,
     grid,
     groutColor,
     groutMm,
     layout,
+    locked,
     loopTool,
     marbleId,
     measure,
@@ -36,7 +39,6 @@ export function Visualize(props: Props) {
     quad,
     quadEdited,
     redo,
-    refWidthM,
     result,
     room,
     rotation,
@@ -46,6 +48,7 @@ export function Visualize(props: Props) {
     seg,
     setClad,
     setDraft,
+    setExclude,
     setGroutColor,
     setGroutMm,
     setLayout,
@@ -54,22 +57,38 @@ export function Visualize(props: Props) {
     setMeasuring,
     setQuad,
     setQuadEdited,
-    setRefWidthM,
     setRotation,
     setShape,
     setSnap,
     setTool,
     setView,
-    setWidthSet,
+    settleWidth,
     shape,
     snap,
     start,
     surface,
     tool,
+    typeWidth,
     undo,
     view,
+    widthField,
     widthSet,
   } = useVisualize(props);
+  // On a phone the hint is cut to two lines (CSS); a tap shows all of it.
+  const [hintOpen, setHintOpen] = useState(false);
+  const hint =
+    view !== "edit"
+      ? "Drag the slider to compare. Switch to “Select area” to adjust."
+      : measuring
+        ? "Drag a line along something on the surface whose real length you know (a tile edge, a door width)."
+        : [
+            TOOL_HINTS[tool],
+            loopTool ? SHAPE_HINTS[shape] : "",
+            loopTool && !snap ? "Snap to edges is off: the shape is used exactly as you draw it." : "",
+            layout === "continuous"
+              ? "A continuous slab has no joints: the faint lines show where the pattern repeats. Move the yellow corners (Corners) until they run parallel to real lines."
+              : "The white lines show where the tile joints will go: move the yellow corners (Corners) until they run parallel to real lines (old joints, wall base).",
+          ].filter(Boolean).join(" ");
 
   return (
     <div className="visualize">
@@ -85,77 +104,148 @@ export function Visualize(props: Props) {
           </label>
         ) : (
           <>
-            <div className="stage-bar">
-              {!fixMode && (
-                <div className="tabs">
-                  <button className={view === "edit" ? "active" : ""} onClick={() => setView("edit")}>
-                    Select area
-                  </button>
-                  <button className={view === "result" ? "active" : ""} disabled={!result} onClick={() => setView("result")}>
-                    Result
-                  </button>
-                </div>
-              )}
-              {busy && <span className="busy">{busy}</span>}
-              <div className="spacer" />
-              {result && (
-                <a className="ghost small button" href={result} download="marble-room.jpg">
-                  Download
-                </a>
-              )}
-              {!fixMode && (
-                <label className="ghost small button">
-                  New photo
-                  <PhotoInput hidden onFile={onRoomFile} />
-                </label>
-              )}
-            </div>
+            {(!fixMode || result) && (
+              <div className="stage-bar">
+                {!fixMode && (
+                  <div className="tabs">
+                    <button className={view === "edit" ? "active" : ""} onClick={() => setView("edit")}>
+                      Select area
+                    </button>
+                    <button className={view === "result" ? "active" : ""} disabled={!result} onClick={() => setView("result")}>
+                      Result
+                    </button>
+                  </div>
+                )}
+                {busy && !locked && <span className="busy">{busy}</span>}
+                <div className="spacer" />
+                {result && (
+                  <a className="ghost small button" href={result} download="marble-room.jpg">
+                    Download
+                  </a>
+                )}
+                {!fixMode && (
+                  <label className="ghost small button">
+                    New photo
+                    <PhotoInput hidden onFile={onRoomFile} />
+                  </label>
+                )}
+              </div>
+            )}
             {view === "result" && result ? (
               <BeforeAfter before={room.image_url} after={result} />
             ) : (
-              <CanvasEditor
-                imageUrl={room.image_url}
-                width={room.width}
-                height={room.height}
-                overlay={seg?.overlay ?? null}
-                points={points}
-                quad={quad}
-                planeSize={planeSize}
-                grid={seg ? grid : null}
-                measuring={measuring}
-                measure={measure?.line ?? null}
-                tool={tool}
-                shape={shape}
-                draft={draft}
-                onDraftPoint={(p) => setDraft((d) => [...d, p])}
-                onDraftClose={finishDraft}
-                onAddPoint={addPoint}
-                onLoop={runLoop}
-                onEdge={runEdge}
-                dotScale={dotScale}
-                onQuadChange={(q) => {
-                  setQuad(q);
-                  setQuadEdited(true);
-                }}
-                onMeasure={(line) => {
-                  setMeasure({ line, lengthMm: null });
-                  setMeasuring(false);
-                }}
-              />
+              <div className="editor-stage">
+                <div className="editor-toolbar">
+                  <div className="tool-buttons" role="group" aria-label="Selection tool">
+                    {TOOLS.map((t) => (
+                      <button
+                        key={t.id}
+                        className={"small" + (tool === t.id ? " active" : "")}
+                        aria-pressed={tool === t.id}
+                        disabled={t.id === "add" || t.id === "cut" || t.id === "edge" ? !seg : t.id === "corners" ? !quad : false}
+                        title={t.title}
+                        onClick={() => {
+                          setTool(t.id);
+                          setMeasuring(false);
+                          setDraft([]);
+                        }}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="editor-actions">
+                    <button className="ghost small icon-button" disabled={!canUndo || !!busy} title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo}>
+                      ↶<span className="wide-only"> Undo</span>
+                    </button>
+                    <button className="ghost small icon-button" disabled={!canRedo || !!busy} title="Redo (Ctrl+Y)" aria-label="Redo" onClick={redo}>
+                      ↷<span className="wide-only"> Redo</span>
+                    </button>
+                    {tool === "click" && (
+                      <div className="shape-buttons" role="group" aria-label="What a tap marks">
+                        <button className={"small" + (!exclude ? " active" : "")} aria-pressed={!exclude} onClick={() => setExclude(false)}>
+                          Include
+                        </button>
+                        <button className={"small" + (exclude ? " active" : "")} aria-pressed={exclude} onClick={() => setExclude(true)}>
+                          Exclude
+                        </button>
+                      </div>
+                    )}
+                    {loopTool && shape === "points" && draft.length > 0 && (
+                      <>
+                        <button className="small" disabled={draft.length < 3 || !!busy} onClick={finishDraft}>
+                          Finish shape
+                        </button>
+                        <button className="ghost small" onClick={() => setDraft((d) => d.slice(0, -1))}>
+                          Remove point
+                        </button>
+                        <button className="ghost small" onClick={() => setDraft([])}>
+                          Discard
+                        </button>
+                      </>
+                    )}
+                    {loopTool && !(shape === "points" && draft.length > 0) && (
+                      <>
+                        <div className="shape-buttons" role="group" aria-label="Shape">
+                          {(["freehand", "points"] as LoopShape[]).map((s) => (
+                            <button
+                              key={s}
+                              className={"small" + (shape === s ? " active" : "")}
+                              aria-pressed={shape === s}
+                              onClick={() => {
+                                setShape(s);
+                                setDraft([]);
+                              }}
+                            >
+                              {s === "freehand" ? "Circle" : "Points"}
+                            </button>
+                          ))}
+                        </div>
+                        <label className="check snap">
+                          <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
+                          Snap to edges
+                        </label>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <CanvasEditor
+                  imageUrl={room.image_url}
+                  width={room.width}
+                  height={room.height}
+                  overlay={seg?.overlay ?? null}
+                  points={points}
+                  quad={quad}
+                  planeSize={planeSize}
+                  grid={seg ? grid : null}
+                  measuring={measuring}
+                  measure={measure?.line ?? null}
+                  tool={tool}
+                  shape={shape}
+                  draft={draft}
+                  exclude={exclude}
+                  locked={locked}
+                  busy={locked ? busy : null}
+                  onDraftPoint={(p) => setDraft((d) => [...d, p])}
+                  onDraftClose={finishDraft}
+                  onAddPoint={addPoint}
+                  onLoop={runLoop}
+                  onEdge={runEdge}
+                  dotScale={dotScale}
+                  onQuadChange={(q) => {
+                    setQuad(q);
+                    setQuadEdited(true);
+                  }}
+                  onMeasure={(line) => {
+                    setMeasure({ line, lengthMm: null });
+                    setMeasuring(false);
+                  }}
+                />
+              </div>
             )}
-            <p className="hint">
-              {view !== "edit"
-                ? "Drag the slider to compare. Switch to “Select area” to adjust."
-                : measuring
-                  ? "Drag a line along something on the surface whose real length you know (a tile edge, a door width)."
-                  : [
-                      TOOL_HINTS[tool],
-                      loopTool ? SHAPE_HINTS[shape] : "",
-                      loopTool && !snap ? "Snap to edges is off: the shape is used exactly as you draw it." : "",
-                      layout === "continuous"
-                        ? "A continuous slab has no joints: the faint lines show where the pattern repeats. Drag the yellow corners until they run parallel to real lines."
-                        : "The white lines show where the tile joints will go: drag the yellow corners until they run parallel to real lines (old joints, wall base).",
-                    ].filter(Boolean).join(" ")}
+            <p className={"hint editor-hint" + (hintOpen ? " open" : "")} onClick={() => setHintOpen((o) => !o)}>
+              {hint}
+              {view === "edit" && <span className="only-touch"> Pinch with two fingers to zoom in.</span>}
             </p>
             <ErrorNote message={error} />
           </>
@@ -171,69 +261,9 @@ export function Visualize(props: Props) {
             </button>
           ))}
         </div>
-        <div className="tool-buttons" role="group" aria-label="Selection tool">
-          {TOOLS.map((t) => (
-            <button
-              key={t.id}
-              className={"small" + (tool === t.id ? " active" : "")}
-              aria-pressed={tool === t.id}
-              disabled={(t.id === "add" || t.id === "cut" || t.id === "edge") && !seg}
-              title={t.title}
-              onClick={() => {
-                setTool(t.id);
-                setMeasuring(false);
-                setDraft([]);
-              }}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        {loopTool && (
-          <div className="shape-options">
-            <div className="shape-buttons" role="group" aria-label="Shape">
-              {(["freehand", "points"] as LoopShape[]).map((s) => (
-                <button
-                  key={s}
-                  className={"small" + (shape === s ? " active" : "")}
-                  aria-pressed={shape === s}
-                  onClick={() => {
-                    setShape(s);
-                    setDraft([]);
-                  }}
-                >
-                  {s === "freehand" ? "Circle" : "Points"}
-                </button>
-              ))}
-            </div>
-            <label className="check snap">
-              <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
-              Snap to edges
-            </label>
-          </div>
-        )}
-        {loopTool && shape === "points" && draft.length > 0 && (
-          <div className="row">
-            <button className="small" disabled={draft.length < 3 || !!busy} onClick={finishDraft}>
-              Finish shape
-            </button>
-            <button className="ghost small" onClick={() => setDraft((d) => d.slice(0, -1))}>
-              Remove point
-            </button>
-            <button className="ghost small" onClick={() => setDraft([])}>
-              Discard
-            </button>
-          </div>
-        )}
         <div className="row">
-          <button className="ghost small" disabled={!canUndo || !!busy} title="Undo (Ctrl+Z)" onClick={undo}>
-            ↶ Undo
-          </button>
-          <button className="ghost small" disabled={!canRedo || !!busy} title="Redo (Ctrl+Y)" onClick={redo}>
-            ↷ Redo
-          </button>
           <button className="ghost small" disabled={!canUndo || !!busy} onClick={clearSelection}>
-            {start ? "Back to scan" : "Clear"}
+            {start ? "Back to scan" : "Clear selection"}
           </button>
         </div>
         {view === "edit" && (
@@ -277,6 +307,7 @@ export function Visualize(props: Props) {
                 Real length of the pink line (cm)
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={1}
                   step={1}
                   autoFocus={measure.lengthMm === null}
@@ -294,16 +325,14 @@ export function Visualize(props: Props) {
           <label>
             Width of yellow area (m)
             <input
-              type="number"
-              step={0.1}
-              min={0.2}
-              max={50}
-              value={refWidthM}
-              onChange={(e) => {
-                if (!(Number(e.target.value) > 0)) return;
-                setMeasure(null); // a typed width overrides the measured one
-                setRefWidthM(Number(e.target.value));
-                setWidthSet(true);
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              value={widthField}
+              onChange={(e) => typeWidth(e.target.value)}
+              onBlur={settleWidth}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
               }}
             />
             <small>
@@ -323,7 +352,7 @@ export function Visualize(props: Props) {
           </label>
         )}
         {fixMode && (
-          <button className="primary" disabled={!seg || !!busy} onClick={saveSurface}>
+          <button className="primary use-surface" disabled={!seg || !!busy} onClick={saveSurface}>
             Use this surface
           </button>
         )}

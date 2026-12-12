@@ -74,6 +74,9 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   segmentLoop: [ID, { polygon: quad, mode: "redraw", surface: "floor" }],
   segmentEdge: [ID, { line: [0, 0, 10, 10], base_mask_id: "m", surface: "floor" }],
   surfaceSelection: [ID, ID],
+  createShare: [ID, [ID]],
+  openShare: ["token"],
+  sharedProducts: [ID],
   render: [
     {
       room_id: "r",

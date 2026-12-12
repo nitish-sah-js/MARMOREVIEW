@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import errors
-from .api import accounts, admin_rooms, catalogue, compose, editor, files, rooms, tilescan
+from .api import accounts, admin_rooms, catalogue, compose, editor, files, rooms, share, tilescan
 from .pipeline import config, depth, intrinsic, labels
 from .pipeline.segment import get_segmenter
 
@@ -86,6 +86,8 @@ app.include_router(tilescan.router)
 app.include_router(rooms.router)
 app.include_router(editor.router)
 app.include_router(compose.router)
+# A room a seller shows a customer: the share link (its room and products only).
+app.include_router(share.router)
 # The admin's rooms and the real-room benchmark.
 app.include_router(admin_rooms.router)
 # The files (who may have one) and the health check.

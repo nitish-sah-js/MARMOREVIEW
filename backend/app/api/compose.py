@@ -37,6 +37,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     room_scan = roomscale.scaled_scan(model_scan, k)
     by_id = {s.id: s for s in room_scan.surfaces}
     customer_sid = auth.customer_session_id(request)
+    shared = auth.shared_marbles(request, room_id)  # what a share of this room lets the caller lay
 
     jobs = []  # (layer index, surface)
     seen: set[str] = set()
@@ -44,8 +45,9 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     overhang = {}  # layer index: how far the slab reaches over its base, in mm
     profiles = {}  # layer index: the product's square/eased edge profile
     for i, layer in enumerate(body.layers):
-        # the caller may only lay a product they may see: their own, or the admin's
-        m = auth.owned_marble(user, layer.marble_id, customer_sid)
+        # the caller may only lay a product they may see: their own, the admin's, or
+        # one a share of this room names
+        m = auth.owned_marble(user, layer.marble_id, customer_sid, shared)
         allowed = set(m.surfaces.split(","))
         thickness[i] = layer.thickness_mm if layer.thickness_mm is not None else m.thickness_mm
         overhang[i] = layer.overhang_mm if layer.overhang_mm is not None else m.overhang_mm

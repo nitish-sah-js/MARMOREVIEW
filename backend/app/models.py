@@ -124,6 +124,23 @@ class AuthSession(SQLModel, table=True):
     user_agent: str = ""
 
 
+class RoomShare(SQLModel, table=True):
+    """A room a seller shows a customer: the share link's token, the room and the
+    products laid on it (`app/api/share.py`).
+
+    Only the hash of the token is kept, like a session's, so a copy of the database
+    gives no usable link. Whoever holds the token may see those products on that
+    room, and nothing else (`auth.can_see_marble`).
+    """
+
+    id: str = Field(primary_key=True)
+    token_hash: str = Field(index=True, unique=True)
+    room_id: str = Field(index=True)
+    marble_ids: str  # comma list of the products it shows
+    owner_id: str = Field(index=True)  # who made it (a seller, or the admin)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class AppSetting(SQLModel, table=True):
     """A setting the app keeps in the database (the admin who owns the rows
     that existed before the sellers did)."""

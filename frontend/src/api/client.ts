@@ -8,7 +8,7 @@
 import type { Corners } from "./types";
 
 /** A failed request; `status` is the HTTP status (401 = not signed in, 403 = not
- *  allowed, 0 = the server was not reached at all). */
+ *  allowed, 0 = no answer: the server was not reached, or it did not answer in time). */
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -41,25 +41,79 @@ function sessionEnded(url: string, method: string): boolean {
   return url === "/api/auth/me" && method === "PATCH";
 }
 
+/** How long an ordinary request may take before the page stops waiting (a compose can take ~20 s). */
+export const CALL_TIMEOUT_MS = 60_000;
+/**
+ * How long a request that uploads a file may take: a photo over mobile data, and a room's upload
+ * runs the depth, the scan and the lighting in the same request (12-30 s on the server alone).
+ */
+export const UPLOAD_TIMEOUT_MS = 180_000;
+
+/** What a request that took too long says. */
+export const SLOW_UPLOAD = "The connection is slow, the upload did not finish. Try again.";
+export const SLOW_ANSWER = "The connection is slow, the server did not answer in time. Try again.";
+
+/** A request's options, and how long it may take (left out: by what it sends, see `timeoutFor`). */
+export interface CallInit extends RequestInit {
+  timeoutMs?: number;
+}
+
+/** An upload (a form with a file in it) gets the long wait; everything else the ordinary one. */
+function timeoutFor(init: RequestInit | undefined): number {
+  return init?.body instanceof FormData ? UPLOAD_TIMEOUT_MS : CALL_TIMEOUT_MS;
+}
+
 /**
  * Every request carries the cookies (the signed-in session and the customer's
  * own session), so the browser tells the server who is asking.
  */
-export async function call<T>(url: string, init?: RequestInit): Promise<T> {
-  return (await send(url, init)).json();
+export async function call<T>(url: string, init?: CallInit): Promise<T> {
+  return request(url, init, (r) => r.json() as Promise<T>);
 }
 
 /** A request whose answer is a file (an image), with the same cookies and the same failures as `call`. */
-export async function callBlob(url: string, init?: RequestInit): Promise<Blob> {
-  return (await send(url, init)).blob();
+export async function callBlob(url: string, init?: CallInit): Promise<Blob> {
+  return request(url, init, (r) => r.blob());
+}
+
+/**
+ * One request and the reading of its answer, given up after its time: a stalled upload on
+ * mobile data would otherwise leave "Saving…" on screen for ever. The time covers the answer's
+ * body too (a connection can stall halfway through it).
+ */
+async function request<T>(url: string, init: CallInit | undefined, read: (r: Response) => Promise<T>): Promise<T> {
+  const { timeoutMs, ...rest } = init ?? {};
+  const limit = timeoutMs ?? timeoutFor(rest);
+  const slow = rest.body instanceof FormData ? SLOW_UPLOAD : SLOW_ANSWER;
+  const controller = new AbortController();
+  const outer = rest.signal;
+  // the caller's own signal still cancels the request
+  const forward = () => controller.abort();
+  if (outer?.aborted) controller.abort();
+  else outer?.addEventListener("abort", forward, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // raced rather than only aborted: the answer is given up even where the abort is not honoured
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new ApiError(slow, 0)); // first, so the abort's own failure cannot win the race
+      controller.abort();
+    }, limit);
+  });
+  try {
+    return await Promise.race([send(url, { ...rest, signal: controller.signal }, outer).then(read), late]);
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener("abort", forward);
+  }
 }
 
 /** One request: the answer if it is a success, else an ApiError that reads as a sentence. */
-async function send(url: string, init?: RequestInit): Promise<Response> {
+async function send(url: string, init: RequestInit, outer: AbortSignal | null | undefined): Promise<Response> {
   let r: Response;
   try {
     r = await fetch(url, { credentials: "include", ...init });
-  } catch {
+  } catch (e) {
+    if (outer?.aborted) throw e; // the caller cancelled it: not a failure to report
     throw new ApiError(UNREACHABLE, 0);
   }
   if (!r.ok) {
@@ -70,7 +124,7 @@ async function send(url: string, init?: RequestInit): Promise<Response> {
     } catch {
       /* keep status text */
     }
-    if (r.status === 401 && sessionEnded(url, init?.method ?? "GET")) onUnauthorized?.();
+    if (r.status === 401 && sessionEnded(url, init.method ?? "GET")) onUnauthorized?.();
     throw new ApiError(msg, r.status);
   }
   return r;

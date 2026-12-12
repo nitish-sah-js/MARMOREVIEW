@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from app.pipeline import coverage, scan
+from app.pipeline.depth import RoomGeometry
 from app.pipeline.labels import CEILING, COUNTERTOP, FLOOR, OBJECT, WALL
 from app.pipeline.layout import ScanPlane
 
@@ -499,3 +500,128 @@ def test_remove_slivers():
     far = ~cv2.dilate((labels == OBJECT).astype(np.uint8), np.ones((11, 11), np.uint8)).astype(bool)
     assert np.array_equal(out[far], alpha[far])
     assert (out <= alpha).all()
+
+
+# ---------------------------------------------------------------- where a surface ends
+# MARBLE_SEAM_ENDS (the room of 2026-12-06, 99b6d728df2044fc): near a seam the planes decide
+# who owns a pixel, and a plane is infinite. Past a wall's end (a doorway, a half wall's end)
+# the floor seen beside it, just behind the wall's plane, is hit "through" the wall first and
+# lies within the wall's own depth tolerance: a tab of wall tile on the floor at every wall
+# end (bare photo once that wall is not laid).
+
+
+def _wall_that_ends():
+    """A floor 1.3 m under the camera and a wall 4 m away that exists only left of the photo's
+    middle (a doorway to its right, the floor running on through it). True labels and points."""
+    from app.pipeline.depth import RoomGeometry
+
+    h, w, f = 480, 640, 500.0
+    ys, xs = np.mgrid[0:h, 0:w]
+    rx, ry = (xs - w / 2) / f, (ys - h / 2) / f
+    with np.errstate(divide="ignore"):
+        floor_z = np.where(ry > 0, 1300.0 / np.maximum(ry, 1e-9), np.inf)
+    wall = (xs < w / 2) & (floor_z > 4000.0)
+    floor = ~wall & (floor_z < 12000.0)
+    labels = np.zeros((h, w), np.uint8)
+    labels[wall], labels[floor] = WALL, FLOOR
+    z = np.where(wall, 4000.0, np.where(floor, floor_z, 0.0))
+    points = np.stack([rx * z, ry * z, z], -1).astype(np.float32)
+    geo = RoomGeometry(points[::4, ::4].copy(), (wall | floor)[::4, ::4].copy(), 4, f)
+    rng = np.random.default_rng(0)
+    image = np.clip(np.where(wall, 150, 110)[..., None] + rng.normal(0, 4, (h, w, 3)), 0, 255).astype(np.uint8)
+    planes = [ScanPlane("floor", "floor", np.array([0.0, 1.0, 0.0]), 1300.0, floor, 0.015),
+              ScanPlane("wall-1", "wall", np.array([0.0, 0.0, 1.0]), 4000.0, wall, 0.015)]
+    past_the_end = floor & (xs >= w // 2 + 4)  # the floor seen through the doorway
+    beside_the_wall = xs < w // 2 - 40  # the real seam, away from the wall's end
+    return image, labels, planes, f, geo, past_the_end, beside_the_wall
+
+
+@pytest.mark.parametrize("value", [None, "off", "", "maybe"])
+def test_a_wall_takes_the_floor_past_its_end_today(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("MARBLE_SEAM_ENDS", raising=False)
+    else:
+        monkeypatch.setenv("MARBLE_SEAM_ENDS", value)
+    image, labels, planes, f, geo, past, _ = _wall_that_ends()
+    alphas = coverage.surface_alphas(image, labels, planes, f, geo)
+    assert ((alphas["wall-1"] > 0.5) & past).sum() > 60  # the tab of wall tile on the floor
+
+
+def test_a_wall_ends_where_it_ends(monkeypatch):
+    image, labels, planes, f, geo, past, beside = _wall_that_ends()
+    monkeypatch.delenv("MARBLE_SEAM_ENDS", raising=False)
+    today = coverage.surface_alphas(image, labels, planes, f, geo)
+    monkeypatch.setenv("MARBLE_SEAM_ENDS", "on")
+    alphas = coverage.surface_alphas(image, labels, planes, f, geo)
+    assert not ((alphas["wall-1"] > 0.05) & past).any()
+    tab = (today["wall-1"] > 0.5) & past
+    assert (alphas["floor"][tab] > 0.95).all()  # the floor has it
+    # the seam beside the wall itself is the planes' line, as today
+    for k in ("floor", "wall-1"):
+        assert np.array_equal(alphas[k][beside], today[k][beside])
+
+
+@pytest.mark.parametrize("gate", GATES, ids=GATE_IDS)
+@pytest.mark.parametrize("name", ["test_wall_seam_is_straight", "test_noisy_labels_dont_bend_seam"])
+def test_the_seams_hold_with_seam_ends_on(monkeypatch, name, gate):
+    monkeypatch.setenv("MARBLE_SEAM_ENDS", "on")
+    globals()[name](gate)
+
+
+@pytest.mark.parametrize("name", ["test_no_alpha_on_objects", "test_alphas_partition", "test_rug_stays_on_top",
+                                  "test_pixel_off_a_front_plane_goes_to_the_plane_it_is_on",
+                                  "test_wall_without_plane_is_left_out", "test_absent_label_gets_no_pixels"])
+def test_the_coverage_rules_hold_with_seam_ends_on(monkeypatch, name):
+    monkeypatch.setenv("MARBLE_SEAM_ENDS", "on")
+    globals()[name]()
+
+
+def test_seam_ends_leaves_the_ceiling_alone():
+    # A beam along a wall's top that the label model calls "ceiling" (a9cb3d3b...): the wall
+    # keeps it as today, whatever lies across the seam; and the ceiling's own claim is as it was.
+    from app.pipeline.geometry import intrinsics
+
+    h, w = 120, 160
+    labels = np.full((h, w), CEILING, np.uint8)
+    labels[80:] = WALL
+    labels[:, 100:] = FLOOR
+    support = np.zeros((h, w), bool)
+    support[80:, :20] = True  # the wall's own pixels: far to the side of most of the band
+    wall = ScanPlane("wall-1", "wall", np.array([0.0, 0.0, 1.0]), 4000.0, support, 0.015)
+    ceiling = ScanPlane("ceiling", "ceiling", np.array([0.0, -1.0, 0.0]), 1200.0, labels == CEILING, 0.015)
+    floor = ScanPlane("floor", "floor", np.array([0.0, 1.0, 0.0]), 1300.0, labels == FLOOR, 0.015)
+    everywhere = [np.ones((h, w), bool) for _ in range(3)]
+    out = coverage._across_seams([wall, ceiling, floor], everywhere, labels, intrinsics(200.0, w, h))
+    assert out[0][labels == CEILING].all()  # the wall on ceiling-labelled pixels: as before
+    assert out[1].all()  # the ceiling: as before
+    assert not out[0][labels == FLOOR].all()  # while on floor-labelled pixels the wall is held to its extent
+
+
+def _stepped_wall():
+    """One wall 4 m away, straight ahead, all of it labelled wall: a pilaster 250 mm proud
+    (columns 150-180) and, beside it, 6 px of depth between the two (the depth model's ramp
+    at a step: 200 mm off the plane, on neither)."""
+    h, w, stride = 200, 300, 4
+    z = np.full((h // stride, w // stride), 4000.0, np.float32)
+    z[:, 150 // stride:180 // stride] = 3750.0
+    z[:, 144 // stride:148 // stride] = 3800.0
+    pts = np.dstack([np.zeros_like(z), np.zeros_like(z), z])
+    geo = RoomGeometry(pts, np.ones(z.shape, bool), stride, 300.0)
+    labels = np.full((h, w), WALL, np.uint8)
+    proud = np.zeros((h, w), bool)
+    proud[:, 150:180] = True
+    step = np.zeros((h, w), bool)
+    step[:, 144:150] = True
+    wall = ScanPlane("wall-1", "wall", np.array([0.0, 0.0, 1.0]), 4000.0, ~step, 0.015, proud=proud)
+    return np.full((h, w, 3), 128, np.uint8), labels, geo, wall, step
+
+
+def test_the_step_beside_a_pilaster_is_its_walls(monkeypatch):
+    # A real room: 2 px of photo, floor to ceiling, between a tiled wall and the pilaster.
+    image, labels, geo, wall, step = _stepped_wall()
+    alpha = coverage.surface_alphas(image, labels, [wall], geo.focal_px, geo)["wall-1"]
+    assert alpha[step].min() > 0.97 and alpha.max() <= 1.0 + 1e-6
+    monkeypatch.setattr(coverage, "PROUD_CLOSE_PX", 0)  # without it the depth gate leaves the step bare
+    alpha = coverage.surface_alphas(image, labels, [wall], geo.focal_px, geo)["wall-1"]
+    assert alpha[step].mean() < 0.5
+

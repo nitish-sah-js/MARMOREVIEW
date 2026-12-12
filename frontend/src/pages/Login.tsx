@@ -3,6 +3,12 @@ import { ApiError } from "../api";
 import { useAuth } from "../auth";
 import { ErrorNote } from "../components/ErrorNote";
 
+/** A finger, not a mouse: focusing a field there opens the keyboard over half the page
+ *  before the visitor has read it, so nothing is focused on load. */
+function touchScreen(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+}
+
 /** Signing in and signing up. A seller account is active at once; the admin can
  *  deactivate it later. */
 export function Login({ onDone }: { onDone: () => void }) {
@@ -52,7 +58,7 @@ export function Login({ onDone }: { onDone: () => void }) {
       )}
       <label>
         Email
-        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" autoFocus />
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" autoFocus={!touchScreen()} />
       </label>
       <label>
         Password
