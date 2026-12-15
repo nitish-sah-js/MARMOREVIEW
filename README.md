@@ -423,6 +423,8 @@ GPU inside one request: about eleven uploads at the same moment reach that.
 each runs a small program that asks the app for rooms to scan and sends the scans back.
 They connect to the app, nothing connects to them, so no router is touched; they need
 no database and keep no photo. Any number may run, one a GPU, at home or rented.
+Step by step, with the checks and what to do when something is wrong:
+[docs/connect-gpu-pcs.md](docs/connect-gpu-pcs.md). In short:
 1. *The app.* Make a key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`
    and put it in the app's `.env.local`, with the switch, then restart the app:
    ```
