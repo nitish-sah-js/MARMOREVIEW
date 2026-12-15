@@ -1,11 +1,11 @@
 /**
  * A room link that cannot be opened must say why, and go on saying it.
  *
- * The message was set and then wiped: the catalogue is read again when the sign-in
- * state arrives, and a successful read cleared every message, the link's too. The page
- * was left on an empty catalogue with no reason. The admin was hit hardest: with no
- * product of their own, "Open" on a room of the admin page opened nothing, though the
- * admin may lay any seller's product.
+ * The message was set and then wiped: the catalogue is read for the signed-in person
+ * as the link is followed, and a successful read cleared every message, the link's too.
+ * The page was left on an empty catalogue with no reason. The admin was hit hardest:
+ * with no product of their own, "Open" on a room of the admin page opened nothing,
+ * though the admin may lay any seller's product.
  *
  * The requests are the only thing mocked.
  */
@@ -26,7 +26,7 @@ const person = (role: "admin" | "seller") => ({
 
 const tile = {
   id: "cccccccccccccccc", name: "Aqua", image_url: "/files/marbles/c.jpg", width_mm: 600, height_mm: 600,
-  finish: "polished", surfaces: ["floor", "wall"], source: "seller", owner_id: "u2", thickness_mm: 20, overhang_mm: 20,
+  finish: "polished", surfaces: ["floor", "wall"], owner_id: "u2", thickness_mm: 20, overhang_mm: 20,
   edge_profile: "square",
 };
 
@@ -46,9 +46,9 @@ let calls: Call[] = [];
 let who: ReturnType<typeof person> | null = null;
 let mine: (typeof tile)[] = [];
 let everySellers: (typeof tile)[] = [];
-/** Holds back the answer to the third read of the catalogue: the one made again once
- *  the signed-in person is known (after the start's own, and the link's). */
-let rereadHeld: Promise<void> | null = null;
+/** Holds back the answer to the first read of the catalogue: the page's own, made once
+ *  the signed-in person is known (the link's read is the second). */
+let ownReadHeld: Promise<void> | null = null;
 
 const reply = (data: unknown, status = 200) =>
   ({ ok: status < 400, status, statusText: "OK", json: async () => data }) as unknown as Response;
@@ -58,7 +58,7 @@ beforeEach(() => {
   who = null;
   mine = [];
   everySellers = [];
-  rereadHeld = null;
+  ownReadHeld = null;
   window.location.hash = "";
   URL.createObjectURL = vi.fn(() => "blob:preview");
   URL.revokeObjectURL = vi.fn();
@@ -67,7 +67,7 @@ beforeEach(() => {
     calls.push({ url, method: init?.method ?? "GET" });
     if (url === "/api/auth/me") return who ? reply(who) : reply({ detail: "sign in first" }, 401);
     if (url === "/api/marbles") {
-      if (rereadHeld && count("/api/marbles") === 3) await rereadHeld;
+      if (ownReadHeld && count("/api/marbles") === 1) await ownReadHeld;
       return reply(mine);
     }
     if (url === "/api/admin/marbles") {
@@ -100,23 +100,23 @@ const count = (url: string) => calls.filter((c) => c.url === url).length;
 const composed = () => calls.some((c) => c.method === "POST" && c.url === `/api/rooms/${ROOM}/compose`);
 
 /** Everything the page asks at the start has been answered: who is signed in, the
- *  catalogue (at the start and again once the person is known), the link's own reads. */
+ *  catalogue (once the person is known), the link's own reads. */
 async function settled() {
   const bar = await screen.findByRole("banner");
   await within(bar).findByRole("button", { name: "Sign out" });
-  await waitFor(() => expect(count("/api/marbles")).toBeGreaterThanOrEqual(3));
+  await waitFor(() => expect(count("/api/marbles")).toBeGreaterThanOrEqual(2));
   await new Promise((r) => setTimeout(r, 0));
 }
 
 describe("a room link that cannot be opened", () => {
-  it("says why, also after the catalogue is read again for the signed-in person", async () => {
+  it("says why, also after the page's own read of the catalogue has answered", async () => {
     who = person("seller");
     let release!: () => void;
-    rereadHeld = new Promise<void>((done) => (release = done));
+    ownReadHeld = new Promise<void>((done) => (release = done));
     await openAt(`#room=${ROOM}&kind=wall`);
     await screen.findByText(NOTICE);
-    // as in a browser: the catalogue's second read answers after the link has said why
-    await waitFor(() => expect(count("/api/marbles")).toBe(3));
+    // as in a browser: the page's own read of the catalogue answers after the link has said why
+    expect(count("/api/marbles")).toBe(2);
     await act(async () => {
       release();
       await new Promise((r) => setTimeout(r, 20));

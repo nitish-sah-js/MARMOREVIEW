@@ -34,9 +34,8 @@ export interface Marble {
   finish: Finish;
   image_url: string;
   surfaces: Kind[];
-  source: "seller" | "customer";
-  /** the seller it belongs to (null: a customer's own upload) */
-  owner_id: string | null;
+  /** the seller (or the admin) it belongs to */
+  owner_id: string;
   /** the admin's view says whose it is */
   seller?: string;
   /** the slab's edge (countertops): how thick it is, how far it reaches over its base */
@@ -50,7 +49,7 @@ export interface Marble {
 /** How a slab's corner is finished. */
 export type EdgeProfile = "square" | "eased" | "bevel" | "half_bullnose" | "full_bullnose";
 
-/** What a tile's details are set to (the surfaces as the API takes them: a comma list). */
+/** What a product's details are set to (the surfaces as the API takes them: a comma list). */
 export interface TileDetails {
   name?: string;
   width_mm?: number;
@@ -60,48 +59,6 @@ export interface TileDetails {
   thickness_mm?: number;
   overhang_mm?: number;
   edge_profile?: EdgeProfile;
-}
-
-/** A tile the seller keeps for itself: its photo and its details, not published to
- * the customers until the seller puts it in their own catalogue. */
-export interface SavedTile {
-  id: string;
-  name: string;
-  width_mm: number;
-  height_mm: number;
-  finish: Finish;
-  image_url: string;
-  surfaces: Kind[];
-  thickness_mm: number;
-  overhang_mm: number;
-  edge_profile: EdgeProfile;
-  /** the seller it belongs to */
-  owner_id: string | null;
-  /** the admin's view says whose it is */
-  seller?: string;
-}
-
-/** A line of a seller's history: what it changed on its photos. */
-export interface ShopEvent {
-  id: string;
-  at: string;
-  kind:
-    | "tile_saved"
-    | "tile_edited"
-    | "tile_photo"
-    | "tile_published"
-    | "tile_forgotten"
-    | "product_added"
-    | "product_edited"
-    | "product_photo"
-    | "product_deleted";
-  what: string;
-  tile_id: string | null;
-  image_url: string | null;
-  details: Record<string, unknown>;
-  owner_id?: string | null;
-  /** the admin's view says whose it is */
-  seller?: string;
 }
 
 /** What the training corpus holds (the admin's overview). */
@@ -143,7 +100,21 @@ export interface Room {
   image_url: string;
   width: number;
   height: number;
+  /** What the room is called when it is kept as a preset (and whether every seller has it). */
+  preset?: { name: string; shared: boolean } | null;
+  /** Whether the room is the signed-in person's own (the admin has every room open). */
+  mine?: boolean;
   scan: Scan;
+}
+
+/** A room to start from: the caller's own preset, or one the admin shares. */
+export interface Preset {
+  id: string;
+  name: string;
+  shared: boolean;
+  image_url: string;
+  width: number;
+  height: number;
 }
 
 export interface EdgeSettings {
@@ -172,20 +143,6 @@ export type SkirtingState = "on" | "off" | "none";
 export interface ComposeAnswer {
   image_url: string;
   skirting?: SkirtingState;
-}
-
-/** A share of a room just made: the token its link carries (`backend/app/api/share.py`). */
-export interface ShareMade {
-  token: string;
-  room_id: string;
-  /** the products it shows: the ones named, and the tiles the room's split parts carry */
-  marble_ids: string[];
-}
-
-/** A share link opened: its room, and the products it shows there. */
-export interface OpenedShare {
-  room_id: string;
-  products: Marble[];
 }
 
 export interface AddSurfaceParams {
@@ -283,10 +240,27 @@ export interface AdminRoom {
   fixes: number;
   in_benchmark: boolean;
   changed_since: boolean;
+  owner_id: string;
+  /** Whose it is: the shop's name, the person's, or their email. */
+  seller: string;
+  preset: "none" | "seller" | "shared";
+  preset_name: string;
+  /** What was laid on it, oldest first. */
+  tiles: { surface: Kind; name: string }[];
+  /** Its last finished picture (null: nothing was laid on it yet). */
+  last_render_url: string | null;
+}
+
+/** A tile and the number of rooms it was laid on (the admin's "Tiles tried"). */
+export interface TileUse {
+  marble_id: string;
+  name: string;
+  seller: string;
+  rooms: number;
+  last_at: string;
 }
 
 /** A seller, as the admin sees them. */
 export interface Seller extends User {
   products: number;
-  tiles: number;
 }

@@ -25,7 +25,7 @@ COUNTER = (-1500.0, 1500.0, 2600.0, 3200.0, 500.0)
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, database):
     """The API, with the models off (the scan is stubbed where it is needed)."""
     monkeypatch.setenv("MARBLE_SEGMENTER", "classic")
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
@@ -36,7 +36,6 @@ def client(tmp_path, monkeypatch):
     from app.pipeline import depth, intrinsic, labels, segment
 
     monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
     monkeypatch.setattr(segment, "_segmenter", None)
     monkeypatch.setattr(depth, "_estimator", None)
     monkeypatch.setattr(depth, "_failed", False)
@@ -44,22 +43,19 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(labels, "_failed", False)
     monkeypatch.setattr(intrinsic, "_decomposer", None)
     monkeypatch.setattr(intrinsic, "_failed", False)
-    from fastapi.testclient import TestClient
-
     from app.main import app
     from app.products import product_texture
+    from tests.people import seller
 
     product_texture.cache_clear()
-    return TestClient(app)
+    # Nobody does anything without an account: the tests' client is a signed-in seller.
+    return seller(app, "seller@example.com")
 
 
 @pytest.fixture()
 def seller_client(client):
-    """A signed-in seller: a client of its own, on the same database."""
-    from app.main import app
-    from tests.people import seller
-
-    return seller(app, "seller@example.com")
+    """The same seller: the room and the product laid on it are one person's."""
+    return client
 
 
 @pytest.fixture(scope="module")
@@ -452,7 +448,7 @@ def test_a_countertop_drawn_by_hand_gets_its_slab_face(client, seller_client, mo
     def render():
         r = seller_client.post("/api/render", json=body)
         assert r.status_code == 200, r.text
-        name = r.json()["image_url"].rsplit("/", 1)[1]
+        name = r.json()["image_url"].split("/files/renders/", 1)[1]
         return cv2.imdecode(np.fromfile(str(storage.root() / "renders" / name), np.uint8),
                             cv2.IMREAD_COLOR)
 

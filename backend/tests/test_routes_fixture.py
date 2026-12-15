@@ -39,7 +39,7 @@ def routes() -> list[str]:
 
 def test_the_fixture_matches_the_routes():
     now = routes()
-    assert len(now) >= 40, "the route list is nearly empty: the app's routes were not found"
+    assert len(now) >= 30, "the route list is nearly empty: the app's routes were not found"
     if os.environ.get("FREEZE_ROUTES"):
         with io.open(FIXTURE, "w", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(now, indent=2) + "\n")

@@ -64,8 +64,8 @@ function timeoutFor(init: RequestInit | undefined): number {
 }
 
 /**
- * Every request carries the cookies (the signed-in session and the customer's
- * own session), so the browser tells the server who is asking.
+ * Every request carries the cookie of the signed-in session, so the browser tells the
+ * server who is asking.
  */
 export async function call<T>(url: string, init?: CallInit): Promise<T> {
   return request(url, init, (r) => r.json() as Promise<T>);

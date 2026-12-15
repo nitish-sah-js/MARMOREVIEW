@@ -61,18 +61,3 @@ def product(client, **extra) -> dict:
                     data=data)
     assert r.status_code == 200, r.text
     return r.json()
-
-
-def tile(client, **extra) -> dict:
-    """A tile in the caller's own library."""
-    import cv2
-
-    from . import synthetic as syn
-
-    data = {"name": "Slab", "width_mm": "1200", "height_mm": "600", **extra}
-    r = client.post("/api/seller/tiles",
-                    files={"image": ("m.jpg", cv2.imencode(".jpg", syn.make_marble())[1].tobytes(),
-                                     "image/jpeg")},
-                    data=data)
-    assert r.status_code == 200, r.text
-    return r.json()

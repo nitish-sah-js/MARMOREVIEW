@@ -1,10 +1,11 @@
 /**
- * Signing out must leave the customer page empty.
+ * Signing out must leave nothing of the seller on screen.
  *
- * The seller showed a customer a room with a private product of theirs, signed out and
- * handed over the phone: the room, the product and the editor stayed on screen (the
- * app's state was the seller's), and the next compose answered 404 "no such product".
- * Whenever the signed-in person changes, the customer side starts clean.
+ * The seller showed a customer a room with a product of theirs, signed out and handed
+ * over the phone: the room, the product and the editor stayed on screen (the app's state
+ * was the seller's), and the next compose answered 404 "no such product". Signed out, the
+ * page is the sign-in page; whenever the signed-in person changes, the room view starts
+ * clean.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -24,7 +25,7 @@ const sellerAccount = {
 
 const privateTile = {
   id: "cccccccccccccccc", name: "Private Aqua", image_url: "/files/marbles/c.jpg", width_mm: 600, height_mm: 600,
-  finish: "polished", surfaces: ["floor", "wall"], source: "seller", owner_id: "u1", thickness_mm: 20,
+  finish: "polished", surfaces: ["floor", "wall"], owner_id: "u1", thickness_mm: 20,
   overhang_mm: 20, edge_profile: "square",
 };
 
@@ -61,7 +62,7 @@ beforeEach(() => {
       signedIn = false;
       return reply({ ok: true });
     }
-    if (url === "/api/marbles") return reply(signedIn ? [privateTile] : []);
+    if (url === "/api/marbles") return signedIn ? reply([privateTile]) : reply({ detail: "sign in first" }, 401);
     if (url === `/api/rooms/${ROOM}`) return reply(room);
     if (url.endsWith("/compose")) {
       return signedIn ? reply({ image_url: "/files/renders/r.jpg" }) : reply({ detail: "no such product" }, 404);
@@ -76,7 +77,7 @@ afterEach(() => {
 });
 
 describe("signing out", () => {
-  it("returns to an empty customer page: no room, no tile, no notice", async () => {
+  it("returns to the sign-in page: no room, no tile, no notice", async () => {
     window.location.hash = `#room=${ROOM}&kind=wall`;
     await new Promise((r) => setTimeout(r, 0));
     render(<AuthProvider><App /></AuthProvider>);
@@ -89,13 +90,12 @@ describe("signing out", () => {
 
     calls = [];
     await userEvent.click(out);
-    await within(bar).findByRole("link", { name: "Sign in" });
+    await screen.findByRole("heading", { name: "Sign in" });
     await waitFor(() => expect(screen.queryByRole("button", { name: /Back to products/ })).toBeNull());
     await waitFor(() => expect(screen.queryByText("Private Aqua")).toBeNull());
-    // the catalogue was read again for the visitor, and nothing composes the seller's room
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/marbles")).toBe(true));
+    // nothing is asked for the visitor, and nothing composes the seller's room
     await new Promise((r) => setTimeout(r, 400)); // past the compose delay
-    expect(calls.some((c) => c.url.endsWith("/compose"))).toBe(false);
+    expect(calls.map((c) => c.url)).toEqual(["/api/auth/logout"]);
     expect(screen.queryByText(/no such product/)).toBeNull();
     expect(screen.queryByText(/room link/)).toBeNull();
     expect(window.location.hash).toBe("");
@@ -117,32 +117,16 @@ describe("the app's state when the signed-in person changes", () => {
   const scan = { status: "ok", surfaces: [] } as unknown as Scan;
   const aRoom = { id: ROOM, image_url: "", width: 800, height: 600, scan } as Room;
 
-  it("drops the pick, the room, the editor and the shared tiles, and keeps the page", () => {
-    let state = initialShell("");
+  it("drops the pick, the room and the editor, and keeps the page", () => {
+    let state = initialShell("#seller");
     state = shellReducer(state, { type: "catalogueKind", kind: "wall" });
-    state = shellReducer(state, {
-      type: "restore", room: aRoom, layers: [], product: tile, kind: "wall", shared: [tile], share: "t".repeat(43),
-    });
+    state = shellReducer(state, { type: "restore", room: aRoom, layers: [], product: tile, kind: "wall" });
     state = shellReducer(state, { type: "fix", room: aRoom, kind: "wall" });
     state = shellReducer(state, { type: "fixDone", scan, roomId: ROOM, kind: "wall" });
     state = shellReducer(state, { type: "fix", room: aRoom, kind: "wall" });
-    state = shellReducer(state, { type: "ownTile", open: true });
     expect(state.picked && state.restore && state.fixing && state.scanPatch).toBeTruthy();
-    expect(state.restore?.share).toBe("t".repeat(43));
 
     const after = shellReducer(state, { type: "signedInChanged" });
-    expect(after).toEqual({ ...initialShell(""), catalogueKind: "wall" });
-    expect(after.shared).toEqual([]);
-  });
-
-  it("keeps the shared tiles of a link only on that link's room", () => {
-    const withShare = shellReducer(initialShell(""), {
-      type: "restore", room: aRoom, layers: [], product: tile, kind: "wall", shared: [tile],
-    });
-    expect(withShare.shared).toEqual([tile]);
-    expect(shellReducer(withShare, { type: "pick", product: tile, kind: "floor" }).shared).toEqual([tile]);
-    const another = shellReducer(withShare, { type: "restore", room: { ...aRoom, id: "b".repeat(16) }, layers: [], product: tile, kind: "wall" });
-    expect(another.shared).toEqual([]);
-    expect(shellReducer(withShare, { type: "roomDeleted", id: ROOM }).shared).toEqual([]);
+    expect(after).toEqual({ ...initialShell("#seller"), catalogueKind: "wall" });
   });
 });

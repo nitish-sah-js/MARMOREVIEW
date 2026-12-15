@@ -4,9 +4,9 @@ import type {
   AdminRoom,
   BenchmarkStatus,
   Marble,
-  SavedTile,
+  Preset,
   Seller,
-  ShopEvent,
+  TileUse,
   TrainingSummary,
 } from "./types";
 
@@ -18,14 +18,17 @@ export const admin = {
     call<{ ok: boolean }>(`/api/admin/sellers/${id}/reset-password`, json({ password })),
   listAllMarbles: (sellerId?: string) =>
     call<Marble[]>(`/api/admin/marbles${sellerQuery(sellerId)}`),
-  listAllTiles: (sellerId?: string) =>
-    call<SavedTile[]>(`/api/admin/tiles${sellerQuery(sellerId)}`),
-  listAllHistory: (sellerId?: string) =>
-    call<ShopEvent[]>(`/api/admin/history${sellerQuery(sellerId)}`),
   /** What the training corpus holds. */
   adminTraining: () => call<TrainingSummary>("/api/admin/training"),
-  /** Every room, newest first, with what was fixed and whether it is in the benchmark. */
-  adminRooms: () => call<{ rooms: AdminRoom[]; total: number; benchmark_rooms: number }>("/api/admin/rooms"),
+  /** The rooms, newest first, fifty at a time from `offset`: whose each is, what was laid
+   *  on it, what was fixed and whether it is in the benchmark. */
+  adminRooms: (offset = 0) =>
+    call<{ rooms: AdminRoom[]; total: number; benchmark_rooms: number }>(
+      `/api/admin/rooms${offset ? `?offset=${offset}` : ""}`),
+  /** Make a preset every seller has from this room (a copy: the room stays its seller's). */
+  sharePreset: (roomId: string, name: string) => call<Preset>(`/api/admin/rooms/${roomId}/preset`, json({ name })),
+  /** The tiles laid on the most rooms, first. */
+  tileUse: () => call<TileUse[]>("/api/admin/tile-use"),
   /** The real-room benchmark: is this room in it ("This room is correct"). */
   benchmarkStatus: (roomId: string) => call<BenchmarkStatus>(`/api/admin/benchmark/${roomId}`),
   /** Save the room, as its surfaces are now, as ground truth (again, if it is in). */

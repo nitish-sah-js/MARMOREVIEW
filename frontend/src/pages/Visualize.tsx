@@ -6,7 +6,7 @@ import { useVisualize, DOT_MIN, DOT_MAX, TOOLS, SHAPE_HINTS, TOOL_HINTS, type Pr
 import { ErrorNote } from "../components/ErrorNote";
 import { PhotoInput } from "../components/PhotoInput";
 
-/** Customer side: upload a room, tap the surface, pick a marble, see it installed. */
+/** The manual editor: upload a room, tap the surface, pick a marble, see it installed. */
 export function Visualize(props: Props) {
   const { marbles } = props;
   const {

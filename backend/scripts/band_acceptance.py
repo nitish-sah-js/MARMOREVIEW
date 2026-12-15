@@ -1,11 +1,10 @@
 """The rim of old surface around objects, in the room view: off and on, on real rooms.
 
-For each room the compose runs twice through `api.compose.compose` itself (the stored scan, shading
+For each room the room view is drawn twice by `api.compose.draw` itself (the stored scan, shading
 and geometry; no model is loaded), once with `MARBLE_BAND=off` and once with `MARBLE_BAND=on` (both set
 explicitly: the band is off by default), with one
 layer: the wall product on every wall of the scan (and the floor product on the floor, when
-given). Each call saves a render under `storage/renders`; it is read, copied to `--out` and
-that one file is deleted again, so the storage is as it was.
+given). Nothing is written to the storage.
 
 The number per room is **the old surface left in the ring** (`band.doubt_band`'s ring): the mean
 over the ring of clip(|image - new| / max(|old - new|, 8), 0, 1), where `old` and `new` are the
@@ -43,7 +42,6 @@ import logging  # noqa: E402
 # and a script that does not import the server has to say it itself.
 logging.basicConfig(level=logging.INFO)
 
-from starlette.requests import Request  # noqa: E402
 from sqlmodel import select  # noqa: E402
 
 from app import models, storage  # noqa: E402
@@ -62,17 +60,13 @@ def _compose(room_id: str, layers: list, user, band_on: bool) -> np.ndarray:
     os.environ["MARBLE_BAND"] = "on" if band_on else "off"
     try:
         body = schemas.ComposeIn(layers=layers)
-        res = room_view.compose(room_id, body, Request({"type": "http", "headers": []}), user)
+        out, _, _ = room_view.draw(room_id, body, user)
     finally:
         if old is None:
             os.environ.pop("MARBLE_BAND", None)
         else:
             os.environ["MARBLE_BAND"] = old
-    name = res["image_url"].rsplit("/", 1)[1]
-    try:
-        return storage.load_image("renders", name)
-    finally:
-        storage.path("renders", name).unlink(missing_ok=True)
+    return out
 
 
 def _tones(photo: np.ndarray, render: np.ndarray, sure: np.ndarray):

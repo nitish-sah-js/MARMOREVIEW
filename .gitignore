@@ -12,3 +12,6 @@ frontend/dist/
 .env
 # Graphify's knowledge graph (rebuilt locally)
 graphify-out/
+
+# The server's and the tunnel's logs
+backend/*.log

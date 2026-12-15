@@ -1,6 +1,6 @@
 /**
- * The cross on the admin's cards: a room, a product, a saved photo and a line of the
- * history are deleted after "are you sure", and not without it.
+ * The cross on the admin's cards: a room and a product are deleted after "are you
+ * sure", and not without it.
  */
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,15 +18,11 @@ const ROOM = "aaaaaaaaaaaaaaaa";
 const aRoom = {
   id: ROOM, image_url: `/files/rooms/${ROOM}.jpg`, width: 800, height: 600, created_at: "2026-11-29T10:00:00+00:00",
   scan_status: "ok", surfaces: 5, hand_surfaces: 2, fixes: 3, in_benchmark: true, changed_since: false,
+  owner_id: "u2", seller: "ana@example.com", preset: "none", preset_name: "", tiles: [], last_render_url: null,
 };
 const product = {
   id: "cccccccccccccccc", name: "Aqua", image_url: "/files/marbles/c.jpg", width_mm: 600, height_mm: 600,
-  finish: "polished", surfaces: ["wall"], source: "seller", owner_id: "u2", seller: "ana@example.com",
-};
-const saved = { ...product, id: "dddddddddddddddd", name: "Slab photo", image_url: "/files/tiles/d.jpg" };
-const edit = {
-  id: "eeeeeeeeeeeeeeee", at: "2026-11-29T09:00:00+00:00", kind: "tile_saved", what: "Saved a tile", tile_id: null,
-  image_url: null, details: {}, owner_id: "u2", seller: "ana@example.com",
+  finish: "polished", surfaces: ["wall"], owner_id: "u2", seller: "ana@example.com",
 };
 
 beforeEach(() => {
@@ -43,8 +39,6 @@ beforeEach(() => {
     const left = <T extends { id: string }>(rows: T[]) => rows.filter((r) => !gone.some((u) => u.endsWith(r.id)));
     if (url === "/api/admin/rooms") return reply({ rooms: left([aRoom]), total: left([aRoom]).length, benchmark_rooms: 1 });
     if (url.startsWith("/api/admin/marbles")) return reply(left([product]));
-    if (url.startsWith("/api/admin/tiles")) return reply(left([saved]));
-    if (url.startsWith("/api/admin/history")) return reply(left([edit]));
     if (url === "/api/admin/training") return reply({ products: 0, photos: 0, edits: 0, sellers: [] });
     return reply([]);
   }));
@@ -78,17 +72,24 @@ describe("the admin's delete crosses", () => {
     expect(deletes()).toEqual([]);
   });
 
-  it("deletes a product, a saved photo and a line of the history", async () => {
+  it("deletes a product", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const onChange = vi.fn();
     render(<Admin onChange={onChange} />);
     await userEvent.click(await screen.findByRole("button", { name: "Delete Aqua" }));
-    await waitFor(() => expect(deletes()).toContain("/api/marbles/cccccccccccccccc"));
-    expect(onChange).toHaveBeenCalled(); // the customer page's catalogue is read again
-    await userEvent.click(await screen.findByRole("button", { name: "Delete the saved photo Slab photo" }));
-    await waitFor(() => expect(deletes()).toContain("/api/seller/tiles/dddddddddddddddd"));
-    await userEvent.click(await screen.findByRole("button", { name: "Delete the history line: Saved a tile" }));
-    await waitFor(() => expect(deletes()).toContain("/api/seller/history/eeeeeeeeeeeeeeee"));
+    await waitFor(() => expect(deletes()).toEqual(["/api/marbles/cccccccccccccccc"]));
+    expect(onChange).toHaveBeenCalled(); // the room view's catalogue is read again
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Delete Aqua" })).toBeNull());
+  });
+
+  it("lists the sellers, the rooms, the tiles tried, the products and the corpus, and nothing else", async () => {
+    render(<Admin />);
+    await screen.findByRole("img", { name: "Aqua" });
+    expect(screen.queryByRole("heading", { name: /Saved photos/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Edits/ })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Tiles" })).toBeNull();
+    expect([...new Set(calls.map((c) => c.url))].sort()).toEqual(
+      ["/api/admin/marbles", "/api/admin/rooms", "/api/admin/sellers", "/api/admin/tile-use", "/api/admin/training"]);
   });
 
   it("shows each list as it arrives", async () => {

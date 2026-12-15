@@ -78,11 +78,6 @@ def _layers(room_scan: scan.RoomScan, products: dict[str, str]) -> list[schemas.
     return layers
 
 
-class _NoCookies:
-    """A request without a customer session: the script composes as the admin."""
-    cookies: dict = {}
-
-
 def _admin():
     """The admin may use every seller's product (compose checks who is asking)."""
     from sqlmodel import select
@@ -99,10 +94,9 @@ def _compose(room_id: str, layers: list[schemas.ComposeLayer], shading, shading_
     started = time.perf_counter()
     with patch.object(intrinsic, "load_shading", return_value=shading), \
          patch.object(intrinsic, "shading_key", return_value=shading_key):
-        result = room_view.compose(room_id, body, _NoCookies(), _admin())
+        out, _, _ = room_view.draw(room_id, body, _admin())
     elapsed = time.perf_counter() - started
-    name = Path(result["image_url"]).name
-    return storage.load_image("renders", name), elapsed
+    return out, elapsed
 
 
 def _write(path: Path, image: np.ndarray) -> None:

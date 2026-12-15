@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef } from "react";
 
 import type { Kind, Marble } from "./api";
 import { useAuth } from "./auth";
-import { OwnTileForm } from "./components/OwnTileForm";
 import { TopBar } from "./components/TopBar";
 import { useCatalogue } from "./hooks/useCatalogue";
 import { useLinks } from "./hooks/useLinks";
@@ -19,24 +18,21 @@ import { ErrorNote } from "./components/ErrorNote";
  * The app: which page is shown and what it is shown with. Its state is one reducer
  * (`lib/shell.ts`), the catalogue is a hook that follows who is signed in
  * (`hooks/useCatalogue.ts`), and the address is followed by another (`hooks/useLinks.ts`).
+ *
+ * Everything needs an account (a seller's, or the admin's): without one, whatever the
+ * address says, the page is the sign-in page.
  */
 export function App() {
   const { user, loading } = useAuth();
   const [shell, dispatch] = useReducer(shellReducer, window.location.hash, initialShell);
-  const { page, catalogueKind, ownTile, picked, browsing, fixing, scanPatch, restore, shared } = shell;
+  const { page, catalogueKind, picked, browsing, fixing, scanPatch, restore } = shell;
   const catalogue = useCatalogue(user?.id);
   const { products, error, refresh, setNotice } = catalogue;
-  useLinks(catalogue, dispatch);
-  /** What the room view and its editor may lay: the person's own, and what a seller's
-   *  share link shows on the room open (only there: the catalogue is the person's own). */
-  const roomProducts = useMemo(
-    () => (shared.length ? [...products, ...shared.filter((s) => !products.some((p) => p.id === s.id))] : products),
-    [products, shared],
-  );
+  useLinks(catalogue, dispatch, !!user);
 
-  // Somebody else signed in, or out: the customer side was the last person's, so it starts
+  // Somebody else signed in, or out: the room view was the last person's, so it starts
   // clean (the catalogue follows by itself, `useCatalogue`). The first answer of who is
-  // signed in is not a change: a room opened from a link while it was asked stays.
+  // signed in is not a change.
   const who = loading ? undefined : (user?.id ?? null);
   const lastWho = useRef<string | null | undefined>(undefined);
   useEffect(() => {
@@ -57,17 +53,18 @@ export function App() {
   );
   /** A room the admin deleted: if it is the one open in the room view, close it. */
   const roomDeleted = useCallback((id: string) => dispatch({ type: "roomDeleted", id }), []);
+  /** Signed in at the sign-in address: on to the products. */
+  const leaveLogin = () => {
+    window.location.hash = "";
+    dispatch({ type: "page", page: "customer" });
+  };
 
-  /** The seller and the admin pages need an account; without one, the sign-in page. */
-  const needsAccount = page === "seller" || page === "admin";
-  if (needsAccount && !loading && !user) {
+  if (!user) {
     return (
       <>
-        <TopBar page={page} user={user} />
-        <main>
-          {/* signed in: the page that was asked for (the address still says which) */}
-          <Login onDone={() => undefined} />
-        </main>
+        <TopBar page={page} user={null} />
+        {/* signed in: the page that was asked for (the address still says which) */}
+        <main>{!loading && <Login onDone={page === "login" ? leaveLogin : () => undefined} />}</main>
       </>
     );
   }
@@ -77,20 +74,11 @@ export function App() {
       <TopBar page={page} user={user} />
       <main>
         <ErrorNote message={error} />
-        {page === "login" && (
-          <Login
-            onDone={() => {
-              window.location.hash = "";
-              dispatch({ type: "page", page: "customer" });
-            }}
-          />
-        )}
-        {page === "seller" && user && <SellerConsole onChange={refresh} />}
-        {page === "admin" && user?.role === "admin" && <Admin onRoomDeleted={roomDeleted} onChange={refresh} />}
-        {page === "admin" && user && user.role !== "admin" && (
-          <p className="error">That page is for the admin only.</p>
-        )}
-        {/* The customer side stays mounted while hidden, so the room survives a visit to the seller's page. */}
+        {page === "login" && <Login onDone={leaveLogin} />}
+        {page === "seller" && <SellerConsole onChange={refresh} />}
+        {page === "admin" && user.role === "admin" && <Admin onRoomDeleted={roomDeleted} onChange={refresh} />}
+        {page === "admin" && user.role !== "admin" && <p className="error">That page is for the admin only.</p>}
+        {/* The room view's side stays mounted while hidden, so the room survives a visit to the seller's page. */}
         <div hidden={page !== "customer"}>
           {picked && (
             <div hidden={browsing || !!fixing}>
@@ -101,7 +89,7 @@ export function App() {
                   starts a new one: `restore.n` is its key. */}
               <RoomView
                 key={restore?.n ?? 0}
-                products={roomProducts}
+                products={products}
                 initial={picked}
                 restore={restore}
                 scanPatch={scanPatch}
@@ -116,7 +104,7 @@ export function App() {
               </button>
               <Visualize
                 key={fixing.room.id + (fixing.surface?.id ?? "")}
-                marbles={roomProducts}
+                marbles={products}
                 room={fixing.room}
                 kind={fixing.kind}
                 replaces={fixing.surface?.id}
@@ -125,24 +113,14 @@ export function App() {
               />
             </>
           )}
-          {browsing && !fixing && (ownTile ? (
-            <OwnTileForm
-              onCancel={() => dispatch({ type: "ownTile", open: false })}
-              onAdded={(m) => {
-                dispatch({ type: "ownTile", open: false });
-                refresh();
-                pick(m, m.surfaces[0] as Kind);
-              }}
-            />
-          ) : (
+          {browsing && !fixing && (
             <Catalogue
               products={products}
               kind={catalogueKind}
               onKind={(kind) => dispatch({ type: "catalogueKind", kind })}
               onPick={pick}
-              onOwnTile={() => dispatch({ type: "ownTile", open: true })}
             />
-          ))}
+          )}
         </div>
       </main>
     </>

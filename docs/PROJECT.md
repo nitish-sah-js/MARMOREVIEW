@@ -8,14 +8,15 @@ exists. Whether a sentence is right is still for a person to read.
 
 ## What it is
 
-A seller keeps a catalogue of stone and tile. A customer uploads a photo of a room and
-sees a tile laid on its floor, walls and countertops, in perspective and at real size.
+A seller keeps a catalogue of stone and tile. With the customer beside them, the seller
+uploads a photo of a room and sees a tile laid on its floor, walls and countertops, in
+perspective and at real size. Only the sellers and the admin have accounts and use the app.
 Wrong surfaces are fixed by hand in the editor; a surface can be split into parts with
 their own tiles.
 
 Two programs in one repository:
 
-- `backend/`: FastAPI and SQLModel on SQLite (Python 3.12). It holds the accounts, the
+- `backend/`: FastAPI and SQLModel on Postgres (Python 3.12). It holds the accounts, the
   catalogues and the rooms, runs the vision models, draws the result, and serves the
   built frontend.
 - `frontend/`: React 18 and TypeScript, built by Vite. One page, no router library: the
@@ -34,6 +35,10 @@ From the repository root, in Git Bash on Windows.
 | `cd frontend && npm run dev` | The frontend on port 5173 with hot reload; `/api` and `/files` go to port 8000 | While editing screens |
 | `cd backend && .venv/Scripts/python scripts/create_admin.py` | Makes the admin account (email and password from `.env.local`) | Once per database |
 
+The rows are in a Postgres database, named by `MARBLE_DATABASE_URL` in `.env.local`; the
+server does not start without it. The tests use `MARBLE_TEST_DATABASE_URL`. The README
+says how to make both.
+
 ## Folder map
 
 ```
@@ -43,27 +48,32 @@ backend/app/errors.py                   the one answer to an error nobody planne
 backend/app/schemas.py                  the request bodies of the room endpoints
 backend/app/products.py                 what a product may be: limits, defaults, the texture cache
 backend/app/auth.py                     passwords, sessions, and who may see what
-backend/app/models.py                   the tables, and the small SQLite migration
-backend/app/storage.py                  the files, behind one BlobStore interface
+backend/app/models.py                   the tables, and the database they live in (Postgres)
+backend/app/storage.py                  the files: this machine's disk, and the bucket that mirrors it
 backend/app/seller_training.py          the sellers' training corpus: uploads, replaced photos, edits
 backend/app/training.py                 the log of room scans and hand fixes (customers' photos: mind retention)
 backend/app/benchmark.py                the real-room benchmark's rooms, frozen as ground truth
 backend/app/api/accounts.py             signup, login, logout, the profile
-backend/app/api/catalogue.py            the sellers' products and libraries, the admin's views of them
+backend/app/api/catalogue.py            the sellers' products, the admin's views of them
 backend/app/api/tilescan.py             the tile scan: where the tile is in a seller's photo, and its preview
 backend/app/api/rooms.py                a room: upload, scan, its surfaces and splits
 backend/app/api/editor.py               the manual editor: segment, loops, the edge, its preview
 backend/app/api/compose.py              the room view: every chosen surface drawn with its tile
-backend/app/api/share.py                a room shared with a customer: the token, and what it lets them see
+backend/app/api/presets.py              preset rooms: a seller's own, the admin's shared ones, a copy to start from
 backend/app/api/admin_rooms.py          the admin's rooms and the real-room benchmark
 backend/app/api/files.py                /files (who may have a file) and the health check
 backend/app/services/scanning.py        the upload's models; finding a room and its scan again
 backend/app/services/geometry_cache.py  the depth points, the floor, the walls' frame, cached
 backend/app/services/scaling.py         the room's one scale
+backend/app/services/room_files.py      a room's files in the bucket: copied there, fetched back; an old room made slim
+backend/app/services/presets.py         a preset: who may start from it, and the copy they get
+backend/app/services/room_record.py     what is kept of a room for the admin: the tiles laid, the last picture
+backend/app/services/scan_queue.py      the line for the GPU: one room scanned at a time
 backend/app/services/selections.py      the editor's masks and what each edit added and cut
 backend/app/services/drawing.py         the render order, a split's parts, a hand-drawn worktop's faces
 backend/app/services/cladding.py        a clad object: its faces, their grid, their light
 backend/app/pipeline/                   the vision and the render: arrays in, arrays out, no request
+backend/migrations/                     the revisions that make and change the tables (Alembic)
 backend/scripts/                        one-off tools: the admin account, audits, acceptance runs, fixtures
 backend/tests/                          pytest; tests/reference and tests/reference_compose are pixel references
 frontend/src/main.tsx                   mounts the app inside ErrorBoundary and AuthProvider
@@ -81,18 +91,18 @@ docs/                                   this page, the acceptance records, the p
 samples/                                synthetic slabs and rooms for trying it out
 ```
 
-`backend/storage/` (the database, uploads, scans, renders) appears when the app first runs.
+`backend/storage/` (uploads, scans, renders) appears when the app first runs.
 It is dev data and git ignores it.
 
 ## Where new code goes
 
 | You are adding | It goes in | And then |
 |---|---|---|
-| a new route | `backend/app/api/<subject>.py`. A new subject is a new file with its own `router`, included in `main.py` | Add its row to the README's API table and refresh `routes.json` (see the gates). If the browser never calls it, add it to `NOT_CALLED_BY_THE_BROWSER` in `apiContract.test.ts`. A route that takes a seller's id (a product, a saved tile, a history line) re-checks the owner and answers 404 for somebody else's row. A room has no owner: its random id is the key |
+| a new route | `backend/app/api/<subject>.py`. A new subject is a new file with its own `router`, included in `main.py` | Add its row to the README's API table and refresh `routes.json` (see the gates). If the browser never calls it, add it to `NOT_CALLED_BY_THE_BROWSER` in `apiContract.test.ts`. A route that takes an id (a product, a room) re-checks the owner and answers 404 for somebody else's row: `auth.owned_marble`, `scanning.own_room`. Every route but signup, login, logout and health needs a session |
 | a new room rule | `backend/app/services/` when two endpoints share it and it knows about rooms; `backend/app/pipeline/` when it is maths on arrays | A service may raise the HTTP status the endpoint answers. A pipeline function never sees a request |
 | a new screen | `frontend/src/pages/<Name>.tsx` for the markup, `frontend/src/hooks/use<Name>.ts` for its requests and state | Add the page to `Page` and `pageOf` in `lib/shell.ts`, and render it in `App.tsx` |
 | a new request | a function in `frontend/src/api/<subject>.ts` | Give it a row in `ARGS` of `apiContract.test.ts`, and call it from a hook, never from a page |
-| a new column | `backend/app/models.py` | Add a line to `models._migrate`: SQLite has no auto-migration |
+| a new column or table | `backend/app/models.py` | Write its revision: `cd backend && .venv/Scripts/alembic revision --autogenerate --rev-id <next> -m "what changed"`, and read it. `test_database.py` fails until the models and `backend/migrations` agree |
 | a new setting | `backend/app/pipeline/config.py`, read when asked for, never at import | Name it in the README; `test_readme.py` fails until you do |
 
 ## The layer rules and the tests that enforce them
@@ -132,7 +142,7 @@ Upload, `POST /api/rooms` (`api/rooms.py`, `create_room`):
 
 Compose, `POST /api/rooms/{id}/compose` (`api/compose.py`):
 
-1. `scanning.find_room` and `ok_scan` load the room and its scan (404, 409). Every layer's
+1. `scanning.own_room` and `ok_scan` load the caller's room and its scan (404, 409). Every layer's
    product is checked with `auth.owned_marble`: a caller may only lay a product they may see.
 2. The scan is put in the room's scale (`roomscale.scaled_scan`) and the walls in one frame
    (`geometry_cache.wall_frames`).
@@ -184,8 +194,8 @@ Compose, `POST /api/rooms/{id}/compose` (`api/compose.py`):
   also a common local (`covered`, `parts`) is called through its module: `drawing.covered(...)`.
 - TypeScript: components are `PascalCase.tsx`, hooks `useName.ts`, `lib/` files
   `camelCase.ts`, tests end in `.test.ts` or `.test.tsx` and live in `__tests__/`.
-- Words: the code says `marble` for a catalogue product and `tile` for a saved photo; the
-  screen says "product" and "tile". A surface's kind (floor, wall, countertop) is `Kind`
+- Words: the code says `marble` for a catalogue product; the screen says "product" and
+  "tile". A surface's kind (floor, wall, countertop) is `Kind`
   in the browser and `products.Surface` on the server.
 - Persisted names never change: tables and columns, `scan.json` keys, surface ids
   (`wall-1`), route paths, `MARBLE_*` settings, the link format.
@@ -194,7 +204,7 @@ Compose, `POST /api/rooms/{id}/compose` (`api/compose.py`):
 
 | Gate | Command | Run it when |
 |---|---|---|
-| Backend tests | `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings` | Always |
+| Backend tests | `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings` | Always. The tests that use the database need `MARBLE_TEST_DATABASE_URL` |
 | Render references | `cd backend && .venv/Scripts/python scripts/freeze_reference.py --check` | Any backend change. A deliberate pixel change is re-frozen with `--update` and said in the commit |
 | Room view references | `cd backend && FREEZE_COMPOSE=1 .venv/Scripts/python -m pytest -q -p no:warnings tests/test_compose_reference.py` | Only after a deliberate change to what the room view draws: it rewrites `tests/reference_compose` |
 | Isolation audit | `cd backend && .venv/Scripts/python scripts/audit_isolation.py --run` | After touching accounts, ownership or `/files`. It walks the API over real HTTP as one seller with another's ids |
@@ -214,10 +224,11 @@ One server process is assumed today. Three things stop a second one:
 - The texture cache is cleared only in the process that took the product edit
   (`products.clear_textures`); another process keeps drawing the old photo.
 
-Also single-machine: SQLite, files on local disk (`storage.py` is the seam for a bucket),
-and the GPU. Each process preloads its own copy of the four models at startup, and one
-copy already fills the 6 GB card: a second process pushes it into paging, which turns
-seconds per photo into a minute or more.
+Also single-machine: the files on local disk (`storage.py` is the seam for a bucket) and
+the GPU. The rows are in Postgres, which a second machine could share. Each process
+preloads its own copy of the four models at startup, and one copy already fills the 6 GB
+card: a second process pushes it into paging, which turns seconds per photo into a minute
+or more.
 
 ## Where the rest is written
 
@@ -228,3 +239,5 @@ seconds per photo into a minute or more.
 - `docs/acceptance-countertop.md`, `docs/acceptance-edges.md`, `docs/e1-sharpness.md`:
   what was measured on real rooms.
 - `docs/superpowers/plans/`: the plans, with what was decided and why.
+- `docs/superpowers/specs/2026-12-15-database-design.md`: the database's design, and the
+  four pieces after Postgres that are decided and not built.

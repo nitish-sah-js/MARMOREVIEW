@@ -17,13 +17,14 @@ vi.mock("../lib/image", async (importOriginal) => ({
   downscaleImage: vi.fn(async (f: Blob) => f),
 }));
 
-const saved = {
-  id: "t1", name: "slab", width_mm: 1200, height_mm: 600, finish: "polished", surfaces: ["floor"],
-  image_url: "/files/tiles/t1.jpg",
-};
 const product = {
   id: "m1", name: "Nero Marquina", width_mm: 600, height_mm: 600, finish: "polished", surfaces: ["floor", "wall"],
-  image_url: "/files/marbles/m1.jpg", source: "seller" as const,
+  image_url: "/files/marbles/m1.jpg",
+};
+/** What a new tile becomes: a product of the catalogue. */
+const added = {
+  id: "m2", name: "slab", width_mm: 1200, height_mm: 600, finish: "polished", surfaces: ["floor"],
+  image_url: "/files/marbles/m2.jpg",
 };
 const FOUND = { corners: [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]], found: true, aspect: 2, blur_px: 2, sharp: true };
 
@@ -58,9 +59,10 @@ beforeEach(() => {
     vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? "GET";
       calls.push({ url, method, body: init?.body });
-      if (url === "/api/marbles" && method === "GET") return reply([product]);
-      if (url === "/api/seller/tiles" && method === "GET") return reply(calls.some((c) => c.method === "POST") ? [saved] : []);
-      if (url === "/api/seller/tiles" && method === "POST") return reply(saved);
+      if (url === "/api/marbles" && method === "GET") {
+        return reply(calls.some((c) => c.method === "POST" && c.url === "/api/marbles") ? [added, product] : [product]);
+      }
+      if (url === "/api/marbles" && method === "POST") return reply(added);
       if (url === "/api/seller/tile-scan/detect") {
         if (holdDetect) return new Promise<Response>((r) => (answerDetect = () => r(reply(FOUND))));
         return reply({ ...FOUND, found: false });
@@ -95,14 +97,14 @@ describe("the seller's form on a phone", () => {
     expect(width.value).toBe("");
     // nothing to save with no width, and the form says why
     await user.upload(screen.getByLabelText("Choose slab photo"), photo);
-    expect(screen.getByRole("button", { name: "Save to my tiles" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add to catalog" })).toBeDisabled();
     expect(screen.getByText("Type the width and the height in millimetres, from 50 to 5000.")).toBeInTheDocument();
 
     await user.type(width, "600");
     expect(width.value).toBe("600");
-    await user.click(screen.getByRole("button", { name: "Save to my tiles" }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/seller/tiles")).toBe(true));
-    const form = calls.find((c) => c.method === "POST" && c.url === "/api/seller/tiles")!.body as FormData;
+    await user.click(screen.getByRole("button", { name: "Add to catalog" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/marbles")).toBe(true));
+    const form = calls.find((c) => c.method === "POST" && c.url === "/api/marbles")!.body as FormData;
     expect(form.get("width_mm")).toBe("600");
   });
 
@@ -120,13 +122,13 @@ describe("the seller's form on a phone", () => {
     render(<SellerConsole onChange={() => {}} />);
     await screen.findByText("Nero Marquina");
     await user.upload(screen.getByLabelText("Choose slab photo"), photo);
-    await user.click(screen.getByRole("button", { name: "Save to my tiles" }));
+    await user.click(screen.getByRole("button", { name: "Add to catalog" }));
 
-    expect(await screen.findByText('Saved "slab" to your tiles.')).toBeInTheDocument();
-    await screen.findByText("My tiles (1)");
+    expect(await screen.findByText('Added "slab" to the catalog.')).toBeInTheDocument();
+    await screen.findByText("Catalog (2)");
     await user.click(screen.getByRole("button", { name: "Show it" }));
-    await waitFor(() => expect(scrolled.some((el) => el.id === "tiles-card-t1")).toBe(true));
-    expect(document.activeElement?.id).toBe("tiles-card-t1");
+    await waitFor(() => expect(scrolled.some((el) => el.id === "catalog-card-m2")).toBe(true));
+    expect(document.activeElement?.id).toBe("catalog-card-m2");
   });
 
   it("brings the form into view when a card's Edit is tapped", async () => {

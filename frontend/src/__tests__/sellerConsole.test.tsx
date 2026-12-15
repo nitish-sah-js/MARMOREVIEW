@@ -1,25 +1,14 @@
 /**
- * The seller's page: the tiles the seller keeps for themselves, and the
- * catalogue they offer.
+ * The seller's page: their catalogue, one list of products, and the form that adds a
+ * product to it or changes one.
  *
- * The requests are the only thing mocked: the saved tiles, the catalogue and the
- * history all come from the API.
+ * The requests are the only thing mocked: the catalogue comes from the API.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SellerConsole } from "../pages/SellerConsole";
-
-const saved = {
-  id: "t1",
-  name: "Statuario",
-  width_mm: 1200,
-  height_mm: 600,
-  finish: "polished",
-  surfaces: ["floor"],
-  image_url: "/files/tiles/t1.jpg",
-};
 
 /** Two products in the catalogue: one for the floor and the wall, one for a counter. */
 const product = {
@@ -30,7 +19,6 @@ const product = {
   finish: "polished",
   surfaces: ["floor", "wall"],
   image_url: "/files/marbles/m1.jpg",
-  source: "seller" as const,
 };
 const counter = {
   id: "m2",
@@ -40,25 +28,12 @@ const counter = {
   finish: "honed",
   surfaces: ["countertop"],
   image_url: "/files/marbles/m2.jpg",
-  source: "seller" as const,
   // the slab's own edge, as the shop set it (a profile beyond square and eased:
   // editing the product must keep it)
   thickness_mm: 30,
   overhang_mm: 25,
   edge_profile: "half_bullnose" as const,
 };
-
-const history = [
-  {
-    id: "e1",
-    at: "2026-11-14T10:00:00+00:00",
-    kind: "tile_saved" as const,
-    what: 'Saved the tile "Statuario"',
-    tile_id: "t1",
-    image_url: "/files/tiles/t1.jpg",
-    details: {},
-  },
-];
 
 interface Call {
   url: string;
@@ -87,16 +62,11 @@ beforeEach(() => {
       const method = init?.method ?? "GET";
       calls.push({ url, method, body: (init?.body as string) ?? "" });
       if (url === "/api/marbles" && method === "GET") return reply([product, counter]);
+      if (url === "/api/marbles" && method === "POST") return reply({ ...product, id: "m3", name: "slab" });
       if (url.startsWith("/api/marbles/") && method === "PUT") {
         // the API takes the surfaces as a comma list and answers with a list
         const body = JSON.parse(init?.body as string);
         return reply({ ...product, ...body, surfaces: String(body.surfaces).split(",") });
-      }
-      if (url === "/api/seller/tiles" && method === "GET") return reply([saved]);
-      if (url === "/api/seller/tiles" && method === "POST") return reply(saved);
-      if (url === "/api/seller/history") return reply(history);
-      if (url.endsWith("/publish")) {
-        return reply({ ...saved, id: "m1", source: "seller", image_url: "/files/marbles/m1.jpg" });
       }
       return reply({ ok: true });
     }),
@@ -108,37 +78,47 @@ afterEach(() => {
 });
 
 describe("SellerConsole", () => {
-  it("lists the shop's own tiles", async () => {
+  it("lists the seller's products", async () => {
     render(<SellerConsole onChange={() => {}} />);
-    expect(await screen.findByText("My tiles (1)")).toBeInTheDocument();
-    expect(screen.getByText("Statuario")).toBeInTheDocument();
-    expect(screen.getByText("1200×600 mm · polished")).toBeInTheDocument();
+    expect(await screen.findByText("Catalog (2)")).toBeInTheDocument();
+    expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
+    expect(screen.getByText("600×600 mm · polished")).toBeInTheDocument();
+    expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
   });
 
-  it("publishes a saved tile with the details in the form", async () => {
+  it("adds a new tile to the catalogue, and the room view hears of it", async () => {
     const user = userEvent.setup();
     const changed = vi.fn();
     render(<SellerConsole onChange={changed} />);
-    await screen.findByText("My tiles (1)");
+    await screen.findByText("Catalog (2)");
 
-    // the tile's details come up in the form, where they can be changed
-    await user.click(screen.getByRole("button", { name: "Add Statuario to the catalog" }));
-    expect(screen.getByDisplayValue("Statuario")).toBeInTheDocument();
-    const width = screen.getByLabelText("Width (mm)") as HTMLInputElement;
-    await user.clear(width);
-    await user.type(width, "600");
-
+    const file = new File(["x"], "slab.jpg", { type: "image/jpeg" });
+    await user.upload(screen.getByLabelText("Choose slab photo"), file);
     await user.click(screen.getByRole("button", { name: "Add to catalog" }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/publish"))).toBe(true));
-    const publish = calls.find((c) => c.url.endsWith("/publish")) as Call;
-    expect(JSON.parse(publish.body)).toMatchObject({ name: "Statuario", width_mm: 600, height_mm: 600 });
+
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/marbles")).toBe(true));
+    const added = calls.find((c) => c.method === "POST" && c.url === "/api/marbles") as Call;
+    const form = added.body as unknown as FormData;
+    expect(form.get("name")).toBe("slab");
+    expect(form.get("width_mm")).toBe("1200");
+    expect(await screen.findByText('Added "slab" to the catalog.')).toBeInTheDocument();
     expect(changed).toHaveBeenCalled();
   });
 
-  it("filters the tiles by section", async () => {
+  it("is one list: no shelf of saved tiles to publish from, and no history", async () => {
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    expect(screen.queryByRole("button", { name: "Save to my tiles" })).toBeNull();
+    expect(screen.queryByText(/My tiles/)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+    // nothing but the catalogue is asked for
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /api/marbles"]);
+  });
+
+  it("filters the products by section", async () => {
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
-    await screen.findByText("My tiles (1)");
+    await screen.findByText("Catalog (2)");
 
     // every section to begin with
     expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
@@ -180,34 +160,11 @@ describe("SellerConsole", () => {
     expect(link).toHaveAttribute("href", "#tile=m1");
   });
 
-  it("shows what the shop changed on its photos", async () => {
-    const user = userEvent.setup();
+  it("offers every product for a change", async () => {
     render(<SellerConsole onChange={() => {}} />);
-    await screen.findByText("My tiles (1)");
-
-    expect(screen.queryByText('Saved the tile "Statuario"')).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Show history" }));
-    expect(await screen.findByText('Saved the tile "Statuario"')).toBeInTheDocument();
-  });
-
-  it("keeps a new tile in the shop's library instead of the catalog", async () => {
-    const user = userEvent.setup();
-    const changed = vi.fn();
-    render(<SellerConsole onChange={changed} />);
-    await screen.findByText("My tiles (1)");
-
-    const file = new File(["x"], "slab.jpg", { type: "image/jpeg" });
-    await user.upload(screen.getByLabelText("Choose slab photo"), file);
-    await user.click(screen.getByRole("button", { name: "Save to my tiles" }));
-
-    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/seller/tiles")).toBe(true));
-    const save = calls.find((c) => c.method === "POST" && c.url === "/api/seller/tiles") as Call;
-    const form = save.body as unknown as FormData;
-    expect(form.get("name")).toBe("slab");
-    expect(form.get("width_mm")).toBe("1200");
-    // nothing was published: the catalogue is untouched
-    expect(calls.some((c) => c.method === "POST" && c.url === "/api/marbles")).toBe(false);
-    expect(changed).not.toHaveBeenCalled();
+    await screen.findByText("Catalog (2)");
+    expect(screen.getByRole("button", { name: "Edit Nero Marquina" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit Calacatta Gold" })).toBeInTheDocument();
   });
 });
 
@@ -216,7 +173,7 @@ describe("SellerConsole: the slab's edge", () => {
   /** The edge fields only show when the slab is offered for a countertop. */
   async function offerCountertop(user: ReturnType<typeof userEvent.setup>) {
     render(<SellerConsole onChange={() => {}} />);
-    await screen.findByText("My tiles (1)");
+    await screen.findByText("Catalog (2)");
     await user.click(screen.getByRole("button", { name: "countertop" }));
     return screen.getByLabelText("Thickness (mm)") as HTMLInputElement;
   }
@@ -224,7 +181,7 @@ describe("SellerConsole: the slab's edge", () => {
   it("shows the edge only for a countertop, and starts at 20 mm and a square corner", async () => {
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
-    await screen.findByText("My tiles (1)");
+    await screen.findByText("Catalog (2)");
 
     expect(screen.queryByLabelText("Thickness (mm)")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "countertop" }));
@@ -277,9 +234,9 @@ describe("SellerConsole: the slab's edge", () => {
 
     const file = new File(["x"], "slab.jpg", { type: "image/jpeg" });
     await user.upload(screen.getByLabelText("Choose slab photo"), file);
-    await user.click(screen.getByRole("button", { name: "Save to my tiles" }));
-    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/seller/tiles")).toBe(true));
-    const save = calls.find((c) => c.method === "POST" && c.url === "/api/seller/tiles") as Call;
+    await user.click(screen.getByRole("button", { name: "Add to catalog" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/marbles")).toBe(true));
+    const save = calls.find((c) => c.method === "POST" && c.url === "/api/marbles") as Call;
     const form = save.body as unknown as FormData;
     expect(form.get("thickness_mm")).toBe("20.5");
     expect(form.get("overhang_mm")).toBe("12.5");
@@ -307,10 +264,10 @@ describe("SellerConsole: the slab's edge", () => {
     await user.click(screen.getByRole("button", { name: "60 mm" }));
     const file = new File(["x"], "slab.jpg", { type: "image/jpeg" });
     await user.upload(screen.getByLabelText("Choose slab photo"), file);
-    await user.click(screen.getByRole("button", { name: "Save to my tiles" }));
+    await user.click(screen.getByRole("button", { name: "Add to catalog" }));
 
-    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/seller/tiles")).toBe(true));
-    const save = calls.find((c) => c.method === "POST" && c.url === "/api/seller/tiles") as Call;
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/marbles")).toBe(true));
+    const save = calls.find((c) => c.method === "POST" && c.url === "/api/marbles") as Call;
     const form = save.body as unknown as FormData;
     expect(form.get("thickness_mm")).toBe("60");
     expect(form.get("overhang_mm")).toBe("20");

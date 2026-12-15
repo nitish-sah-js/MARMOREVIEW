@@ -7,3 +7,6 @@ samples/
 .claude/
 .env*
 frontend/src/__fixtures__/
+# The render tests' reference images: generated pixels, nothing to read
+backend/tests/reference/
+backend/tests/reference_compose/

@@ -47,7 +47,7 @@ describe("a session the server no longer knows", () => {
     const gone = vi.fn();
     setUnauthorizedHandler(gone);
     vi.stubGlobal("fetch", vi.fn(async () => reply({ detail: "sign in first" }, 401)));
-    await expect(api.listSavedTiles()).rejects.toMatchObject({ status: 401 });
+    await expect(api.listMarbles()).rejects.toMatchObject({ status: 401 });
     expect(gone).toHaveBeenCalledTimes(1);
   });
 
@@ -96,7 +96,7 @@ describe("a session the server no longer knows", () => {
     // the session ends on the server; the next call that needs it finds out
     signedIn = false;
     await act(async () => {
-      await api.listSavedTiles().catch(() => undefined);
+      await api.listMarbles().catch(() => undefined);
     });
     await waitFor(() => expect(screen.getByText("nobody")).toBeInTheDocument());
   });

@@ -8,7 +8,6 @@ interface Props {
   kind: Kind;
   onKind: (k: Kind) => void;
   onPick: (p: Marble, kind: Kind) => void;
-  onOwnTile: () => void;
 }
 
 export const KINDS: { kind: Kind; label: string }[] = [
@@ -17,11 +16,11 @@ export const KINDS: { kind: Kind; label: string }[] = [
   { kind: "countertop", label: "Countertops" },
 ];
 
-/** The customer's page: the tiles they uploaded, then see them in their own room.
+/** The products to pick from: the signed-in person's own, then one of them in a room.
  *
- *  There is no public catalogue any more: a product belongs to its seller, so
- *  the customer works with their own tiles. */
-export function Catalogue({ products, kind, onKind, onPick, onOwnTile }: Props) {
+ *  There is no public catalogue: a product belongs to its seller, and it is added on the
+ *  seller's own page. */
+export function Catalogue({ products, kind, onKind, onPick }: Props) {
   const shown = products.filter((p) => p.surfaces.includes(kind));
 
   return (
@@ -34,13 +33,10 @@ export function Catalogue({ products, kind, onKind, onPick, onOwnTile }: Props) 
             </button>
           ))}
         </nav>
-        <button className="ghost" onClick={onOwnTile}>
-          Try my own tile
-        </button>
       </div>
       {shown.length === 0 && (
         <p className="hint">
-          No tiles here yet. Add one of your own and see it in your room.
+          No tiles here yet. Add one in <a href="#seller">your catalogue</a>.
         </p>
       )}
       <div className="product-grid">
@@ -55,7 +51,6 @@ export function Catalogue({ products, kind, onKind, onPick, onOwnTile }: Props) 
                   {p.width_mm}×{p.height_mm} mm · {p.finish}
                 </span>
                 {edge && <span className="edge-note">{edge}</span>}
-                {p.source === "customer" && <span className="badge">Your tile</span>}
               </figcaption>
               <button className="primary small" onClick={() => onPick(p, kind)}>
                 See it in my room

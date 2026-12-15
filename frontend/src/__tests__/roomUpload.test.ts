@@ -8,7 +8,7 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
-import { EXIF_HEAD_BYTES, prepareRoomUpload } from "../lib/roomUpload";
+import { aheadWords, EXIF_HEAD_BYTES, prepareRoomUpload } from "../lib/roomUpload";
 
 beforeEach(() => {
   // jsdom has no canvas and no createImageBitmap.
@@ -39,5 +39,26 @@ describe("prepareRoomUpload", () => {
     // is smaller than the photo: the upload stays small.
     expect((head as Blob).size).toBe(EXIF_HEAD_BYTES);
     expect((head as Blob).size).toBeLessThan(file.size);
+  });
+});
+
+describe("the upload's ticket", () => {
+  it("goes with every upload, a new one each time, as the server takes it", async () => {
+    const file = new File([new Uint8Array(10)], "room.jpg", { type: "image/jpeg" });
+    const first = await prepareRoomUpload(file);
+    const second = await prepareRoomUpload(file);
+
+    expect(first.form.get("ticket")).toBe(first.ticket);
+    expect(first.ticket).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(second.ticket).not.toBe(first.ticket);
+  });
+});
+
+describe("aheadWords", () => {
+  it("says how many rooms are before this one, and nothing when it is this one's turn", () => {
+    expect(aheadWords(1)).toBe("1 room ahead of yours");
+    expect(aheadWords(3)).toBe("3 rooms ahead of yours");
+    expect(aheadWords(0)).toBeNull();
+    expect(aheadWords(null)).toBeNull();
   });
 });

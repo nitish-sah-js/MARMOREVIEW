@@ -1,24 +1,24 @@
 import { DeleteCross } from "../components/DeleteCross";
 import { useAdmin } from "../hooks/useAdmin";
 import { ErrorNote } from "../components/ErrorNote";
+import { tilesLine } from "../lib/tilesLaid";
 
-/** The admin's view: every seller, everything they uploaded, everything they
- *  changed, and the training corpus it all goes into.
+/** The admin's view: every seller, every room (whose it is, what was laid on it), the
+ *  tiles tried most, every product, and the training corpus the sellers' uploads and
+ *  edits go into.
  *
- *  The sellers' own libraries and edits are here, and only here: a seller sees
- *  their own, nobody sees anybody else's. */
+ *  Every seller's catalogue is here, and only here: a seller sees their own,
+ *  nobody sees anybody else's. */
 export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: () => void }) {
   const {
     busy,
     error,
     filter,
-    history,
     marbles,
+    moreRooms,
     onlyFixed,
-    removeEdit,
     removeProduct,
     removeRoom,
-    removeTile,
     resetPassword,
     rooms,
     roomsError,
@@ -27,7 +27,8 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
     setFilter,
     setOnlyFixed,
     setRole,
-    tiles,
+    sharePreset,
+    tileUse,
     training,
   } = useAdmin(props);
 
@@ -39,7 +40,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
         <div className="section-head">
           <h2>Sellers ({sellers.length})</h2>
         </div>
-        <p className="hint">Every account. Only the admin sees the sellers' libraries and their edits.</p>
+        <p className="hint">Every account. Only the admin sees every seller's catalogue.</p>
         <div className="table-scroll">
         <table className="admin-table">
           <thead>
@@ -48,7 +49,6 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
               <th>Name</th>
               <th>Role</th>
               <th>Products</th>
-              <th>Tiles</th>
               <th>Last seen</th>
               <th />
             </tr>
@@ -65,7 +65,6 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
                   </select>
                 </td>
                 <td>{s.products}</td>
-                <td>{s.tiles}</td>
                 <td className="hint">{s.last_login_at ? new Date(s.last_login_at).toLocaleString() : "never"}</td>
                 <td>
                   <div className="card-actions">
@@ -93,8 +92,10 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
           </label>
         </div>
         <p className="hint">
-          Every uploaded room, newest first. Open one, check that every surface is right, and press{" "}
-          <em>This room is correct</em> to save it to the benchmark ({rooms?.benchmark_rooms ?? 0} saved so far).
+          Every room, newest first: whose it is and what was laid on it. Open one, check that every surface is
+          right, and press <em>This room is correct</em> to save it to the benchmark (
+          {rooms?.benchmark_rooms ?? 0} saved so far). <em>Make this a preset</em> gives every seller a copy to
+          start from.
         </p>
         {roomsError && (
           <p className="error">
@@ -111,6 +112,13 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
                 <img src={r.image_url} alt={`Room ${r.id}`} loading="lazy" decoding="async" />
                 <figcaption>
                   <strong>{new Date(r.created_at).toLocaleString()}</strong>
+                  <span>{r.seller || "—"}</span>
+                  {r.tiles.length > 0 && <span>{tilesLine(r.tiles)}</span>}
+                  {r.preset !== "none" && (
+                    <span className="hint">
+                      {r.preset === "shared" ? "Preset for every seller" : "The seller's own preset"}: {r.preset_name}
+                    </span>
+                  )}
                   <span>
                     {r.scan_status === "ok" ? `${r.surfaces} surface(s)` : "not scanned"} · {r.hand_surfaces} fixed by
                     hand · {r.fixes} fix(es) logged
@@ -122,16 +130,62 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
                         : "In the benchmark"
                       : "Not in the benchmark"}
                   </span>
+                </figcaption>
+                <div className="card-actions">
                   <a className="button small" href={`#room=${r.id}`}>
                     Open
                   </a>
-                </figcaption>
+                  {r.last_render_url && (
+                    <a className="button ghost small" href={r.last_render_url} target="_blank" rel="noreferrer">
+                      Last picture
+                    </a>
+                  )}
+                  <button className="ghost small" disabled={busy} onClick={() => void sharePreset(r)}>
+                    Make this a preset
+                  </button>
+                </div>
               </figure>
             ))}
         </div>
         {rooms && (rooms.rooms ?? []).length === 0 && <p className="hint">No rooms yet.</p>}
         {rooms && rooms.total > (rooms.rooms ?? []).length && (
-          <p className="hint">The newest {(rooms.rooms ?? []).length} of {rooms.total} are shown.</p>
+          <p className="hint">
+            {(rooms.rooms ?? []).length} of {rooms.total} rooms shown.{" "}
+            <button className="small" disabled={busy} onClick={() => void moreRooms()}>
+              Show more
+            </button>
+          </p>
+        )}
+      </section>
+
+      <section className="panel">
+        <div className="section-head">
+          <h2>Tiles tried</h2>
+        </div>
+        <p className="hint">The tiles laid on the most rooms, first.</p>
+        {tileUse.length > 0 ? (
+          <div className="table-scroll">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Tile</th>
+                  <th>Seller</th>
+                  <th>Rooms</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tileUse.map((t) => (
+                  <tr key={t.marble_id}>
+                    <td>{t.name}</td>
+                    <td>{t.seller || "—"}</td>
+                    <td>{t.rooms}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="hint">No tile was laid on a room yet.</p>
         )}
       </section>
 
@@ -201,51 +255,6 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
           ))}
         </div>
         {marbles.length === 0 && <p className="hint">No products.</p>}
-      </section>
-
-      <section className="panel">
-        <div className="section-head">
-          <h2>Saved photos ({tiles.length})</h2>
-        </div>
-        <p className="hint">The sellers' own libraries. Only the admin sees these.</p>
-        <div className="catalog">
-          {tiles.map((t) => (
-            <figure key={t.id} className="card">
-              <DeleteCross label={`Delete the saved photo ${t.name}`} disabled={busy} onClick={() => void removeTile(t)} />
-              <img src={t.image_url} alt={t.name} loading="lazy" decoding="async" />
-              <figcaption>
-                <strong>{t.name}</strong>
-                <span>
-                  {t.width_mm}×{t.height_mm} mm · {t.finish}
-                </span>
-                <span className="hint">{t.seller || t.owner_id || "—"}</span>
-              </figcaption>
-            </figure>
-          ))}
-        </div>
-        {tiles.length === 0 && <p className="hint">No saved tiles.</p>}
-      </section>
-
-      <section className="panel">
-        <div className="section-head">
-          <h2>Edits ({history.length})</h2>
-        </div>
-        <p className="hint">What every seller changed on their photos, newest first.</p>
-        <ul className="history">
-          {history.map((h) => (
-            <li key={h.id}>
-              {h.image_url ? <img src={h.image_url} alt="" loading="lazy" decoding="async" /> : <span className="history-mark" aria-hidden="true" />}
-              <div>
-                <strong>{h.what}</strong>
-                <span className="hint">
-                  {h.seller || h.owner_id || "—"} · {new Date(h.at).toLocaleString()}
-                </span>
-              </div>
-              <DeleteCross label={`Delete the history line: ${h.what}`} disabled={busy} onClick={() => void removeEdit(h)} />
-            </li>
-          ))}
-        </ul>
-        {history.length === 0 && <p className="hint">Nothing yet.</p>}
       </section>
     </div>
   );

@@ -16,8 +16,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from . import errors
-from .api import accounts, admin_rooms, catalogue, compose, editor, files, rooms, share, tilescan
+from . import errors, models
+from .api import accounts, admin_rooms, catalogue, compose, editor, files, presets, rooms, tilescan
 from .pipeline import config, depth, intrinsic, labels
 from .pipeline.segment import get_segmenter
 
@@ -40,6 +40,14 @@ def _allowed_origins() -> list[str]:
 app = FastAPI(title="Marble Visualizer")
 # An error nobody planned for is logged and answered in the API's own shape.
 errors.install(app)
+
+@app.on_event("startup")
+def _open_database() -> None:
+    """Open the database when the server starts: its tables are brought up to date
+    before the first request, and a missing address or a database that does not
+    answer stops the server with its reason, instead of failing every request."""
+    models.engine()
+
 
 # The models an upload uses, in the order it uses them (so the GPU fills the same way).
 _MODELS = (("geometry", depth.get_estimator), ("labels", labels.get_labeler),
@@ -86,8 +94,8 @@ app.include_router(tilescan.router)
 app.include_router(rooms.router)
 app.include_router(editor.router)
 app.include_router(compose.router)
-# A room a seller shows a customer: the share link (its room and products only).
-app.include_router(share.router)
+# The preset rooms: a seller's own, and the ones the admin shares.
+app.include_router(presets.router)
 # The admin's rooms and the real-room benchmark.
 app.include_router(admin_rooms.router)
 # The files (who may have one) and the health check.

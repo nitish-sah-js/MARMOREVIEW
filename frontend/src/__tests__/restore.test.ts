@@ -14,7 +14,6 @@ import {
   pickRestore,
   restoreLayers,
   roomLink,
-  storedLayers,
   tileLink,
   type StoredLayer,
 } from "../lib/restore";
@@ -27,8 +26,7 @@ const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => 
   finish: "polished",
   image_url: `/files/marbles/${id}.jpg`,
   surfaces,
-  source: "seller",
-  owner_id: null,
+  owner_id: "u1",
   thickness_mm: 20,
   overhang_mm: 20,
   edge_profile: "eased",
@@ -168,46 +166,18 @@ describe("the room link's skirting", () => {
   });
 });
 
-describe("the share link", () => {
+describe("what a room link holds", () => {
   const layers: StoredLayer[] = [{ k: "wall", p: "b1", t: "all", l: look }];
   const id = "0123456789abcdef";
-  const token = "Ab_9-xYz0123456789abcdefghijklmnopqrstuvwx"; // 42 url-safe characters
 
-  it("is the room link with the token after the room", () => {
-    const link = roomLink(id, "wall", layers, true, token);
-    expect(link).toBe(`#room=${id}&share=${token}&kind=wall&layers=${encodeURIComponent(JSON.stringify(layers))}`);
-    expect(parseRoomLink(link)).toEqual({ id, kind: "wall", layers, skirting: true, share: token });
-    const off = parseRoomLink(roomLink(id, "wall", layers, false, token));
-    expect(off).toMatchObject({ share: token, skirting: false });
-  });
-
-  it("leaves an ordinary link exactly as it was: no share key at all", () => {
-    expect(roomLink(id, "wall", layers, true, undefined)).toBe(roomLink(id, "wall", layers));
-    const parsed = parseRoomLink(roomLink(id, "wall", layers));
-    expect(parsed).toStrictEqual({ id, kind: "wall", layers, skirting: true });
+  it("is the room, the kind, the skirting and the layers, and nothing else", () => {
+    expect(parseRoomLink(roomLink(id, "wall", layers))).toStrictEqual({ id, kind: "wall", layers, skirting: true });
     expect(parseRoomLink(`#room=${id}`)).toStrictEqual({ id, kind: null, layers: [], skirting: true });
   });
 
-  it("reads a broken token as no token: the room link opens as an ordinary one", () => {
-    expect(parseRoomLink(`#room=${id}&share=short&kind=wall`)).toStrictEqual({ id, kind: "wall", layers: [], skirting: true });
-    expect(parseRoomLink(`#room=${id}&share=${token}!&kind=wall`)).toStrictEqual({ id, kind: "wall", layers: [], skirting: true });
-    expect(parseRoomLink(`#room=${id}&share=&kind=wall`)?.share).toBeUndefined();
-    // a broken layers part keeps the share
-    expect(parseRoomLink(`#room=${id}&share=${token}&layers=not-json`)).toMatchObject({ share: token, layers: [] });
-  });
-
-  it("keeps the layers the room view has, in the link's order", () => {
-    const wallLook = { ...look, layout: "staggered" as const };
-    const edge = { thickness_mm: 30, overhang_mm: 10, edge_profile: "bevel" as const };
-    const stored = storedLayers({
-      countertop: { product: { id: "c1" }, target: "all", look, edge },
-      floor: { product: { id: "f1" }, target: "all", look },
-      wall: { product: { id: "w1" }, target: "wall-2", look: wallLook },
-    });
-    expect(stored.map((l) => [l.k, l.p, l.t])).toEqual([["floor", "f1", "all"], ["wall", "w1", "wall-2"], ["countertop", "c1", "all"]]);
-    expect(stored[1].l).toEqual(wallLook);
-    expect(stored[2].e).toEqual(edge);
-    expect(storedLayers({})).toEqual([]);
+  it("is not read from a link that carries a share token (a room is no longer shared by link)", () => {
+    const token = "Ab_9-xYz0123456789abcdefghijklmnopqrstuvwx";
+    expect(parseRoomLink(`#room=${id}&share=${token}&kind=wall`)).toBeNull();
   });
 });
 

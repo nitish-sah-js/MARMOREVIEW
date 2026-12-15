@@ -1,4 +1,4 @@
-"""The admin account: the script that makes one, and the rows it takes over."""
+"""The admin account: the script that makes one."""
 from __future__ import annotations
 
 import os
@@ -6,11 +6,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from sqlmodel import select
+
 BACKEND = Path(__file__).resolve().parents[1]
 
 
 def _run(args, storage: Path, settings: Path | None = None) -> subprocess.CompletedProcess:
-    env = dict(os.environ)
+    env = dict(os.environ)  # with the test's own database in it (the `database` fixture)
     env["MARBLE_STORAGE"] = str(storage)
     env["MARBLE_PBKDF2_ROUNDS"] = "10000"
     env["PYTHONPATH"] = str(BACKEND)
@@ -28,26 +30,16 @@ def _run(args, storage: Path, settings: Path | None = None) -> subprocess.Comple
                           capture_output=True, text=True, env=env, cwd=str(BACKEND), timeout=120)
 
 
-def test_the_script_makes_the_admin_and_takes_the_legacy_rows(tmp_path):
-    import sqlite3
-
-    # a database from before the sellers existed: a product with no owner
-    db = tmp_path / "marble.db"
-    con = sqlite3.connect(db)
-    con.execute("CREATE TABLE marble (id VARCHAR PRIMARY KEY, name VARCHAR, width_mm FLOAT, "
-                "height_mm FLOAT, finish VARCHAR, image VARCHAR, created_at DATETIME)")
-    con.execute("INSERT INTO marble VALUES ('old', 'Old slab', 600, 300, 'polished', 'old.jpg', '2026-01-01')")
-    con.commit()
-    con.close()
+def test_the_script_makes_the_admin(tmp_path, database):
+    from app import models
 
     r = _run(["--email", "admin@example.com", "--password", "a long enough password"], tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "created the admin" in r.stdout
 
-    con = sqlite3.connect(db)
-    owner = con.execute("SELECT owner_id FROM marble WHERE id = 'old'").fetchone()[0]
-    con.close()
-    assert owner, "the legacy row has no owner"
+    with models.session() as s:
+        admin = s.exec(select(models.User).where(models.User.email == "admin@example.com")).one()
+    assert admin.role == "admin" and admin.is_active
 
     # the account is there, and it can sign in
     r = _run(["--email", "admin@example.com"], tmp_path)
@@ -61,7 +53,7 @@ def test_the_script_makes_the_admin_and_takes_the_legacy_rows(tmp_path):
     assert "updated the admin" in r.stdout
 
 
-def test_the_settings_file_can_hold_the_credentials(tmp_path):
+def test_the_settings_file_can_hold_the_credentials(tmp_path, database):
     """The repository's `.env.local` can hold the email and the password."""
     settings = tmp_path / "settings.env"
     settings.write_text("MARBLE_ADMIN_EMAIL=admin@example.com\n"
@@ -72,13 +64,12 @@ def test_the_settings_file_can_hold_the_credentials(tmp_path):
     assert "created the admin admin@example.com" in r.stdout
 
 
-def test_the_admin_can_sign_in(tmp_path, monkeypatch):
+def test_the_admin_can_sign_in(tmp_path, monkeypatch, database):
     from fastapi.testclient import TestClient
 
-    from app import models, storage
+    from app import storage
 
     monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
     assert _run(["--email", "admin@example.com", "--password", "a long enough password"],
                 tmp_path).returncode == 0
 

@@ -16,8 +16,9 @@ import numpy as np
 from PIL import Image
 from fastapi import HTTPException
 
-from .. import storage, training
-from ..models import Room, session
+from . import room_files, scan_queue
+from .. import auth, storage, training
+from ..models import Room, User, session
 from ..pipeline import depth, geometry, intrinsic, labels, objects, scan
 
 log = logging.getLogger("marble")
@@ -97,10 +98,40 @@ def decompose_room(room_id: str, img: np.ndarray) -> None:
     log.info("shading %s via %s in %.2fs", room_id, dec.name, time.perf_counter() - t)
 
 
+def remake(room: Room) -> None:
+    """Make the room's depth points and its lighting map again from its photo, where
+    this machine does not hold them: they are megabytes each and are not kept in the
+    bucket. Without the models nothing is made, and the room is drawn without them."""
+    no_points = not storage.path("geometry", f"{room.id}.npz").exists()
+    no_light = not storage.path("scans", f"{room.id}/shading.npy").exists()
+    if not (no_points or no_light):
+        return
+    img = storage.load_image("rooms", room.image)
+    with scan_queue.turn():  # the models: in the line, like an upload's scan
+        if no_points:
+            estimate_geometry(room.id, img, room.focal_exif_px)
+        if no_light:
+            decompose_room(room.id, img)
+
+
 def find_room(room_id: str) -> Room:
+    """The room, whoever it belongs to (the admin's routes, the scripts). A room this
+    machine does not hold is fetched from the bucket first."""
     with session() as s:
         room = s.get(Room, room_id)
     if not room:
+        raise HTTPException(404, "room not found")
+    if room_files.ensure_local(room) or room.files == "slim":
+        remake(room)
+        room = room_files.mark_full(room)
+    return room
+
+
+def own_room(room_id: str, user: User) -> Room:
+    """The room, if the caller may see it: whoever uploaded it, and the admin. Somebody
+    else's answers 404 like a room that is not there, so an id cannot be probed."""
+    room = find_room(room_id)
+    if not auth.can_see_room(user, room):
         raise HTTPException(404, "room not found")
     return room
 
@@ -125,3 +156,14 @@ def ok_scan(room_id: str) -> scan.RoomScan:
 
 
 SURFACE_NAMES = {"floor": ("floor", "Floor"), "wall": ("wall", "Wall"), "countertop": ("counter", "Countertop")}
+
+
+def room_block(room: Room, user: User, room_scan: scan.RoomScan | None = None) -> dict:
+    """A room as the API gives it to `user`: its photo, its size, its scan (the one
+    given, else the stored one), what it is called when it is a preset, and whether it
+    is the caller's own (`mine`: the admin opens every room, but only its owner keeps
+    one as a preset)."""
+    preset = {"name": room.preset_name, "shared": room.preset == "shared"} if room.preset != "none" else None
+    return {"id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
+            "height": room.height, "preset": preset, "mine": room.owner_id == user.id,
+            "scan": scan.scan_block(room_scan if room_scan is not None else scan.load_scan(room.id))}

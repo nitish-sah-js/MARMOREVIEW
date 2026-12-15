@@ -103,13 +103,7 @@ class ScanSurfaceIn(BaseModel):
     width_set: bool = False
 
 
-class ShareIn(BaseModel):
-    """A room shown to a customer: the products laid on it (`app/api/share.py`)."""
+class PresetIn(BaseModel):
+    """A room kept as a preset: the name it is picked by (`app/api/presets.py`)."""
 
-    marble_ids: list[str] = Field(min_length=1, max_length=12)
-
-
-class OpenShareIn(BaseModel):
-    """A share link opened: its token (from the link's `share=`)."""
-
-    token: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=80)

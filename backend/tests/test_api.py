@@ -6,17 +6,16 @@ from . import synthetic as syn
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, database):
     monkeypatch.setenv("MARBLE_SEGMENTER", "classic")
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
     monkeypatch.setenv("MARBLE_LABELER", "off")
     monkeypatch.setenv("MARBLE_INTRINSIC", "off")
     monkeypatch.setenv("MARBLE_PBKDF2_ROUNDS", "10000")  # the tests hash a lot of passwords
-    from app import models, storage
+    from app import storage
     from app.pipeline import depth, intrinsic, labels, segment
 
     monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
     monkeypatch.setattr(segment, "_segmenter", None)
     monkeypatch.setattr(depth, "_estimator", None)
     monkeypatch.setattr(depth, "_failed", False)
@@ -24,13 +23,14 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(labels, "_failed", False)
     monkeypatch.setattr(intrinsic, "_decomposer", None)
     monkeypatch.setattr(intrinsic, "_failed", False)
-    from fastapi.testclient import TestClient
-
     from app.main import app
     from app.products import product_texture
 
+    from .people import seller
+
     product_texture.cache_clear()
-    return TestClient(app)
+    # Nobody does anything without an account: the tests' client is a signed-in seller.
+    return seller(app, "the-tests@example.com")
 
 
 def _jpg(img):
@@ -190,20 +190,33 @@ def _post_marble(client, **extra):
     )
 
 
-def test_a_customers_tile_is_their_own(client):
-    """A customer uploads a tile: it is theirs, and nobody else's."""
+def test_a_product_belongs_to_the_seller_who_added_it(client):
+    """A seller adds a tile: it is in their catalogue, and in nobody else's."""
+    from app.main import app
+    from tests.people import seller
+
+    tile = _post_marble(client, surfaces="floor").json()
+    assert tile["surfaces"] == ["floor"]
+    assert tile["owner_id"] == client.get("/api/auth/me").json()["id"]
+    assert "source" not in tile  # there is one kind of product: a seller's
+    assert [m["id"] for m in client.get("/api/marbles").json()] == [tile["id"]]
+    # another seller does not see it, and cannot fetch it by its id
+    other = seller(app, "other@example.com")
+    assert other.get("/api/marbles").json() == []
+    assert other.get(f"/api/marbles/{tile['id']}").status_code == 404
+
+
+def test_a_visitor_without_an_account_has_no_catalogue(client):
+    """There is no visitor's session: no list, no upload, no product by its id."""
     from app.main import app
     from tests.people import anonymous
 
-    tile = _post_marble(client, surfaces="floor").json()
-    assert tile["source"] == "customer"
-    assert tile["surfaces"] == ["floor"]
-    # it is in their own listing
-    assert [m["id"] for m in client.get("/api/marbles").json()] == [tile["id"]]
-    # another visitor does not see it, and cannot fetch it by its id
-    other = anonymous(app)
-    assert other.get("/api/marbles").json() == []
-    assert other.get(f"/api/marbles/{tile['id']}").status_code == 404
+    tile = _post_marble(client).json()
+    visitor = anonymous(app)
+    assert visitor.get("/api/marbles").status_code == 401
+    assert _post_marble(visitor).status_code == 401
+    assert visitor.get(f"/api/marbles/{tile['id']}").status_code == 401
+    assert not visitor.cookies  # and the app hands a visitor nothing to come back with
 
 
 def test_marble_surfaces_are_checked(client):
@@ -212,106 +225,6 @@ def test_marble_surfaces_are_checked(client):
     # normalised: deduplicated, canonical order
     assert _post_marble(client, surfaces="countertop, floor,floor").json()["surfaces"] == [
         "floor", "countertop"]
-
-
-def _saved_tile(client, **extra):
-    data = {"name": "Slab", "width_mm": "1200", "height_mm": "600", **extra}
-    return client.post("/api/seller/tiles",
-                       files={"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}, data=data)
-
-
-def test_saved_tiles_stay_in_their_owners_library(client):
-    """A seller's own tiles: stored, editable, and in nobody else's library."""
-    from app import storage
-    from app.main import app
-    from tests.people import seller
-
-    me = seller(app, "me@example.com")
-    r = _saved_tile(me, surfaces="floor")
-    assert r.status_code == 200, r.text
-    tile = r.json()
-    assert tile["name"] == "Slab" and tile["surfaces"] == ["floor"]
-    assert tile["image_url"] == f"/files/tiles/{tile['id']}.jpg"
-    assert (storage.root() / "tiles" / f"{tile['id']}.jpg").exists()
-
-    # it is in the seller's own library, and in nobody else's
-    assert [t["id"] for t in me.get("/api/seller/tiles").json()] == [tile["id"]]
-    other = seller(app, "other@example.com")
-    assert other.get("/api/seller/tiles").json() == []
-    assert other.get(f"/api/seller/tiles/{tile['id']}").status_code == 404
-
-    # it can be changed (the photo stays)
-    r = me.put(f"/api/seller/tiles/{tile['id']}",
-               json={"name": "Statuario", "width_mm": 600, "height_mm": 600,
-                     "finish": "honed", "surfaces": "wall,countertop"})
-    assert r.status_code == 200, r.text
-    assert r.json()["name"] == "Statuario"
-    assert (r.json()["width_mm"], r.json()["height_mm"]) == (600, 600)
-    assert r.json()["finish"] == "honed" and r.json()["surfaces"] == ["wall", "countertop"]
-    assert me.put("/api/seller/tiles/0123456789abcdef", json={"name": "x"}).status_code == 404
-    assert me.put(f"/api/seller/tiles/{tile['id']}", json={"surfaces": "roof"}).status_code == 400
-    assert me.put(f"/api/seller/tiles/{tile['id']}", json={"width_mm": 0}).status_code == 422
-
-
-def test_publishing_a_saved_tile_puts_it_in_the_sellers_catalogue(client):
-    """Publishing copies the photo, so the saved tile and the catalogue entry stay apart."""
-    from app import storage
-    from app.main import app
-    from tests.people import seller
-
-    me = seller(app, "me@example.com")
-    tile = _saved_tile(me, surfaces="floor").json()
-    r = me.post(f"/api/seller/tiles/{tile['id']}/publish", json={})
-    assert r.status_code == 200, r.text
-    marble = r.json()
-    assert marble["name"] == tile["name"] and marble["surfaces"] == ["floor"]
-    assert marble["source"] == "seller" and marble["image_url"].startswith("/files/marbles/")
-    assert [m["id"] for m in me.get("/api/marbles").json()] == [marble["id"]]
-
-    # the same slab in another size: the catalogue entry may differ from the saved tile
-    r = me.post(f"/api/seller/tiles/{tile['id']}/publish",
-                json={"name": "Slab 60", "width_mm": 600, "height_mm": 600, "surfaces": "floor,wall"})
-    assert r.status_code == 200, r.text
-    other = r.json()
-    assert (other["width_mm"], other["height_mm"]) == (600, 600)
-    assert other["surfaces"] == ["floor", "wall"]
-    # the saved tile is unchanged
-    assert me.get("/api/seller/tiles").json()[0]["width_mm"] == 1200
-
-    # deleting the catalogue entry keeps the saved tile (and its photo)
-    assert me.delete(f"/api/marbles/{marble['id']}").status_code == 200
-    assert me.get("/api/seller/tiles").json()[0]["id"] == tile["id"]
-    assert (storage.root() / "tiles" / f"{tile['id']}.jpg").exists()
-
-    # deleting the saved tile keeps the catalogue
-    assert me.delete(f"/api/seller/tiles/{tile['id']}").status_code == 200
-    assert me.get("/api/seller/tiles").json() == []
-    assert me.get("/api/marbles").json()[0]["id"] == other["id"]
-    assert me.delete(f"/api/seller/tiles/{tile['id']}").status_code == 404
-
-
-def test_the_sellers_library_needs_a_signed_in_seller(client):
-    """Nobody without an account reaches a seller's library."""
-    from app.main import app
-    from tests.people import anonymous, seller
-
-    me = seller(app, "me@example.com")
-    tile = _saved_tile(me).json()
-    other = seller(app, "other@example.com")
-    visitor = anonymous(app)
-    files = {"image": ("m.jpg", _jpg(syn.make_marble()), "image/jpeg")}
-    data = {"name": "Slab", "width_mm": "600", "height_mm": "600"}
-
-    assert visitor.get("/api/seller/tiles").status_code == 401
-    assert visitor.post("/api/seller/tiles", files=files, data=data).status_code == 401
-    # another seller may not touch it either
-    assert other.get("/api/seller/tiles").status_code == 200
-    assert other.get(f"/api/seller/tiles/{tile['id']}").status_code == 404
-    assert other.put(f"/api/seller/tiles/{tile['id']}", json={"name": "x"}).status_code == 404
-    assert other.post(f"/api/seller/tiles/{tile['id']}/publish", json={}).status_code == 404
-    assert other.delete(f"/api/seller/tiles/{tile['id']}").status_code == 404
-    # the owner can
-    assert me.delete(f"/api/seller/tiles/{tile['id']}").status_code == 200
 
 
 def test_a_seller_can_change_a_product_in_their_catalogue(client):
@@ -377,100 +290,6 @@ def test_the_catalogue_changes_need_a_signed_in_seller(client):
     # the owner can
     assert me.put(f"/api/marbles/{product['id']}", json={"name": "x"}).status_code == 200
     assert me.post(f"/api/marbles/{product['id']}/photo", files=files).status_code == 200
-
-
-def test_the_history_says_what_the_seller_changed(client):
-    """A seller's history: what it did to its photos, newest first."""
-    from app.main import app
-    from tests.people import seller
-
-    me = seller(app, "me@example.com")
-    tile = _saved_tile(me, name="Statuario").json()
-    me.put(f"/api/seller/tiles/{tile['id']}", json={"width_mm": 600})
-    me.post(f"/api/seller/tiles/{tile['id']}/publish", json={})
-    me.delete(f"/api/seller/tiles/{tile['id']}")
-
-    events = me.get("/api/seller/history").json()
-    assert [e["kind"] for e in events] == ["tile_forgotten", "tile_published", "tile_edited", "tile_saved"]
-    assert "Statuario" in events[-1]["what"] and events[-1]["tile_id"] == tile["id"]
-    # the forgotten tile's photo is gone, so it has no picture any more
-    assert events[0]["image_url"] is None
-    assert events[1]["image_url"].startswith("/files/marbles/")
-    assert events[2]["details"]["changed"] == ["width"]
-    # the times are there and in UTC
-    assert events[0]["at"].endswith("+00:00")
-
-
-def test_the_history_needs_a_signed_in_seller(client):
-    from app.main import app
-    from tests.people import anonymous
-
-    visitor = anonymous(app)
-    assert visitor.get("/api/seller/history").status_code == 401
-    assert visitor.get("/api/seller/history", headers={"X-Shop-Key": "s3cret"}).status_code == 401
-
-
-def test_migrate_adds_marble_columns(tmp_path, monkeypatch):
-    import sqlite3
-
-    from sqlmodel import select
-
-    from app import models, storage
-
-    db = tmp_path / "marble.db"
-    con = sqlite3.connect(db)
-    con.execute(
-        "CREATE TABLE marble (id VARCHAR NOT NULL PRIMARY KEY, name VARCHAR NOT NULL, "
-        "width_mm FLOAT NOT NULL, height_mm FLOAT NOT NULL, finish VARCHAR NOT NULL, "
-        "image VARCHAR NOT NULL, created_at DATETIME NOT NULL)"
-    )
-    con.execute("INSERT INTO marble VALUES ('a','Old',600,600,'polished','a.jpg','2024-01-01 00:00:00')")
-    con.commit()
-    con.close()
-    monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
-    eng = models.engine()
-    with eng.connect() as c:
-        cols = {r[1] for r in c.exec_driver_sql("PRAGMA table_info(marble)")}
-    assert {"surfaces", "source", "session_id", "owner_id"} <= cols
-    with models.session() as s:
-        m = s.exec(select(models.Marble)).one()
-    assert m.surfaces == "floor,wall,countertop" and m.source == "shop" and m.session_id is None
-    # nobody owns it yet: the admin takes it when there is one
-    assert m.owner_id is None
-    monkeypatch.setattr(models, "_engine", None)
-
-
-def test_the_legacy_rows_belong_to_the_admin(client, tmp_path):
-    """The products, tiles and events from before the sellers existed are the
-    admin's: nobody else sees them."""
-    from sqlmodel import select
-
-    from app import models
-    from app.main import app
-    from tests.people import admin, seller
-
-    admin(app, "admin@example.com")
-    other = seller(app, "seller@example.com")
-    product = _post_marble(other).json()
-    # a row with no owner (the shop's own, from before the sellers)
-    with models.session() as s:
-        s.add(models.Marble(id="legacy1", name="Old slab", width_mm=600, height_mm=600,
-                            finish="polished", image="legacy1.jpg", surfaces="floor",
-                            source="shop", owner_id=None))
-        s.commit()
-
-    with models.session() as s:
-        admin_row = s.exec(select(models.User).where(models.User.role == "admin")).first()
-    moved = models.assign_legacy_owner(models.engine(), admin_row.id)
-    assert moved >= 1
-    with models.session() as s:
-        assert s.get(models.Marble, "legacy1").owner_id == admin_row.id
-    # the seller cannot see it, and cannot fetch its photo either
-    assert other.get("/api/marbles/legacy1").status_code == 404
-    assert other.get("/files/marbles/legacy1.jpg").status_code == 404
-    # their own product is still theirs
-    assert product["id"] in {m["id"] for m in other.get("/api/marbles").json()}
 
 
 # ------------------------------------------------------------------ room scan
@@ -895,7 +714,7 @@ def test_manual_countertop_replace_keeps_a_slab(client, monkeypatch):
         r = client.post(f"/api/rooms/{rid}/compose",
                         json={"layers": [{**_layer(marble["id"], ["counter-1"]), **edge}]})
         assert r.status_code == 200, r.text
-        name = r.json()["image_url"].rsplit("/", 1)[1]
+        name = r.json()["image_url"].split("/files/renders/", 1)[1]
         return cv2.imdecode(np.fromfile(str(storage.root() / "renders" / name), np.uint8), cv2.IMREAD_COLOR)
 
     thin, thick = compose(thickness_mm=20), compose(thickness_mm=60)
@@ -1115,7 +934,7 @@ def test_the_catalogue_is_only_the_callers_own(client):
 
     me = seller(app, "me@example.com")
     mine = _post_marble(me).json()
-    theirs = _post_marble(client).json()  # the customer's own tile
+    theirs = _post_marble(client).json()  # the caller's own tile
 
     assert [m["id"] for m in me.get("/api/marbles").json()] == [mine["id"]]
     assert [m["id"] for m in client.get("/api/marbles").json()] == [theirs["id"]]
