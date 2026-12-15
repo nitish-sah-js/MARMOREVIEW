@@ -86,8 +86,14 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   ],
 };
 
-/** Routes the browser does not call: the scripts and the tests use them. */
-const NOT_CALLED_BY_THE_BROWSER = ["GET /api/health", "GET /api/rooms/{X}/scan"];
+/** Routes the browser does not call: the scripts and the tests use them, and the GPU workers. */
+const NOT_CALLED_BY_THE_BROWSER = [
+  "GET /api/health",
+  "GET /api/rooms/{X}/scan",
+  "POST /api/workers/jobs/{X}/alive",
+  "POST /api/workers/jobs/{X}/done",
+  "POST /api/workers/next",
+];
 
 let sent: string[] = [];
 

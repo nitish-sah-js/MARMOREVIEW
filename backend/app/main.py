@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import errors, models
-from .api import accounts, admin_rooms, catalogue, compose, editor, files, presets, rooms, tilescan
+from .api import accounts, admin_rooms, catalogue, compose, editor, files, presets, rooms, tilescan, workers
 from .pipeline import config, depth, intrinsic, labels
 from .pipeline.segment import get_segmenter
 
@@ -68,8 +68,9 @@ def _load_models() -> None:
 def _preload_models() -> threading.Thread | None:
     """Load the models when the server starts, in the background: the first upload
     then does not wait 1-2 minutes for them (an upload during the warm-up waits for
-    the same model, behind its getter's lock). `MARBLE_PRELOAD=off` turns it off."""
-    if not config.preload_enabled():
+    the same model, behind its getter's lock). `MARBLE_PRELOAD=off` turns it off, and
+    with `MARBLE_GPU=workers` there is nothing to load: the models are the workers'."""
+    if not config.preload_enabled() or config.gpu_on_workers():
         return None
     thread = threading.Thread(target=_load_models, name="preload-models", daemon=True)
     thread.start()
@@ -113,6 +114,8 @@ app.include_router(compose.router)
 app.include_router(presets.router)
 # The admin's rooms and the real-room benchmark.
 app.include_router(admin_rooms.router)
+# What the GPU workers ask: the next job, and where its answer goes.
+app.include_router(workers.router)
 # The files (who may have one) and the health check.
 app.include_router(files.router)
 

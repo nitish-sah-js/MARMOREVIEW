@@ -17,7 +17,7 @@ from .. import auth, schemas, storage, training
 from ..models import Room, session, User
 from ..pipeline import countertop, coverage, geometry, labels, layout, partition, roomscale, scan, slab_edge
 from ..products import PRODUCT_SURFACE
-from ..services import cladding, drawing, geometry_cache, room_files, scaling, scan_queue, scanning, selections
+from ..services import cladding, drawing, geometry_cache, room_files, scaling, scanning, selections
 
 log = logging.getLogger("marble")
 router = APIRouter()
@@ -30,7 +30,7 @@ async def create_room(image: UploadFile = File(...),
                       user: User = Depends(auth.require_user)):
     """A room photo, its scan and its lighting. The room is the caller's own.
 
-    The scan waits its turn at the GPU (`services/scan_queue.py`). `ticket` is a token
+    The scan waits its turn at the GPU (`scanning.scan_upload`). `ticket` is a token
     the browser makes up: while the upload waits, `/api/scan-queue/{ticket}` says how
     many rooms are ahead of it.
 
@@ -57,7 +57,11 @@ async def create_room(image: UploadFile = File(...),
         head_received = True
         exif_focal = scanning.exif_focal(await exif_head.read(), w, h)
     focal, source = (exif_focal, "exif") if exif_focal else (geometry.default_focal(w, h), "default")
-    geo, room_scan = await run_in_threadpool(_scan_in_turn, ticket or "", rid, img, exif_focal)
+    try:
+        geo, room_scan = await run_in_threadpool(scanning.scan_upload, rid, img, exif_focal, ticket or "")
+    except HTTPException:  # no worker took it: there is no room, so its photo is nobody's
+        storage.delete_file("rooms", fname)
+        raise
     if geo is not None and not exif_focal:
         focal, source = geo.focal_px, "moge"
     log.info("room %s: focal %.0f px (%s), exif %s, moge %s, head %s", rid, focal, source,
@@ -78,21 +82,11 @@ async def create_room(image: UploadFile = File(...),
 _TICKET = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 
-def _scan_in_turn(ticket: str, rid: str, img: np.ndarray, exif_focal: float | None):
-    """The models' part of an upload, one room at a time: the depth points, the scan,
-    the lighting."""
-    with scan_queue.turn(ticket):
-        geo = scanning.estimate_geometry(rid, img, exif_focal)
-        room_scan = scanning.scan_room(rid, img, geo)
-        scanning.decompose_room(rid, img)
-    return geo, room_scan
-
-
 @router.get("/api/scan-queue/{ticket}")
 def queue_place(ticket: str, user: User = Depends(auth.require_user)):
     """How many rooms are ahead of the upload that carries this ticket (0: it is being
     scanned now; null: it is not in the line - not arrived yet, or done)."""
-    return {"ahead": scan_queue.ahead(ticket)}
+    return {"ahead": scanning.ahead(ticket)}
 
 
 @router.get("/api/rooms/{room_id}")

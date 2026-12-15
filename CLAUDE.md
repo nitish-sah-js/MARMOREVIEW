@@ -37,6 +37,8 @@ the layers, the error / state / naming rules, the gates).
   127.0.0.1:8000 behind a Cloudflare tunnel, started again when it stops; `backend/serve.log`)
   and the nightly `scripts/backup.py` (a `pg_dump`, checked and the newest 14 kept, and the files
   that cannot be made again, to `MARBLE_BACKUP_DIR`; nothing is deleted from the copy).
+- A GPU worker: `cd backend && .venv/Scripts/python -m app.worker` (`MARBLE_SERVER`, `MARBLE_WORKER_KEY`;
+  the app with `MARBLE_GPU=workers`); README, "Scanning on other PCs".
 - The sellers' training corpus as a dataset: `cd backend &&
   .venv/Scripts/python scripts/export_seller_dataset.py`
 - Compare the two label foldings over real photos:
@@ -703,10 +705,22 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   room's earlier renders and the editor's previews go once they are `GRACE_S` (120 s) old.
   `compose.draw` is the drawing alone (the scripts call it: nothing written, nothing
   recorded); the `compose` endpoint draws, saves and records. A seller has no list of rooms.
-- **One room is scanned at a time** (`services/scan_queue.py`: `turn`, `ahead`): the upload's
+- **One room is scanned at a time on this GPU** (`services/scan_queue.py`: `turn`, `ahead`): the upload's
   three model steps run inside one turn, in arrival order, and so does `scanning.remake`. The
   browser sends a `ticket` with the upload and asks `/api/scan-queue/{ticket}` how many are
   ahead. The line is this process's own: more than one worker needs a shared one.
+- **The models may be elsewhere** (`MARBLE_GPU=workers`; `here` is the default). Whoever needs a model
+  in a request asks `services/gpu.py` (`gpu.segmenter()`, `scanning.scan_upload`, `scanning.remake`),
+  never `get_segmenter()` / `get_estimator()` itself: an endpoint that does would load the model into the
+  web process. `gpu.work_on_room` / `WorkerSegmenter` put a job on `services/job_board.py` (two lanes,
+  `scan` and `clicks`; a worker silent for `LEASE_S` loses its job to the next; this process's own, so one
+  web process) and wait; `app/worker.py` (its own program: no database, its files removed after each job)
+  takes it through `api/workers.py` (the key `MARBLE_WORKER_KEY`, not a session) and answers with one zip
+  (`services/wire.py`; raise `wire.VERSION` when a job or an answer changes shape). **A worker's answer is
+  untrusted** (a rented machine): `gpu._checked` lets through only a scan's own file names, the photo's
+  size, and surface ids that are plain names. No worker: 503 with a sentence, the loop tools fall back to
+  GrabCut, and a slim room is drawn without its points. The worker gets the saved JPEG, not the
+  decoded upload, so a scan can differ from a local one by a pixel. The scripts use the local models.
 - **A slim room** (`Room.files`: `full` / `slim`; `room_files.slim`, `scripts/slim_rooms.py`)
   has given up its depth points, its lighting map and every render but the last.
   `scanning.find_room` makes them again (`remake`, then `room_files.mark_full`) the first
@@ -937,7 +951,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   over real HTTP. `test_auth.py`, `test_files.py`, `test_seller_training.py`,
   `test_create_admin.py` and `test_env_file.py` cover the accounts, the file
   chokepoint, the corpus, the admin bootstrap and the settings file; `test_backup.py`
-  the backup (it needs Postgres' own `pg_dump` / `pg_restore`).
+  the backup (it needs Postgres' own `pg_dump` / `pg_restore`). `test_job_board.py` (the jobs, with a
+  clock of its own, and the zip) and `test_workers.py` (the real worker loop in threads against the app:
+  an upload, a click, a worker that vanishes, no worker, the key, answers that are no scan).
 - `tests/synthetic.py`: `make_room()` (older flat scene, matches
   `samples/rooms/synthetic_room.jpg`) and `Scene` (ray-cast room with pitch, roll,
   yaw, focal, camera height, tiled floor + wall, true 3D points, optional cast `shadow`

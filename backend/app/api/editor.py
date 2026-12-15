@@ -17,9 +17,8 @@ from .. import auth, schemas, storage
 from ..models import Marble, session, User
 from ..pipeline import config, countertop, intrinsic, lasso, roomscale, scan, straighten
 from ..pipeline.render import render_surface
-from ..pipeline.segment import get_segmenter
 from ..products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, product_texture
-from ..services import drawing, geometry_cache, scaling, scanning, selections
+from ..services import drawing, geometry_cache, gpu, scaling, scanning, selections
 
 log = logging.getLogger("marble")
 router = APIRouter()
@@ -33,7 +32,7 @@ def segment_room(room_id: str, body: schemas.SegmentIn, user: User = Depends(aut
         raise HTTPException(400, "at least one include point is required")
     room = scanning.own_room(room_id, user)
     img = storage.load_image("rooms", room.image)
-    seg = get_segmenter()
+    seg = gpu.segmenter()
     t = time.perf_counter()
     mask = seg.segment(room_id, img, body.points, body.labels)
     log.info("segment %s via %s in %.2fs", room_id, seg.name, time.perf_counter() - t)
@@ -52,7 +51,7 @@ def segment_loop(room_id: str, body: schemas.LoopIn, user: User = Depends(auth.r
         raise HTTPException(400, f"{body.mode} needs the selection to change (base_mask_id)")
     base = selections.load_mask(room, body.base_mask_id) if body.base_mask_id else None
     img = storage.load_image("rooms", room.image)
-    seg = get_segmenter()
+    seg = gpu.segmenter()
     try:
         mask = lasso.apply_loop(img, body.polygon, body.mode, base, scan.load_labels(room_id), seg, room_id,
                                 geo=geometry_cache.load_geometry(room_id), snap=body.snap)
@@ -87,7 +86,7 @@ def segment_edge(room_id: str, body: schemas.EdgeIn, user: User = Depends(auth.r
               "snap": False, "polygon": [[round(x1, 1), round(y1, 1)], [round(x2, 1), round(y2, 1)]]}
     # The segmenter's name as for any selection (the editor shows it; the edge used no model).
     return selections.selection(room, storage.load_image("rooms", room.image), mask, body.surface,
-                      get_segmenter().name, record)
+                      gpu.segmenter().name, record)
 
 
 @router.post("/api/rooms/{room_id}/scan/surfaces/{surface_id}/selection")
@@ -117,7 +116,7 @@ def surface_selection(room_id: str, surface_id: str, user: User = Depends(auth.r
         model = scaling.measure(room, surf.kind, mask, plane.quad)
         if model is not None:
             plane = roomscale.resized(plane, model)
-    return selections.selection_block(mask_id, mask, get_segmenter().name, plane, room.focal_px, scaling.room_scale(room))
+    return selections.selection_block(mask_id, mask, gpu.segmenter().name, plane, room.focal_px, scaling.room_scale(room))
 
 
 @router.post("/api/render")

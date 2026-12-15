@@ -419,6 +419,38 @@ After a backend edit, end the server's `python.exe`: the task starts it again in
 ten seconds. Cloudflare cuts a request after 125 s, and an upload waits its turn at the
 GPU inside one request: about eleven uploads at the same moment reach that.
 
+**Scanning on other PCs** (GPU workers). The app can leave the models to other machines:
+each runs a small program that asks the app for rooms to scan and sends the scans back.
+They connect to the app, nothing connects to them, so no router is touched; they need
+no database and keep no photo. Any number may run, one a GPU, at home or rented.
+1. *The app.* Make a key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`
+   and put it in the app's `.env.local`, with the switch, then restart the app:
+   ```
+   MARBLE_GPU=workers
+   MARBLE_WORKER_KEY=<the key>
+   ```
+   From then on the app loads no model itself: with no worker connected, an upload is
+   told so (rooms scanned before still open, and their tiles change as always). To scan
+   on the app's own PC too, run a worker there as well (its `MARBLE_SERVER` is
+   `http://127.0.0.1:8000`).
+2. *Each worker PC.* Get the code, make the Python environment with the ML extras (as
+   above; Postgres and the frontend are not needed), and give its `.env.local`:
+   ```
+   MARBLE_SERVER=https://<the app's address>
+   MARBLE_WORKER_KEY=<the same key>
+   ```
+   Try it: `cd backend`, `.venv/Scripts/python -m app.worker`. "asking ... for work" means
+   it is connected; it stops with the reason when a model is missing. To start it with
+   the PC, as administrator:
+   `powershell -ExecutionPolicy Bypass -File backend\scripts\install_tasks.ps1 -Worker`
+   (log: `backend/worker.log`).
+
+A worker switched off in the middle of a scan: after 20 seconds another one takes the
+room. The scan switches (`MARBLE_LABEL_MODEL`, `MARBLE_WALL_TOPS`, ...) belong in the
+workers' settings then, the drawing ones stay in the app's. After an update of the code,
+update the workers too. Whoever has the key receives the sellers' room photos: give each
+rented machine up with a new key.
+
 **The backup** (`backend/scripts/backup.py`; `--to <folder>` for another place): a dump of
 the database, the newest 14 kept, and a copy of the photos, the scans and the training
 logs. The renders and the depth points are not in it, the app makes them again. To go
@@ -552,6 +584,10 @@ Env vars:
   in a cookie;
 - `MARBLE_SECURE_COOKIES` - `1` marks the session cookies `Secure` (production
   behind TLS), `0` never does, `auto` (the default) only over https;
+- `MARBLE_GPU` - `here` (the default: the models run in the app) or `workers` (they run on
+  the machines that ask for work); `MARBLE_WORKER_KEY` - the key the workers show (at
+  least 24 characters, the same on both sides); `MARBLE_SERVER` - on a worker, the app's
+  address;
 - `MARBLE_BACKUP_DIR` - where `scripts/backup.py` copies the database and the files;
   `MARBLE_PG_BIN` - Postgres' `bin` folder, when it is neither on the PATH nor where
   Windows installs it;
@@ -791,6 +827,9 @@ every route that takes its id, and only the admin has every seller's.
 | POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `preset` (null), `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default; one room at a time: `ticket`, optional, 8-64 letters, digits, `-` or `_`, is what `/api/scan-queue/{ticket}` is asked with while the upload waits); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
 | GET | `/api/rooms/{id}` | the room (photo, size, `preset`: `{name, shared}` or null, `mine`: whether it is the caller's own - the admin opens every room, only its owner keeps it as a preset) with its current scan: reopening a room from its link |
 | GET | `/api/scan-queue/{ticket}` | `{ahead}`: how many rooms are before the upload that carries this ticket (0: it is being scanned now; null: not in the line) |
+| POST | `/api/workers/next` | a GPU worker asks for work (`Authorization: Bearer <MARBLE_WORKER_KEY>`, not a session; `lane` `scan` / `clicks`, `worker`, `version`) -> a zip with the job, or 204 after about 15 s without one |
+| POST | `/api/workers/jobs/{job_id}/alive` | the worker is still at it -> `{wanted}` |
+| POST | `/api/workers/jobs/{job_id}/done` | the job's answer, a zip -> `{wanted}` (false: another worker was first, or nobody waits any more) |
 | GET | `/api/presets` | the rooms the caller may start from: their own presets, then the ones the admin shares: [{`id`, `name`, `shared`, `image_url`, `width`, `height`}] |
 | POST | `/api/presets/{id}/open` | start from a preset: a room of the caller's own, copied from it (no scan runs) -> the same answer as an upload |
 | POST | `/api/rooms/{id}/preset` | `{name}` -> keep the caller's own room as a preset under that name (again: rename it) |

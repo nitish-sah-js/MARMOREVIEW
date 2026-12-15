@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 from fastapi import HTTPException
 
-from . import room_files, scan_queue
+from . import gpu, room_files, scan_queue
 from .. import auth, storage, training
 from ..models import Room, User, session
 from ..pipeline import depth, geometry, intrinsic, labels, objects, scan
@@ -51,7 +51,8 @@ def estimate_geometry(room_id: str, img: np.ndarray, focal: float | None) -> dep
     return geo
 
 
-def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None) -> scan.RoomScan:
+def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None,
+              keep_for_training: bool = True) -> scan.RoomScan:
     """Label the photo and find its surfaces (cached per room); "unavailable" without
     the label model or MoGe geometry, or if anything fails (the manual tools still work)."""
     if geo is None:
@@ -75,7 +76,8 @@ def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None) -> 
         result = scan.scan_room(img, label_map, geo, geo.focal_px, objects.get_refiner(room_id),
                                 hints=hints)
         scan.save_scan(room_id, result)
-        training.save_auto(room_id)
+        if keep_for_training:
+            training.save_auto(room_id)
     except Exception:
         log.exception("room scan failed for %s", room_id)
         return scan.RoomScan("unavailable")
@@ -98,6 +100,30 @@ def decompose_room(room_id: str, img: np.ndarray) -> None:
     log.info("shading %s via %s in %.2fs", room_id, dec.name, time.perf_counter() - t)
 
 
+def scan_upload(room_id: str, img: np.ndarray, focal: float | None,
+                ticket: str = "") -> tuple[depth.RoomGeometry | None, scan.RoomScan]:
+    """The models' part of an upload: the depth points, the scan, the lighting. On this
+    machine's GPU one room at a time (`scan_queue`), or on whichever worker is free."""
+    if not gpu.on_workers():
+        with scan_queue.turn(ticket):
+            geo = estimate_geometry(room_id, img, focal)
+            room_scan = scan_room(room_id, img, geo)
+            decompose_room(room_id, img)
+        return geo, room_scan
+    gpu.work_on_room(room_id, storage.get_bytes("rooms", f"{room_id}.jpg"), focal,
+                     [gpu.POINTS, gpu.SURFACES, gpu.LIGHT], ticket)
+    training.save_auto(room_id)
+    points = storage.path("geometry", f"{room_id}.npz")
+    geo = depth.RoomGeometry.load(points) if points.exists() else None
+    return geo, scan.load_scan(room_id) or scan.RoomScan("unavailable")
+
+
+def ahead(ticket: str) -> int | None:
+    """How many rooms are before the upload that carries this ticket (0: it is being
+    scanned; None: it is not in the line)."""
+    return gpu.board.ahead(ticket) if gpu.on_workers() else scan_queue.ahead(ticket)
+
+
 def remake(room: Room) -> None:
     """Make the room's depth points and its lighting map again from its photo, where
     this machine does not hold them: they are megabytes each and are not kept in the
@@ -105,6 +131,13 @@ def remake(room: Room) -> None:
     no_points = not storage.path("geometry", f"{room.id}.npz").exists()
     no_light = not storage.path("scans", f"{room.id}/shading.npy").exists()
     if not (no_points or no_light):
+        return
+    if gpu.on_workers():
+        steps = [gpu.POINTS] * no_points + [gpu.LIGHT] * no_light
+        try:
+            gpu.work_on_room(room.id, storage.get_bytes("rooms", room.image), room.focal_exif_px, steps)
+        except HTTPException as e:  # no worker now: drawn without them, and tried again next time
+            log.warning("room %s: its points and lighting were not made again (%s)", room.id, e.detail)
         return
     img = storage.load_image("rooms", room.image)
     with scan_queue.turn():  # the models: in the line, like an upload's scan

@@ -48,6 +48,12 @@ def preload_enabled() -> bool:
     return flag("MARBLE_PRELOAD", True)
 
 
+def gpu_on_workers() -> bool:
+    """`MARBLE_GPU`: `here` (the default), the models run in the app's own process;
+    `workers`, they run on the machines that ask the app for work (`app/worker.py`)."""
+    return _env("MARBLE_GPU", "here") == "workers"
+
+
 def slab_edge_enabled() -> bool:
     """The slab-edge rendering. Off only as an explicit rollback switch."""
     return flag("MARBLE_SLAB_EDGE", True)

@@ -45,6 +45,7 @@ says how to make both.
 ```
 backend/app/__init__.py                 reads the settings file (.env.local) before any module
 backend/app/main.py                     the app only: middleware, error handler, model warm-up, routers, frontend/dist
+backend/app/worker.py                   a GPU worker, a program of its own: takes jobs from the app, brings the scans
 backend/app/errors.py                   the one answer to an error nobody planned for
 backend/app/schemas.py                  the request bodies of the room endpoints
 backend/app/products.py                 what a product may be: limits, defaults, the texture cache
@@ -63,6 +64,7 @@ backend/app/api/compose.py              the room view: every chosen surface draw
 backend/app/api/presets.py              preset rooms: a seller's own, the admin's shared ones, a copy to start from
 backend/app/api/admin_rooms.py          the admin's rooms and the real-room benchmark
 backend/app/api/files.py                /files (who may have a file) and the health check
+backend/app/api/workers.py              what the GPU workers ask (a key, not a session)
 backend/app/services/scanning.py        the upload's models; finding a room and its scan again
 backend/app/services/geometry_cache.py  the depth points, the floor, the walls' frame, cached
 backend/app/services/scaling.py         the room's one scale
@@ -70,6 +72,9 @@ backend/app/services/room_files.py      a room's files in the bucket: copied the
 backend/app/services/presets.py         a preset: who may start from it, and the copy they get
 backend/app/services/room_record.py     what is kept of a room for the admin: the tiles laid, the last picture
 backend/app/services/scan_queue.py      the line for the GPU: one room scanned at a time
+backend/app/services/gpu.py             where the models run: here or on the workers; checks what a worker sends
+backend/app/services/job_board.py       the jobs waiting for a worker, and who is at which
+backend/app/services/wire.py            how a job and its answer travel: one zip
 backend/app/services/selections.py      the editor's masks and what each edit added and cut
 backend/app/services/drawing.py         the render order, a split's parts, a hand-drawn worktop's faces
 backend/app/services/cladding.py        a clad object: its faces, their grid, their light
@@ -216,8 +221,11 @@ Compose, `POST /api/rooms/{id}/compose` (`api/compose.py`):
 
 ## Scaling limits
 
-One server process is assumed today. Three things stop a second one:
+The GPU work can go to any number of workers (`MARBLE_GPU=workers`, `backend/app/worker.py`).
+The app itself is one server process. Four things stop a second one:
 
+- The jobs of the workers and the line for the GPU are in this process's memory
+  (`job_board.board`, `services/scan_queue.py`).
 - The signup and login rate limits count in a module-level dict (`api/accounts.py`), so
   each process would have its own count.
 - A room's scan files are guarded by thread locks (`scan.room_lock`); two processes can
@@ -225,11 +233,8 @@ One server process is assumed today. Three things stop a second one:
 - The texture cache is cleared only in the process that took the product edit
   (`products.clear_textures`); another process keeps drawing the old photo.
 
-Also single-machine: the files on local disk (`storage.py` is the seam for a bucket) and
-the GPU. The rows are in Postgres, which a second machine could share. Each process
-preloads its own copy of the four models at startup, and one copy already fills the 6 GB
-card: a second process pushes it into paging, which turns seconds per photo into a minute
-or more.
+The files are on local disk (`storage.py` is the seam for a bucket). Without workers each
+process loads its own copy of the four models, and one copy already fills the 6 GB card.
 
 ## Where the rest is written
 
@@ -240,5 +245,4 @@ or more.
 - `docs/acceptance-countertop.md`, `docs/acceptance-edges.md`, `docs/e1-sharpness.md`:
   what was measured on real rooms.
 - `docs/superpowers/plans/`: the plans, with what was decided and why.
-- `docs/superpowers/specs/2026-12-15-database-design.md`: the database's design, and the
-  four pieces after Postgres that are decided and not built.
+- `docs/superpowers/specs/2026-12-15-database-design.md`: the database's design.

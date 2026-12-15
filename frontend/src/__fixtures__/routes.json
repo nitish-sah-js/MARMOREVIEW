@@ -41,6 +41,9 @@
   "POST /api/rooms/{X}/segment/loop",
   "POST /api/seller/tile-scan/detect",
   "POST /api/seller/tile-scan/preview",
+  "POST /api/workers/jobs/{X}/alive",
+  "POST /api/workers/jobs/{X}/done",
+  "POST /api/workers/next",
   "PUT /api/marbles/{X}",
   "PUT /api/rooms/{X}/scan/surfaces/{X}/splits"
 ]
