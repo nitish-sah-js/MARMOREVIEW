@@ -34,6 +34,7 @@ From the repository root, in Git Bash on Windows.
 | `cd backend && .venv/Scripts/python -m uvicorn app.main:app --port 8000` | The whole app at `http://localhost:8000` | To use it. Restart it after a backend edit |
 | `cd frontend && npm run dev` | The frontend on port 5173 with hot reload; `/api` and `/files` go to port 8000 | While editing screens |
 | `cd backend && .venv/Scripts/python scripts/create_admin.py` | Makes the admin account (email and password from `.env.local`) | Once per database |
+| `powershell -ExecutionPolicy Bypass -File backend\scripts\install_tasks.ps1` (administrator) | The server starts with the PC, the backup runs every night | Once, on the PC that serves the sellers (README, "Keeping it online from this PC") |
 
 The rows are in a Postgres database, named by `MARBLE_DATABASE_URL` in `.env.local`; the
 server does not start without it. The tests use `MARBLE_TEST_DATABASE_URL`. The README
@@ -74,7 +75,7 @@ backend/app/services/drawing.py         the render order, a split's parts, a han
 backend/app/services/cladding.py        a clad object: its faces, their grid, their light
 backend/app/pipeline/                   the vision and the render: arrays in, arrays out, no request
 backend/migrations/                     the revisions that make and change the tables (Alembic)
-backend/scripts/                        one-off tools: the admin account, audits, acceptance runs, fixtures
+backend/scripts/                        one-off tools: the admin account, the backup, start with the PC, audits, acceptance runs, fixtures
 backend/tests/                          pytest; tests/reference and tests/reference_compose are pixel references
 frontend/src/main.tsx                   mounts the app inside ErrorBoundary and AuthProvider
 frontend/src/App.tsx                    which screen is shown, and with what

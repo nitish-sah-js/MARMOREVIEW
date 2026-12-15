@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -83,6 +83,21 @@ app.add_middleware(
     allow_headers=["*"],
     allow_credentials=True,
 )
+
+
+@app.middleware("http")
+async def _no_cache_on_the_way(request: Request, call_next):
+    """What a seller asks for is theirs: no proxy in front of the app may keep it
+    (Cloudflare keeps every .jpg and .png it is not told to leave alone, and would give
+    it to whoever asks next). The browser may keep a file, and asks here before it uses
+    it again; an answer of the API is kept nowhere. Refusals too."""
+    response = await call_next(request)
+    if request.url.path.startswith("/files/"):
+        response.headers["Cache-Control"] = "private, no-cache"
+    elif request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 
 # The accounts (signup, login, the profile) and the catalogues (the sellers'
 # products, their libraries, the admin's views of them).

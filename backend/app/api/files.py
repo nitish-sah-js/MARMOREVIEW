@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from sqlmodel import select
 
@@ -65,4 +65,10 @@ def get_file(kind: str, name: str, request: Request):
             raise HTTPException(404, "not found") from None
         if not path.is_file():
             raise HTTPException(404, "not found")
-    return FileResponse(path)
+    answer = FileResponse(path, stat_result=path.stat())
+    # The browser asks before it uses its own copy (`main._no_cache_on_the_way`): the
+    # photo is not sent again when it is still that one.
+    tag = answer.headers["etag"]
+    if tag in (t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")):
+        return Response(status_code=304, headers={"ETag": tag})
+    return answer

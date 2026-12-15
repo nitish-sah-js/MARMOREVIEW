@@ -391,12 +391,41 @@ that must be reachable and up to date: start the app once first).
   `http://<this computer's IP>:8000` on the phone (allow port 8000 for private
   networks in Windows Firewall). The camera tile scan needs https, so over
   plain http the seller gets "Choose a photo" instead.
-- *A real demo (https, links that work anywhere):* keep the server on
+- *A quick demo (https, a new address every time):* keep the server on
   `127.0.0.1:8000` and put a tunnel in front of it, e.g.
   `cloudflared tunnel --url http://127.0.0.1:8000`. Start uvicorn with
   `--forwarded-allow-ips 127.0.0.1` so it reads the caller's real address (the
   sign-in rate limits are per address: without it every seller is one caller)
   and the https scheme.
+
+**Keeping it online from this PC** (a fixed address, up again after a restart):
+1. *The address.* Buy a domain and add it to a (free) Cloudflare account. In the
+   dashboard create a tunnel, run the install command it shows in a PowerShell opened
+   as administrator (the tunnel is a Windows service from then on; the command holds a
+   secret), and add a public hostname that points to `http://127.0.0.1:8000`. Make no
+   cache rule for `/files` or `/api`: the app tells Cloudflare to keep neither, and a
+   rule can overrule that (the photos are the sellers' own).
+2. *The backup's folder.* Put `MARBLE_BACKUP_DIR=E:/marble-backup` in `.env.local`: a
+   folder on another disk, or one a cloud service copies.
+3. *The server and the nightly backup.* As administrator:
+   `powershell -ExecutionPolicy Bypass -File backend\scripts\install_tasks.ps1`.
+   It makes two scheduled tasks: the server starts with the PC, also when nobody signs
+   in to Windows (`backend/serve.log`), and the backup runs at 03:00
+   (`backend/backup.log`; `-BackupAt 21:30` for another time). `-Remove` takes both away.
+   A server started by hand keeps the port: the task's waits until it stops.
+4. *No sleep.* `powercfg /change standby-timeout-ac 0`.
+
+After a backend edit, end the server's `python.exe`: the task starts it again in about
+ten seconds. Cloudflare cuts a request after 125 s, and an upload waits its turn at the
+GPU inside one request: about eleven uploads at the same moment reach that.
+
+**The backup** (`backend/scripts/backup.py`; `--to <folder>` for another place): a dump of
+the database, the newest 14 kept, and a copy of the photos, the scans and the training
+logs. The renders and the depth points are not in it, the app makes them again. To go
+back, restore into an empty database and copy `files/` over `backend/storage/`:
+```
+pg_restore --no-owner -h localhost -U marble -d <an empty database> marble-<date>-<time>.dump
+```
 
 **The admin account** (the one that sees every seller's catalogue):
 ```
@@ -523,6 +552,9 @@ Env vars:
   in a cookie;
 - `MARBLE_SECURE_COOKIES` - `1` marks the session cookies `Secure` (production
   behind TLS), `0` never does, `auto` (the default) only over https;
+- `MARBLE_BACKUP_DIR` - where `scripts/backup.py` copies the database and the files;
+  `MARBLE_PG_BIN` - Postgres' `bin` folder, when it is neither on the PATH nor where
+  Windows installs it;
 - `MARBLE_PBKDF2_ROUNDS` - the rounds the passwords are hashed with (600000 by
   default; a test lowers them);
 - `MARBLE_LOGIN_LIMIT`, `MARBLE_LOGIN_WINDOW`, `MARBLE_LOGIN_ACCOUNT_LIMIT`,

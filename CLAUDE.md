@@ -32,6 +32,11 @@ the layers, the error / state / naming rules, the gates).
 - Give the old rooms' large files back to the disk (depth points, lighting map, every render
   but the last; made again when the room is opened; a preset is never touched):
   `cd backend && .venv/Scripts/python scripts/slim_rooms.py --days 30` (a dry run) / `--run`.
+- Online from this PC (README, "Keeping it online from this PC"): `backend/scripts/install_tasks.ps1`
+  (administrator; `-Remove`) makes two scheduled tasks: `scripts/serve.ps1` (uvicorn on
+  127.0.0.1:8000 behind a Cloudflare tunnel, started again when it stops; `backend/serve.log`)
+  and the nightly `scripts/backup.py` (a `pg_dump`, checked and the newest 14 kept, and the files
+  that cannot be made again, to `MARBLE_BACKUP_DIR`; nothing is deleted from the copy).
 - The sellers' training corpus as a dataset: `cd backend &&
   .venv/Scripts/python scripts/export_seller_dataset.py`
 - Compare the two label foldings over real photos:
@@ -678,6 +683,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - The files follow the rows: `/files/{kind}/{name}` gives a file only to its owner
   and the admin (`api/files.py`). A render is written to `renders/<room id>/`, so
   its owner is the room's. A route that hands out a file without the check is a leak.
+- **No proxy may keep an answer** (`main._no_cache_on_the_way`): `/files` is `private, no-cache`
+  (the browser asks again, `get_file` answers 304 when its copy is still good), `/api` is
+  `no-store`. Cloudflare keeps every `.jpg` / `.png` without it and would give a seller's photo
+  to anybody.
 - **A preset is a room** (`Room.preset`: `none` / `seller` / `shared`, `preset_name`). A
   seller marks their own room (`POST /api/rooms/{id}/preset`); the admin makes a shared one
   from any room, as a copy of the admin's own (`POST /api/admin/rooms/{id}/preset`).
@@ -927,7 +936,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   gets 404 on every route that takes its id). `scripts/audit_isolation.py` does the same
   over real HTTP. `test_auth.py`, `test_files.py`, `test_seller_training.py`,
   `test_create_admin.py` and `test_env_file.py` cover the accounts, the file
-  chokepoint, the corpus, the admin bootstrap and the settings file.
+  chokepoint, the corpus, the admin bootstrap and the settings file; `test_backup.py`
+  the backup (it needs Postgres' own `pg_dump` / `pg_restore`).
 - `tests/synthetic.py`: `make_room()` (older flat scene, matches
   `samples/rooms/synthetic_room.jpg`) and `Scene` (ray-cast room with pitch, roll,
   yaw, focal, camera height, tiled floor + wall, true 3D points, optional cast `shadow`

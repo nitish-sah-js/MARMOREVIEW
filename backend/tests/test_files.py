@@ -112,3 +112,41 @@ def test_the_admin_has_the_sellers_files(client):
     adm = admin(app, "admin@example.com")
     prod = product(me)
     assert adm.get(prod["image_url"]).status_code == 200
+
+
+def test_a_file_is_never_kept_by_a_cache_on_the_way(client):
+    """A proxy in front of the app (Cloudflare) keeps every .jpg and .png it is not told
+    to leave alone, and would give a seller's photo to whoever asks next, without asking
+    here. A refusal is not kept either, or the owner would be refused after a stranger."""
+    from app.main import app
+
+    me = seller(app, "me@example.com")
+    prod = product(me)
+    for someone, status in ((me, 200), (anonymous(app), 404)):
+        r = someone.get(prod["image_url"])
+        assert r.status_code == status
+        assert r.headers["cache-control"] == "private, no-cache"
+
+
+def test_the_browser_may_keep_its_copy_but_asks_first(client):
+    """The copy a browser has is confirmed without sending the photo again - to who may
+    have it only."""
+    from app.main import app
+
+    me = seller(app, "me@example.com")
+    prod = product(me)
+    tag = me.get(prod["image_url"]).headers["etag"]
+    for sent in (tag, f"W/{tag}"):  # a proxy may weaken the tag
+        r = me.get(prod["image_url"], headers={"If-None-Match": sent})
+        assert (r.status_code, r.content) == (304, b"")
+        assert r.headers["cache-control"] == "private, no-cache"
+    assert me.get(prod["image_url"], headers={"If-None-Match": '"another"'}).status_code == 200
+    assert anonymous(app).get(prod["image_url"], headers={"If-None-Match": tag}).status_code == 404
+
+
+def test_an_answer_of_the_api_is_kept_nowhere(client):
+    from app.main import app
+
+    me = seller(app, "me@example.com")
+    assert me.get("/api/auth/me").headers["cache-control"] == "no-store"
+    assert anonymous(app).get("/api/marbles").headers["cache-control"] == "no-store"
