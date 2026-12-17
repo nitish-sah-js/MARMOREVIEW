@@ -21,8 +21,7 @@ needs no Postgres, and it removes each photo from its storage folder when the sc
 
 - The app must have its public `https://` address
   ([README](../README.md), "Keeping it online from this PC").
-- The code with the worker must be on GitHub, so the GPU PCs can download it. Until it is
-  merged into `main`, it is on the branch `gpu-workers`.
+- The GPU PCs download the code from GitHub, so what the main PC runs must be pushed there.
 - Each GPU PC needs Windows, a current NVIDIA driver, and about 20 GB of free disk.
 
 ## Part 1: the main PC (once)
@@ -61,7 +60,6 @@ winget install --id astral-sh.uv -e
 ```powershell
 git clone https://github.com/nitish-sah-js/tile_fit C:\tile_fit
 cd C:\tile_fit
-git switch gpu-workers
 cd backend
 ```
 
