@@ -8,15 +8,14 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-from datetime import timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlmodel import select
+from sqlmodel import func, select
 
 from .. import auth, benchmark, storage
-from ..models import Room, session, User
+from ..models import Marble, Room, session, TileUse, User
 from ..pipeline import scan
-from ..services import geometry_cache, scanning
+from ..services import geometry_cache, room_files, room_record, scanning
 
 log = logging.getLogger("marble")
 router = APIRouter()
@@ -31,21 +30,28 @@ def _benchmark_block(room_id: str) -> dict:
 
 
 @router.get("/api/admin/rooms")
-def admin_rooms(limit: int = 200, admin: User = Depends(auth.require_admin)):
-    """Every room, newest first: what was fixed by hand, and whether it is in the benchmark,
-    so the admin can open the rooms someone corrected and save them as ground truth."""
-    limit = max(1, min(limit, 1000))
+def admin_rooms(limit: int = 50, offset: int = 0, admin: User = Depends(auth.require_admin)):
+    """Every room, newest first, a page at a time (`limit` rooms from `offset`; `total`
+    says how many there are): whose it is, what was laid on it, what was fixed by hand,
+    and whether it is in the benchmark."""
+    limit, offset = max(1, min(limit, 500)), max(0, offset)
     with session() as s:
-        total = len(s.exec(select(Room.id)).all())
-        rooms = s.exec(select(Room).order_by(Room.created_at.desc()).limit(limit)).all()
+        total = s.exec(select(func.count()).select_from(Room)).one()
+        rooms = s.exec(select(Room).order_by(Room.created_at.desc(), Room.id.desc())
+                       .offset(offset).limit(limit)).all()
+        people = {u.id: (u.shop_name or u.display_name or u.email) for u in s.exec(select(User)).all()}
+    tiles = room_record.tiles_of([room.id for room in rooms])
     out = []
     for room in rooms:
         meta = benchmark.status(room.id)
         fixes = storage.root() / "training" / room.id / "fixes"
         out.append({
             "id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
-            "height": room.height, "created_at": room.created_at.replace(tzinfo=timezone.utc).isoformat()
-            if room.created_at.tzinfo is None else room.created_at.isoformat(),
+            "height": room.height, "created_at": room.created_at.isoformat(),
+            "owner_id": room.owner_id, "seller": people.get(room.owner_id, ""),
+            "preset": room.preset, "preset_name": room.preset_name,
+            "tiles": tiles.get(room.id, []),
+            "last_render_url": storage.url("renders", room.last_render) if room.last_render else None,
             **scanning.scan_summary(room.id),
             "fixes": sum(1 for f in fixes.glob("*/meta.json")) if fixes.exists() else 0,
             "in_benchmark": meta is not None,
@@ -57,12 +63,11 @@ def admin_rooms(limit: int = 200, admin: User = Depends(auth.require_admin)):
 @router.delete("/api/admin/rooms/{room_id}")
 def delete_room(room_id: str, admin: User = Depends(auth.require_admin)):
     """Remove a room and what was made from it: its photo, its depth points, its scan,
-    the selections drawn on it and its fine-tuning log. For the admin only (the rooms
+    its renders, the selections drawn on it and its fine-tuning log. For the admin only (the rooms
     are customers' photos).
 
     The benchmark keeps its own frozen copy of a room it holds (`app/benchmark.py`):
-    removing the room here does not take it out of the benchmark. The renders are not
-    kept per room and stay until the storage is cleaned."""
+    removing the room here does not take it out of the benchmark."""
     room = scanning.find_room(room_id)
     with scan.room_lock(room_id):
         with session() as s:
@@ -70,9 +75,11 @@ def delete_room(room_id: str, admin: User = Depends(auth.require_admin)):
             if row is not None:
                 s.delete(row)
                 s.commit()
+        room_files.forget(room)  # its copy in the bucket, when there is one
         storage.delete_file("rooms", room.image)
         storage.delete_file("geometry", f"{room_id}.npz")
-        for d in (scan._dir(room_id), storage.root() / "training" / room_id):
+        for d in (scan._dir(room_id), storage.root() / "training" / room_id,
+                  storage.root() / "renders" / room_id):
             shutil.rmtree(d, ignore_errors=True)
         masks = storage.root() / "masks"
         for record in masks.glob("*.json") if masks.is_dir() else []:
@@ -121,3 +128,23 @@ def benchmark_remove(room_id: str, admin: User = Depends(auth.require_admin)):
     except ValueError:
         raise HTTPException(404, "room not found")
     return _benchmark_block(room_id)
+
+
+@router.get("/api/admin/tile-use")
+def tile_use(limit: int = 100, admin: User = Depends(auth.require_admin)):
+    """Which tiles are laid on the most rooms, first: the product, whose it is, on how
+    many rooms it was tried and when last."""
+    with session() as s:
+        rows = s.exec(select(TileUse)).all()
+        people = {u.id: (u.shop_name or u.display_name or u.email) for u in s.exec(select(User)).all()}
+        owners = {m.id: m.owner_id for m in s.exec(select(Marble)).all()}
+    tried: dict[str, dict] = {}
+    for u in rows:
+        t = tried.setdefault(u.marble_id, {"marble_id": u.marble_id, "name": u.marble_name, "rooms": set(),
+                                           "last_at": u.at, "seller": people.get(owners.get(u.marble_id, u.owner_id), "")})
+        t["rooms"].add(u.room_id)
+        if u.at >= t["last_at"]:
+            t["last_at"], t["name"] = u.at, u.marble_name
+    out = [{**t, "rooms": len(t["rooms"]), "last_at": t["last_at"].isoformat()} for t in tried.values()]
+    out.sort(key=lambda t: (-t["rooms"], t["name"]))
+    return out[:max(1, min(limit, 1000))]

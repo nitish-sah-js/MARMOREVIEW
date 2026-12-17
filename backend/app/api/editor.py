@@ -11,29 +11,28 @@ import time
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
 from .. import auth, schemas, storage
 from ..models import Marble, session, User
 from ..pipeline import config, countertop, intrinsic, lasso, roomscale, scan, straighten
 from ..pipeline.render import render_surface
-from ..pipeline.segment import get_segmenter
 from ..products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, product_texture
-from ..services import drawing, geometry_cache, scaling, scanning, selections
+from ..services import drawing, geometry_cache, gpu, scaling, scanning, selections
 
 log = logging.getLogger("marble")
 router = APIRouter()
 
 
 @router.post("/api/rooms/{room_id}/segment")
-def segment_room(room_id: str, body: schemas.SegmentIn):
+def segment_room(room_id: str, body: schemas.SegmentIn, user: User = Depends(auth.require_user)):
     if len(body.points) != len(body.labels):
         raise HTTPException(400, "points and labels must have the same length")
     if 1 not in body.labels:
         raise HTTPException(400, "at least one include point is required")
-    room = scanning.find_room(room_id)
+    room = scanning.own_room(room_id, user)
     img = storage.load_image("rooms", room.image)
-    seg = get_segmenter()
+    seg = gpu.segmenter()
     t = time.perf_counter()
     mask = seg.segment(room_id, img, body.points, body.labels)
     log.info("segment %s via %s in %.2fs", room_id, seg.name, time.perf_counter() - t)
@@ -44,15 +43,15 @@ def segment_room(room_id: str, body: schemas.SegmentIn):
 
 
 @router.post("/api/rooms/{room_id}/segment/loop")
-def segment_loop(room_id: str, body: schemas.LoopIn):
+def segment_loop(room_id: str, body: schemas.LoopIn, user: User = Depends(auth.require_user)):
     """Edit a selection with a rough loop: redraw it, add to it or cut from it; the model
     draws the exact outline inside the loop (pipeline/lasso.py)."""
-    room = scanning.find_room(room_id)
+    room = scanning.own_room(room_id, user)
     if body.mode != "redraw" and not body.base_mask_id:
         raise HTTPException(400, f"{body.mode} needs the selection to change (base_mask_id)")
     base = selections.load_mask(room, body.base_mask_id) if body.base_mask_id else None
     img = storage.load_image("rooms", room.image)
-    seg = get_segmenter()
+    seg = gpu.segmenter()
     try:
         mask = lasso.apply_loop(img, body.polygon, body.mode, base, scan.load_labels(room_id), seg, room_id,
                                 geo=geometry_cache.load_geometry(room_id), snap=body.snap)
@@ -67,11 +66,11 @@ def segment_loop(room_id: str, body: schemas.LoopIn):
 
 
 @router.post("/api/rooms/{room_id}/segment/edge")
-def segment_edge(room_id: str, body: schemas.EdgeIn):
+def segment_edge(room_id: str, body: schemas.EdgeIn, user: User = Depends(auth.require_user)):
     """The "Edge" tool: the selection's edge along a drawn straight line made exactly
     straight (trimmed past it, gaps up to it filled; `lasso.apply_edge`). Stored like a
     loop edit (record mode "edge"), so a saved surface keeps what it filled."""
-    room = scanning.find_room(room_id)
+    room = scanning.own_room(room_id, user)
     base = selections.load_mask(room, body.base_mask_id)
     try:
         mask = lasso.apply_edge(base, body.line)
@@ -87,14 +86,14 @@ def segment_edge(room_id: str, body: schemas.EdgeIn):
               "snap": False, "polygon": [[round(x1, 1), round(y1, 1)], [round(x2, 1), round(y2, 1)]]}
     # The segmenter's name as for any selection (the editor shows it; the edge used no model).
     return selections.selection(room, storage.load_image("rooms", room.image), mask, body.surface,
-                      get_segmenter().name, record)
+                      gpu.segmenter().name, record)
 
 
 @router.post("/api/rooms/{room_id}/scan/surfaces/{surface_id}/selection")
-def surface_selection(room_id: str, surface_id: str):
+def surface_selection(room_id: str, surface_id: str, user: User = Depends(auth.require_user)):
     """A scanned surface as an editable selection (its outline as a mask, its own plane),
     the starting point of "Fix a surface"."""
-    room = scanning.find_room(room_id)
+    room = scanning.own_room(room_id, user)
     room_scan = scan.load_scan(room_id)
     surf = next((s for s in room_scan.surfaces if s.id == surface_id), None) if room_scan else None
     if surf is None:
@@ -117,17 +116,14 @@ def surface_selection(room_id: str, surface_id: str):
         model = scaling.measure(room, surf.kind, mask, plane.quad)
         if model is not None:
             plane = roomscale.resized(plane, model)
-    return selections.selection_block(mask_id, mask, get_segmenter().name, plane, room.focal_px, scaling.room_scale(room))
+    return selections.selection_block(mask_id, mask, gpu.segmenter().name, plane, room.focal_px, scaling.room_scale(room))
 
 
 @router.post("/api/render")
-def render(body: schemas.RenderIn, request: Request,
-           user: User | None = Depends(auth.current_user)):
-    room = scanning.find_room(body.room_id)
-    # the caller may only lay a product they may see: their own, the admin's, or one a
-    # share of this room shows them
-    auth.owned_marble(user, body.marble_id, auth.customer_session_id(request),
-                      auth.shared_marbles(request, body.room_id))
+def render(body: schemas.RenderIn, user: User = Depends(auth.require_user)):
+    room = scanning.own_room(body.room_id, user)
+    # the caller may only lay a product they may see: their own (the admin: any)
+    auth.owned_marble(user, body.marble_id)
     img = storage.load_image("rooms", room.image)
     mask, plane = selections.mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
     # The surface as the room would be drawn after a save (`scaling.in_room_scale`): in the
@@ -176,6 +172,6 @@ def render(body: schemas.RenderIn, request: Request,
     else:
         out = draw(img, top, alpha, 1.0, covered)
     log.info("render %s in %.2fs", body.room_id, time.perf_counter() - t)
-    name = f"{storage.new_id()}.jpg"
+    name = f"{room.id}/{storage.new_id()}.jpg"  # in the room's own folder: the file is the room's owner's
     storage.save_image("renders", name, out)
     return {"image_url": storage.url("renders", name), "quad_height_mm": round(plane.height_mm, 1)}

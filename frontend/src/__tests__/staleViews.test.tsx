@@ -3,9 +3,8 @@
  *
  * - the room view kept the first room it was opened with, so the admin's "Open" on a
  *   second room went on showing the first;
- * - the catalogue was read once at the start, so a seller who then signed in saw the
- *   visitor's (empty) catalogue, and after signing out the next visitor saw the
- *   seller's tiles.
+ * - the catalogue was read once at the start, so the next person to sign in on the same
+ *   phone saw the last person's tiles.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -24,9 +23,12 @@ const admin = {
 
 const tile = {
   id: "cccccccccccccccc", name: "Aqua", image_url: "/files/marbles/c.jpg", width_mm: 600, height_mm: 600,
-  finish: "polished", surfaces: ["floor", "wall"], source: "seller", owner_id: "u1", thickness_mm: 20, overhang_mm: 20,
+  finish: "polished", surfaces: ["floor", "wall"], owner_id: "u1", thickness_mm: 20, overhang_mm: 20,
   edge_profile: "square",
 };
+/** The next person to sign in on the same phone, and their one tile. */
+const next = { ...admin, id: "u2", email: "next@example.com", role: "seller" as const };
+const theirs = { ...tile, id: "dddddddddddddddd", name: "Basalt", owner_id: "u2" };
 
 const room = (id: string) => ({
   id, image_url: `/files/rooms/${id}.jpg`, width: 800, height: 600,
@@ -41,14 +43,14 @@ const room = (id: string) => ({
 
 interface Call { url: string; method: string }
 let calls: Call[] = [];
-let signedIn = true;
+let signedIn: typeof admin | typeof next | null = admin;
 
 const reply = (data: unknown, status = 200) =>
   ({ ok: status < 400, status, statusText: "OK", json: async () => data }) as unknown as Response;
 
 beforeEach(() => {
   calls = [];
-  signedIn = true;
+  signedIn = admin;
   window.location.hash = "";
   URL.createObjectURL = vi.fn(() => "blob:preview");
   URL.revokeObjectURL = vi.fn();
@@ -56,8 +58,18 @@ beforeEach(() => {
     const url = String(input);
     const method = init?.method ?? "GET";
     calls.push({ url, method });
-    if (url.startsWith("/api/auth/me")) return signedIn ? reply(admin) : reply({ detail: "sign in first" }, 401);
-    if (url === "/api/marbles") return reply(signedIn ? [tile] : []);
+    if (url.startsWith("/api/auth/me")) return signedIn ? reply(signedIn) : reply({ detail: "sign in first" }, 401);
+    if (url === "/api/auth/logout") {
+      signedIn = null;
+      return reply({ ok: true });
+    }
+    if (url === "/api/auth/login") {
+      signedIn = next;
+      return reply(next);
+    }
+    if (url === "/api/marbles") {
+      return signedIn ? reply(signedIn === admin ? [tile] : [theirs]) : reply({ detail: "sign in first" }, 401);
+    }
     const m = url.match(/^\/api\/rooms\/([0-9a-f]{16})$/);
     if (m) return reply(room(m[1]));
     if (url.endsWith("/compose")) return reply({ image_url: "/files/renders/r.jpg" });
@@ -110,15 +122,19 @@ describe("a view follows what it shows", () => {
     render(<AuthProvider><App /></AuthProvider>);
     const bar = await screen.findByRole("banner");
     const out = await within(bar).findByRole("button", { name: "Sign out" });
-    await waitFor(() => expect(calls.filter((c) => c.url === "/api/marbles").length).toBeGreaterThan(0));
     expect(await screen.findByText("Aqua")).toBeInTheDocument();
 
-    calls = [];
-    signedIn = false;
     await userEvent.click(out);
-    await within(bar).findByRole("link", { name: "Sign in" });
-    // the seller's tiles are gone from the next visitor's page
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/marbles")).toBe(true));
-    await waitFor(() => expect(screen.queryByText("Aqua")).toBeNull());
+    await screen.findByRole("heading", { name: "Sign in" });
+    expect(screen.queryByText("Aqua")).toBeNull();
+
+    // the next person signs in on the same phone: their tiles, none of the last person's
+    calls = [];
+    await userEvent.type(screen.getByLabelText("Email"), "next@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a long enough password");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Basalt")).toBeInTheDocument();
+    expect(screen.queryByText("Aqua")).toBeNull();
+    expect(calls.some((c) => c.url === "/api/marbles")).toBe(true);
   });
 });

@@ -12,15 +12,14 @@ from .test_tilequad import QUAD, normalised, scene
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, database):
     monkeypatch.setenv("MARBLE_SEGMENTER", "classic")
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
     monkeypatch.setenv("MARBLE_LABELER", "off")
-    from app import models, storage
+    from app import storage
     from app.pipeline import segment
 
     monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
     monkeypatch.setattr(segment, "_segmenter", None)
     from fastapi.testclient import TestClient
 
@@ -107,12 +106,11 @@ def stored(client_, url: str) -> np.ndarray:
 DETAILS = {"name": "Slab", "width_mm": "1200", "height_mm": "600"}
 
 
-@pytest.mark.parametrize("route", ["/api/marbles", "/api/seller/tiles"])
-def test_an_upload_with_corners_stores_the_tile_alone(client, route):
+def test_an_upload_with_corners_stores_the_tile_alone(client):
     from app.main import app
 
     s = seller(app)
-    r = s.post(route, files=photo(), data={**DETAILS, "corners": CORNERS})
+    r = s.post("/api/marbles", files=photo(), data={**DETAILS, "corners": CORNERS})
     assert r.status_code == 200, r.text
     img = stored(s, r.json()["image_url"])
     assert abs(img.shape[1] / img.shape[0] - 2.0) < 0.01     # 1200 : 600
@@ -120,13 +118,12 @@ def test_an_upload_with_corners_stores_the_tile_alone(client, route):
     assert img.shape[1] >= 800                                # the photo's own resolution
 
 
-@pytest.mark.parametrize("route", ["/api/marbles", "/api/seller/tiles"])
-def test_an_upload_without_corners_is_stored_as_before(client, route):
+def test_an_upload_without_corners_is_stored_as_before(client):
     from app import storage
     from app.main import app
 
     s = seller(app)
-    r = s.post(route, files=photo(), data=DETAILS)
+    r = s.post("/api/marbles", files=photo(), data=DETAILS)
     assert r.status_code == 200, r.text
     expected = cv2.imdecode(np.frombuffer(jpeg(storage.decode_image(PHOTO, storage.MAX_MARBLE_SIDE)), np.uint8),
                             cv2.IMREAD_COLOR)
@@ -137,8 +134,8 @@ def test_a_new_photo_with_corners_takes_the_rows_own_proportions(client):
     from app.main import app
 
     s = seller(app)
-    tile = s.post("/api/seller/tiles", files=photo(), data={**DETAILS, "width_mm": "600"}).json()
-    r = s.post(f"/api/seller/tiles/{tile['id']}/photo", files=photo(), data={"corners": CORNERS})
+    square = s.post("/api/marbles", files=photo(), data={**DETAILS, "width_mm": "600"}).json()
+    r = s.post(f"/api/marbles/{square['id']}/photo", files=photo(), data={"corners": CORNERS})
     assert r.status_code == 200, r.text
     img = stored(s, r.json()["image_url"])
     assert abs(img.shape[1] / img.shape[0] - 1.0) < 0.01     # 600 : 600, the row's own
@@ -176,7 +173,7 @@ def test_a_rotated_phone_photo_is_cut_where_the_seller_saw_it(client):
     buf = io.BytesIO()
     pil.save(buf, "JPEG", quality=95, exif=exif)
     s = seller(app)
-    r = s.post("/api/seller/tiles", files=photo(buf.getvalue()), data={**DETAILS, "corners": CORNERS})
+    r = s.post("/api/marbles", files=photo(buf.getvalue()), data={**DETAILS, "corners": CORNERS})
     assert r.status_code == 200, r.text
     img = stored(s, r.json()["image_url"])
     assert img.mean() > 150 and abs(img.shape[1] / img.shape[0] - 2.0) < 0.01

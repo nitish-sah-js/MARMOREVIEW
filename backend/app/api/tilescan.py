@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from .. import auth, storage
 from ..models import User
 from ..pipeline import tilequad
-from ..pipeline.segment import get_segmenter
+from ..services import gpu
 
 router = APIRouter()
 
@@ -46,7 +46,7 @@ def _photo(image: UploadFile, max_side: int) -> np.ndarray:
 def detect_tile(image: UploadFile = File(...), user: User = Depends(auth.require_user)):
     """Where the tile is in a seller's photo. Nothing is kept."""
     img = _photo(image, tilequad.MAX_DETECT_SIDE)
-    found = tilequad.find_tile(img, get_segmenter())
+    found = tilequad.find_tile(img, gpu.segmenter())
     return {"corners": np.asarray(found.corners).tolist(), "found": found.found,
             "aspect": float(found.aspect), "blur_px": found.blur_px, "sharp": found.sharp}
 

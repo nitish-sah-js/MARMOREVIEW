@@ -9,7 +9,7 @@ import logging
 import time
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
 from .. import auth, schemas, storage
 from ..models import User
@@ -17,17 +17,29 @@ from ..pipeline import band, config, countertop, intrinsic, roomscale, skirting
 from ..pipeline.render import render_surface
 from ..products import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, PRODUCT_SURFACE,
                         product_texture)
-from ..services import cladding, drawing, geometry_cache, scaling, scanning
+from ..services import cladding, drawing, geometry_cache, room_record, scaling, scanning
 
 log = logging.getLogger("marble")
 router = APIRouter()
 
 
 @router.post("/api/rooms/{room_id}/compose")
-def compose(room_id: str, body: schemas.ComposeIn, request: Request,
-            user: User | None = Depends(auth.current_user)):
-    """Render several scanned surfaces (each layer: one product and look) into one image."""
-    room = scanning.find_room(room_id)
+def compose(room_id: str, body: schemas.ComposeIn, user: User = Depends(auth.require_user)):
+    """Render several scanned surfaces (each layer: one product and look) into one image.
+    It is the room's finished picture from now on, and the tiles on it are on record."""
+    out, mode, laid = draw(room_id, body, user)
+    name = f"{room_id}/{storage.new_id()}.jpg"  # in the room's own folder: the file is the room's owner's
+    storage.save_image("renders", name, out)
+    room_record.laid(room_id, user.id, laid)
+    room_record.finished(room_id, name)
+    return {"image_url": storage.url("renders", name), "skirting": mode}
+
+
+def draw(room_id: str, body: schemas.ComposeIn, user: User) -> tuple[np.ndarray, str, dict[tuple[str, str], str]]:
+    """The room with its layers drawn: the image, what the skirting did (`on` / `off` /
+    `none`) and the tiles laid, as (surface, product id) -> product name. Nothing is
+    written: the scripts that only look call this."""
+    room = scanning.own_room(room_id, user)
     # The room is drawn in its one scale (`pipeline/roomscale.py`): from here on every
     # surface's plane, grid origin and seam geometry is in real mm, like the products.
     # This is the only place the scale enters the room view, so no kind of surface
@@ -36,18 +48,16 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     model_scan = scanning.ok_scan(room_id)
     room_scan = roomscale.scaled_scan(model_scan, k)
     by_id = {s.id: s for s in room_scan.surfaces}
-    customer_sid = auth.customer_session_id(request)
-    shared = auth.shared_marbles(request, room_id)  # what a share of this room lets the caller lay
 
     jobs = []  # (layer index, surface)
+    laid: dict[tuple[str, str], str] = {}
     seen: set[str] = set()
     thickness = {}  # layer index: the slab's thickness in mm
     overhang = {}  # layer index: how far the slab reaches over its base, in mm
     profiles = {}  # layer index: the product's square/eased edge profile
     for i, layer in enumerate(body.layers):
-        # the caller may only lay a product they may see: their own, the admin's, or
-        # one a share of this room names
-        m = auth.owned_marble(user, layer.marble_id, customer_sid, shared)
+        # the caller may only lay a product they may see: their own (the admin: any)
+        m = auth.owned_marble(user, layer.marble_id)
         allowed = set(m.surfaces.split(","))
         thickness[i] = layer.thickness_mm if layer.thickness_mm is not None else m.thickness_mm
         overhang[i] = layer.overhang_mm if layer.overhang_mm is not None else m.overhang_mm
@@ -69,6 +79,7 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
                     continue  # an edge listed both directly and with its top
                 seen.add(x)
                 jobs.append((i, surf))
+                laid[(PRODUCT_SURFACE[surf.kind], m.id)] = m.name
     jobs.sort(key=lambda job: drawing.render_key(job[1]))  # stable: floor, walls, clad objects, countertops
 
     out = storage.load_image("rooms", room.image)
@@ -210,6 +221,4 @@ def compose(room_id: str, body: schemas.ComposeIn, request: Request,
     if config.band_enabled():
         codes = {band.KIND_CODE[surf.kind] for _, surf in jobs if surf.kind in band.KIND_CODE and not surf.group}
         out = band.retone(out, photo, room_scan.labels, tiled, codes)
-    name = f"{storage.new_id()}.jpg"
-    storage.save_image("renders", name, out)
-    return {"image_url": storage.url("renders", name), "skirting": mode or "none"}
+    return out, mode or "none", laid

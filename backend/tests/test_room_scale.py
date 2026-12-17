@@ -241,25 +241,6 @@ def test_the_editors_preview_is_the_room_after_the_save(client, monkeypatch):
                                   rel=0.03)
 
 
-def test_migrate_adds_the_rooms_scale(tmp_path, monkeypatch):
-    """A database from before the room had a scale: the column is added, 1 for every room."""
-    import sqlite3
-
-    from app import models, storage
-
-    monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
-    (tmp_path).mkdir(exist_ok=True)
-    db = sqlite3.connect(tmp_path / "marble.db")
-    db.execute("CREATE TABLE room (id VARCHAR PRIMARY KEY, image VARCHAR NOT NULL, width INTEGER NOT NULL, "
-               "height INTEGER NOT NULL, focal_px FLOAT NOT NULL, created_at DATETIME NOT NULL)")
-    db.execute("INSERT INTO room VALUES ('0123456789abcdef', 'r.jpg', 800, 600, 700.0, '2026-01-01 00:00:00')")
-    db.commit()
-    db.close()
-    with models.session() as s:
-        assert s.get(models.Room, "0123456789abcdef").scale == 1.0
-
-
 def test_the_floor_is_measured_on_the_rooms_own_floor():
     """A floor drawn by hand takes in what stands on it: on a real room 49 % of its
     points lay on one plane, and the room could not measure its own floor - the typed

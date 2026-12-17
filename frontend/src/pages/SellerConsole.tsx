@@ -9,8 +9,7 @@ import { ErrorNote } from "../components/ErrorNote";
 import { PhotoInput } from "../components/PhotoInput";
 import { TileScanner } from "../components/TileScanner";
 
-/** Seller side (at #seller): the seller's own catalogue and their own tile library.
- *  Nobody else sees them - not another seller, not a visitor. */
+/** Seller side (at #seller): the seller's own catalogue. Nobody else sees it but the admin. */
 export function SellerConsole(props: Props) {
   const {
     busy,
@@ -24,23 +23,17 @@ export function SellerConsole(props: Props) {
     height,
     heightText,
     hint,
-    history,
     marbles,
     mode,
     name,
     overhangMm,
     overhangText,
     profile,
-    publish,
-    publishSaved,
+    addProduct,
     remove,
-    removeHistory,
-    removeTile,
     resetForm,
     saved,
-    saveEdit,
     saveProduct,
-    saveToLibrary,
     pickFile,
     scan,
     scanned,
@@ -56,23 +49,17 @@ export function SellerConsole(props: Props) {
     setThicknessMm,
     setThicknessText,
     setWidthText,
-    showHistory,
     showSaved,
     shownImage,
     shownMarbles,
-    shownTiles,
     sideNote,
-    startEdit,
     startEditProduct,
-    startPublish,
     stepOverhang,
     stepThickness,
     surfaces,
     thicknessMm,
     thicknessText,
-    tiles,
     title,
-    toggleHistory,
     toggleSurface,
     width,
     widthText,
@@ -80,11 +67,7 @@ export function SellerConsole(props: Props) {
 
   return (
     <div className="shop">
-      <form
-        ref={formRef}
-        className="panel shop-form"
-        onSubmit={mode === "edit" ? saveEdit : mode === "publish" ? publishSaved : mode === "product" ? saveProduct : publish}
-      >
+      <form ref={formRef} className="panel shop-form" onSubmit={mode === "product" ? saveProduct : addProduct}>
         <h2>{title}</h2>
         <p className="hint">{hint}</p>
         <label className="drop">
@@ -99,7 +82,7 @@ export function SellerConsole(props: Props) {
             <span>Choose slab photo</span>
           )}
           {/* named on the input too: once a photo is shown, the label's own text is gone */}
-          <PhotoInput aria-label="Choose slab photo" onFile={(chosen) => pickFile(chosen ?? null)} disabled={mode === "publish"} />
+          <PhotoInput aria-label="Choose slab photo" onFile={(chosen) => pickFile(chosen ?? null)} />
         </label>
         {scan.looking && (
           <p className="hint scan-status" role="status">
@@ -118,11 +101,9 @@ export function SellerConsole(props: Props) {
           </div>
         )}
         <ErrorNote message={scan.offerError} />
-        {mode !== "publish" && (
-          <button type="button" className="ghost small" onClick={scan.openCamera}>
-            Scan with the camera
-          </button>
-        )}
+        <button type="button" className="ghost small" onClick={scan.openCamera}>
+          Scan with the camera
+        </button>
         <label>
           Name
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Statuario White" />
@@ -282,25 +263,16 @@ export function SellerConsole(props: Props) {
           </div>
         )}
         <ErrorNote message={error} />
-        {mode === "add" ? (
-          <div className="shop-actions">
-            <button className="primary" disabled={!canSave || busy}>
-              {busy ? "Saving…" : "Add to catalog"}
-            </button>
-            <button className="ghost" type="button" disabled={!canSave || busy} onClick={saveToLibrary}>
-              Save to my tiles
-            </button>
-          </div>
-        ) : (
-          <div className="shop-actions">
-            <button className="primary" disabled={!canSave || busy}>
-              {busy ? "Saving…" : mode === "edit" ? "Save changes" : mode === "product" ? "Save changes" : "Add to catalog"}
-            </button>
+        <div className="shop-actions">
+          <button className="primary" disabled={!canSave || busy}>
+            {busy ? "Saving…" : mode === "product" ? "Save changes" : "Add to catalog"}
+          </button>
+          {mode === "product" && (
             <button className="ghost" type="button" disabled={busy} onClick={resetForm}>
               Cancel
             </button>
-          </div>
-        )}
+          )}
+        </div>
         {saved && (
           <p className="saved-note" role="status">
             <span>{saved.text}</span>
@@ -327,46 +299,13 @@ export function SellerConsole(props: Props) {
         </section>
 
         <section className="panel">
-          <h2>My tiles ({filter === "all" ? tiles.length : `${shownTiles.length} of ${tiles.length}`})</h2>
-          <p className="hint">Kept here for the shop: publish one to the catalog when you want the customers to see it.</p>
-          {shownTiles.length === 0 && <p className="hint">No saved tiles here.</p>}
-          <div className="catalog">
-            {shownTiles.map((t) => {
-              const edge = edgeSummary(t);
-              return (
-                <figure key={t.id} id={cardId("tiles", t.id)} tabIndex={-1} className="card">
-                  <DeleteCross label={`Forget ${t.name}`} onClick={() => void removeTile(t)} />
-                  <img src={t.image_url} alt={t.name} loading="lazy" decoding="async" />
-                  <figcaption>
-                    <strong>{t.name}</strong>
-                    <span>
-                      {t.width_mm}×{t.height_mm} mm · {t.finish}
-                    </span>
-                    {edge && <span className="edge-note">{edge}</span>}
-                    <span className="tags">{t.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
-                  </figcaption>
-                  <div className="card-actions">
-                    <button className="small" aria-label={`Add ${t.name} to the catalog`} onClick={() => startPublish(t)}>
-                      Add to catalog…
-                    </button>
-                    <button className="ghost small" aria-label={`Edit ${t.name}`} onClick={() => startEdit(t)}>
-                      Edit
-                    </button>
-                  </div>
-                </figure>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="panel">
           <h2>Catalog ({filter === "all" ? marbles.length : `${shownMarbles.length} of ${marbles.length}`})</h2>
           {shownMarbles.length === 0 && <p className="hint">No tiles in the catalog here.</p>}
           <div className="catalog">
             {shownMarbles.map((m) => {
               const edge = edgeSummary(m);
               return (
-                <figure key={m.id} id={cardId("catalog", m.id)} tabIndex={-1} className="card">
+                <figure key={m.id} id={cardId(m.id)} tabIndex={-1} className="card">
                   <DeleteCross label={`Delete ${m.name}`} onClick={() => void remove(m)} />
                   <img src={m.image_url} alt={m.name} loading="lazy" decoding="async" />
                   <figcaption>
@@ -376,14 +315,11 @@ export function SellerConsole(props: Props) {
                     </span>
                     {edge && <span className="edge-note">{edge}</span>}
                     <span className="tags">{m.surfaces.map((s) => <em key={s} className="tag">{s}</em>)}</span>
-                    {m.source === "customer" && <span className="badge">Customer upload</span>}
                   </figcaption>
                   <div className="card-actions">
-                    {m.source === "seller" && (
-                      <button className="small" aria-label={`Edit ${m.name}`} onClick={() => startEditProduct(m)}>
-                        Edit
-                      </button>
-                    )}
+                    <button className="small" aria-label={`Edit ${m.name}`} onClick={() => startEditProduct(m)}>
+                      Edit
+                    </button>
                     <a className="button small" href={tileLink(m.id)} aria-label={`See ${m.name} in a room`}
                        title="See this tile in a room photo">
                       See it in a room
@@ -393,37 +329,6 @@ export function SellerConsole(props: Props) {
               );
             })}
           </div>
-        </section>
-
-        <section className="panel">
-          <div className="section-head">
-            <h2>History</h2>
-            <button className="ghost small" onClick={toggleHistory}>
-              {showHistory ? "Hide history" : "Show history"}
-            </button>
-          </div>
-          <p className="hint">What the shop changed on its photos, newest first.</p>
-          {showHistory && (
-            <>
-              {history.length === 0 && <p className="hint">Nothing yet.</p>}
-              <ul className="history">
-                {history.map((h) => (
-                  <li key={h.id}>
-                    {h.image_url ? (
-                      <img src={h.image_url} alt="" loading="lazy" decoding="async" />
-                    ) : (
-                      <span className="history-mark" aria-hidden="true" />
-                    )}
-                    <div>
-                      <strong>{h.what}</strong>
-                      <span className="hint">{new Date(h.at).toLocaleString()}</span>
-                    </div>
-                    <DeleteCross label={`Delete the history line: ${h.what}`} onClick={() => void removeHistory(h)} />
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
         </section>
 
         {/* folded: on a phone it sat between the form and the lists, password fields and all */}

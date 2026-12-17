@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Marble } from "../api";
 
 export interface Catalogue {
-  /** The products the signed-in person may use (a visitor: the tiles they uploaded). */
+  /** The products the signed-in person may use: their own. */
   products: Marble[];
   /** What to tell the person: why a link could not be opened, else what went wrong
    *  reading the catalogue. */
@@ -20,9 +20,9 @@ export interface Catalogue {
 }
 
 /**
- * The catalogue of whoever is signed in. It is read again whenever that changes:
- * read once at the start, a seller who then signed in saw the visitor's empty
- * catalogue, and after signing out the next visitor saw the seller's tiles.
+ * The catalogue of whoever is signed in. It is read again whenever that changes, and
+ * emptied when nobody is: read once at the start, the next person to sign in on the
+ * same phone saw the last seller's tiles.
  */
 export function useCatalogue(userId: string | undefined): Catalogue {
   const [products, setProducts] = useState<Marble[]>([]);
@@ -38,7 +38,15 @@ export function useCatalogue(userId: string | undefined): Catalogue {
       (e: Error) => setReadError(e.message),
     );
   }, []);
-  useEffect(refresh, [refresh, userId]);
+  useEffect(() => {
+    if (userId) {
+      refresh();
+      return;
+    }
+    // nobody is signed in: there is no catalogue to ask for
+    setProducts([]);
+    setReadError(null);
+  }, [refresh, userId]);
 
   const add = useCallback(
     (product: Marble) => setProducts((ps) => (ps.some((p) => p.id === product.id) ? ps : [...ps, product])),

@@ -11,15 +11,14 @@ import pytest
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, database):
     monkeypatch.setenv("MARBLE_SEGMENTER", "classic")
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
     monkeypatch.setenv("MARBLE_LABELER", "off")
     monkeypatch.setenv("MARBLE_INTRINSIC", "off")
-    from app import models, storage
+    from app import storage
 
     monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
     from fastapi.testclient import TestClient
 
     from app.main import app

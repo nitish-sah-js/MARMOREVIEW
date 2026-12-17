@@ -11,7 +11,6 @@ import type { Marble } from "../api";
 import { AuthProvider } from "../auth";
 import { downscaleImage } from "../lib/image";
 import { RoomView } from "../pages/RoomView";
-import { defaultTileName } from "../hooks/useOwnTile";
 
 vi.mock("../lib/image", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/image")>()),
@@ -20,7 +19,7 @@ vi.mock("../lib/image", async (importOriginal) => ({
 
 const tile = {
   id: "cccccccccccccccc", name: "Aqua", image_url: "/files/marbles/c.jpg", width_mm: 600, height_mm: 600,
-  finish: "polished", surfaces: ["floor"], source: "customer", owner_id: null, thickness_mm: 20, overhang_mm: 20,
+  finish: "polished", surfaces: ["floor"], owner_id: "u1", thickness_mm: 20, overhang_mm: 20,
   edge_profile: "square",
 } as unknown as Marble;
 
@@ -98,12 +97,5 @@ describe("the room photo's wait", () => {
     await screen.findByText("Scanning your room… about 15 seconds");
     answerRoom({ id: "aaaaaaaaaaaaaaaa", image_url: "/files/rooms/a.jpg", width: 800, height: 600, scan: { status: "ok", surfaces: [] } });
     await waitFor(() => expect(screen.getByAltText("Your room")).toHaveAttribute("src", "/files/rooms/a.jpg"));
-  });
-});
-
-describe("a customer's own tile", () => {
-  it("gets a name that tells a floor tile from a wall tile", () => {
-    expect(defaultTileName("floor", 600, 600)).toBe("My floor tile 600×600");
-    expect(defaultTileName("wall", 300, 600)).toBe("My wall tile 300×600");
   });
 });

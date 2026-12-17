@@ -3,7 +3,7 @@
  * The page itself (`pages/SellerConsole.tsx`) only renders what this hands it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, type EdgeProfile, type Finish, type Kind, type Marble, type SavedTile, type ShopEvent, type TileDetails } from "../api";
+import { api, ApiError, type EdgeProfile, type Finish, type Kind, type Marble, type TileDetails } from "../api";
 import { useAuth } from "../auth";
 import { isEdgeProfile } from "../lib/edgeProfiles";
 import { shrinkForUpload } from "../lib/image";
@@ -41,18 +41,14 @@ export function sideMm(text: string): number | null {
   return Number.isFinite(n) && n >= MIN_SIDE_MM && n <= MAX_SIDE_MM ? n : null;
 }
 
-/** Where a saved tile went: the seller's own tiles, or the catalogue. */
-export type Shelf = "tiles" | "catalog";
-
-/** The id of a tile's card on the page (the confirmation's "Show it" jumps there). */
-export function cardId(shelf: Shelf, id: string): string {
-  return `${shelf}-card-${id}`;
+/** The id of a product's card on the page (the confirmation's "Show it" jumps there). */
+export function cardId(id: string): string {
+  return `catalog-card-${id}`;
 }
 
 /** What the form says right under its buttons after a save, and the card it made. */
 export interface Saved {
   text: string;
-  shelf: Shelf;
   id: string;
 }
 
@@ -78,19 +74,17 @@ export const FILTERS: { key: Kind | "all"; label: string }[] = [
 ];
 
 export interface Props {
-  /** The catalogue changed (the customer side reloads its products). */
+  /** The catalogue changed (the room view reloads its products). */
   onChange: () => void;
 }
 
-/** What the form is for: a new tile, a saved one being edited, one being published,
- *  or a product in the catalogue being changed. */
-type Mode = "add" | "edit" | "publish" | "product";
+/** What the form is for: a new product, or one of the catalogue being changed. */
+type Mode = "add" | "product";
 
 export function useSellerConsole(props: Props) {
   const { onChange } = props;
   const { logout } = useAuth();
   const [marbles, setMarbles] = useState<Marble[]>([]);
-  const [tiles, setTiles] = useState<SavedTile[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
   // the sides are kept as the text the fields show: a number kept instead showed "0" once a
@@ -109,14 +103,12 @@ export function useSellerConsole(props: Props) {
   const [overhangText, setOverhangText] = useState(String(DEFAULT_OVERHANG_MM));
   const [profile, setProfile] = useState<EdgeProfile>("square");
   const [mode, setMode] = useState<Mode>("add");
-  const [target, setTarget] = useState<SavedTile | Marble | null>(null);
+  const [target, setTarget] = useState<Marble | null>(null);
   const [filter, setFilter] = useState<Kind | "all">("all");
-  const [history, setHistory] = useState<ShopEvent[]>([]);
-  const [showHistory, setShowHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<Saved | null>(null);
-  // the card "Show it" goes to, once the lists show it (the filter may first have to let it through)
+  // the card "Show it" goes to, once the list shows it (the filter may first have to let it through)
   const [jump, setJump] = useState<Saved | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const preview = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
@@ -175,9 +167,8 @@ export function useSellerConsole(props: Props) {
 
   const load = useCallback(async () => {
     try {
-      const [all, mine] = await Promise.all([guarded(api.listMarbles), guarded(api.listSavedTiles)]);
+      const all = await guarded(api.listMarbles);
       if (all) setMarbles(all);
-      if (mine) setTiles(mine);
     } catch (e) {
       setError(`Cannot load the catalogue: ${(e as Error).message}`);
     }
@@ -266,7 +257,7 @@ export function useSellerConsole(props: Props) {
     edge_profile: profile,
   });
 
-  /** A new tile: its photo (shrunk to what the server keeps) and its details, as a form for the API. */
+  /** A new product: its photo (shrunk to what the server keeps) and its details, as a form for the API. */
   async function tileForm(): Promise<FormData> {
     const form = new FormData();
     form.append("image", await shrinkForUpload(file as File));
@@ -304,8 +295,8 @@ export function useSellerConsole(props: Props) {
     setSurfaces((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
   }
 
-  /** Add the chosen photo to the customers' catalogue. */
-  async function publish(e: React.FormEvent) {
+  /** Add the chosen photo, with its details, to the catalogue. */
+  async function addProduct(e: React.FormEvent) {
     e.preventDefault();
     if (!file || surfaces.length === 0) return;
     setBusy(true);
@@ -315,76 +306,7 @@ export function useSellerConsole(props: Props) {
       const made = await guarded(() => api.createMarble(form));
       if (made) {
         resetForm();
-        setSaved({ text: `Added "${made.name}" to the catalog.`, shelf: "catalog", id: made.id });
-        load();
-        onChange();
-      }
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** Keep the chosen photo in the shop's own library, to use it another time. */
-  async function saveToLibrary(e: React.FormEvent) {
-    e.preventDefault();
-    if (!file || surfaces.length === 0) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const form = await tileForm();
-      const made = await guarded(() => api.createSavedTile(form));
-      if (made) {
-        resetForm();
-        setSaved({ text: `Saved "${made.name}" to your tiles.`, shelf: "tiles", id: made.id });
-        load();
-      }
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** Change a saved tile (and, with a new photo, its picture too). */
-  async function saveEdit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!target) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const photo = file ? await shrinkForUpload(file) : null;
-      const updated = await guarded(() => api.updateSavedTile((target as SavedTile).id, details()));
-      if (updated && photo) {
-        const withPhoto = await guarded(() => api.replaceSavedTilePhoto((target as SavedTile).id, photo, corners));
-        if (withPhoto) setTiles((ts) => ts.map((t) => (t.id === withPhoto.id ? withPhoto : t)));
-      } else if (updated) {
-        setTiles((ts) => ts.map((t) => (t.id === updated.id ? updated : t)));
-      }
-      if (updated) {
-        resetForm();
-        setSaved({ text: `Saved the changes to "${updated.name}".`, shelf: "tiles", id: updated.id });
-      }
-      load();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** Put a saved tile into the catalogue (its photo is copied, the saved tile stays). */
-  async function publishSaved(e: React.FormEvent) {
-    e.preventDefault();
-    if (!target) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const made = await guarded(() => api.publishSavedTile((target as SavedTile).id, details()));
-      if (made) {
-        resetForm();
-        setSaved({ text: `Added "${made.name}" to the catalog.`, shelf: "catalog", id: made.id });
+        setSaved({ text: `Added "${made.name}" to the catalog.`, id: made.id });
         load();
         onChange();
       }
@@ -403,16 +325,16 @@ export function useSellerConsole(props: Props) {
     setError(null);
     try {
       const photo = file ? await shrinkForUpload(file) : null;
-      const updated = await guarded(() => api.updateMarble((target as Marble).id, details()));
+      const updated = await guarded(() => api.updateMarble(target.id, details()));
       if (updated && photo) {
-        const withPhoto = await guarded(() => api.replaceMarblePhoto((target as Marble).id, photo, corners));
+        const withPhoto = await guarded(() => api.replaceMarblePhoto(target.id, photo, corners));
         if (withPhoto) setMarbles((ms) => ms.map((m) => (m.id === withPhoto.id ? withPhoto : m)));
       } else if (updated) {
         setMarbles((ms) => ms.map((m) => (m.id === updated.id ? updated : m)));
       }
       if (updated) {
         resetForm();
-        setSaved({ text: `Saved the changes to "${updated.name}".`, shelf: "catalog", id: updated.id });
+        setSaved({ text: `Saved the changes to "${updated.name}".`, id: updated.id });
       }
       load();
       onChange();
@@ -423,85 +345,43 @@ export function useSellerConsole(props: Props) {
     }
   }
 
-  /** A tile's details in the form, to change them there; the form is scrolled into view (on a
-   *  phone the card's button is far below it, and nothing near the button changed). */
-  function fill(t: SavedTile | Marble, next: Mode) {
+  /** Change a product in the catalogue: its details in the form, to change them there. The
+   *  form is scrolled into view (on a phone the card's button is far below it, and nothing
+   *  near the button changed). */
+  function startEditProduct(m: Marble) {
     setFile(null);
     clearScan();
     setSaved(null);
-    setName(t.name);
-    setWidthText(String(t.width_mm));
-    setHeightText(String(t.height_mm));
-    setFinish(t.finish);
-    setSurfaces(t.surfaces);
-    setThicknessMm(t.thickness_mm, DEFAULT_THICKNESS_MM);
-    setOverhangMm(t.overhang_mm, DEFAULT_OVERHANG_MM);
-    setProfile(edgeProfileOf(t.edge_profile));
-    setTarget(t);
-    setMode(next);
+    setName(m.name);
+    setWidthText(String(m.width_mm));
+    setHeightText(String(m.height_mm));
+    setFinish(m.finish);
+    setSurfaces(m.surfaces);
+    setThicknessMm(m.thickness_mm, DEFAULT_THICKNESS_MM);
+    setOverhangMm(m.overhang_mm, DEFAULT_OVERHANG_MM);
+    setProfile(edgeProfileOf(m.edge_profile));
+    setTarget(m);
+    setMode("product");
     setError(null);
     formRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
 
-  /** Edit a saved tile: its details in the form. */
-  const startEdit = (t: SavedTile) => fill(t, "edit");
-
-  /** Put a saved tile in the catalogue: its details in the form, to change them there. */
-  const startPublish = (t: SavedTile) => fill(t, "publish");
-
-  /** Change a product in the catalogue: its details in the form. */
-  const startEditProduct = (m: Marble) => fill(m, "product");
-
-  /** "Show it": the card the last save made, with every section shown so it is there. */
+  /** "Show it": the card of the last save, with every section shown so it is there. */
   function showSaved() {
     if (!saved) return;
     setFilter("all");
     setJump(saved);
   }
 
-  // the jump happens once the lists are drawn with the card in them
+  // the jump happens once the list is drawn with the card in it
   useEffect(() => {
     if (!jump) return;
-    const card = document.getElementById(cardId(jump.shelf, jump.id));
-    if (!card) return; // the lists are still being read: this runs again when they change
+    const card = document.getElementById(cardId(jump.id));
+    if (!card) return; // the list is still being read: this runs again when it changes
     card.scrollIntoView?.({ behavior: "smooth", block: "center" });
     card.focus?.({ preventScroll: true });
     setJump(null);
-  }, [jump, marbles, tiles, filter]);
-
-  /** The shop's history: what it changed on its photos. */
-  async function toggleHistory() {
-    const next = !showHistory;
-    setShowHistory(next);
-    if (!next) return;
-    try {
-      const h = await guarded(api.listSellerHistory);
-      if (h) setHistory(h);
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
-
-  async function removeHistory(h: ShopEvent) {
-    if (!window.confirm(`Delete this line of the history ("${h.what}")? Only the line goes, not the photo.`)) return;
-    try {
-      if (await guarded(() => api.deleteHistory(h.id))) setHistory((all) => all.filter((x) => x.id !== h.id));
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
-
-  async function removeTile(t: SavedTile) {
-    if (!window.confirm(`Forget the saved tile "${t.name}"? The catalog keeps its own copy.`)) return;
-    try {
-      if (await guarded(() => api.deleteSavedTile(t.id))) {
-        if (target?.id === t.id) resetForm();
-        load();
-      }
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
+  }, [jump, marbles, filter]);
 
   async function remove(m: Marble) {
     if (!window.confirm(`Delete "${m.name}" from the catalog? This cannot be undone.`)) return;
@@ -516,19 +396,13 @@ export function useSellerConsole(props: Props) {
     }
   }
 
-  const editing = mode !== "add";
-  const title =
-    mode === "edit" ? "Edit the saved tile" : mode === "publish" ? "Add to the catalog" : mode === "product" ? "Edit the product" : "Add a tile";
+  const title = mode === "product" ? "Edit the product" : "Add a tile";
   const hint =
-    mode === "edit"
-      ? "Change what is stored. A new photo replaces the old one."
-      : mode === "publish"
-        ? "The saved tile keeps its own details; the catalog gets this one."
-        : mode === "product"
-          ? "Change the product in the catalog. A new photo replaces the old one."
-          : "Photograph one slab or tile, or choose a photo of it. The background is removed and the tile straightened. The size sets how big the pattern appears in rooms.";
-  // The photo the form shows: the one just picked, or the tile's own.
-  const shownImage = scanPreview ?? preview ?? (editing && target ? target.image_url : null);
+    mode === "product"
+      ? "Change the product in the catalog. A new photo replaces the old one."
+      : "Photograph one slab or tile, or choose a photo of it. The background is removed and the tile straightened. The size sets how big the pattern appears in rooms.";
+  // The photo the form shows: the one just picked, or the product's own.
+  const shownImage = scanPreview ?? preview ?? (mode === "product" && target ? target.image_url : null);
   const scanned = corners !== null;
   const sideNote =
     width === null || height === null
@@ -542,11 +416,8 @@ export function useSellerConsole(props: Props) {
     corners && sharp === false ? "This photo looks blurred: the tile will look soft in a room. Take it again if you can." : null;
   const canSave = surfaces.length > 0 && width !== null && height !== null && (mode === "add" ? !!file : true);
 
-  /** The tiles of a section (the filter). */
-  const inSection = <T extends { surfaces: Kind[] }>(list: T[]) =>
-    filter === "all" ? list : list.filter((t) => t.surfaces.includes(filter));
-  const shownTiles = inSection(tiles);
-  const shownMarbles = inSection(marbles);
+  /** The products of a section (the filter). */
+  const shownMarbles = filter === "all" ? marbles : marbles.filter((m) => m.surfaces.includes(filter));
 
   return {
     busy,
@@ -566,22 +437,16 @@ export function useSellerConsole(props: Props) {
     finish,
     height,
     hint,
-    history,
     marbles,
     mode,
     name,
     overhangMm,
     overhangText,
     profile,
-    publish,
-    publishSaved,
+    addProduct,
     remove,
-    removeHistory,
-    removeTile,
     resetForm,
-    saveEdit,
     saveProduct,
-    saveToLibrary,
     pickFile,
     scan,
     scanned,
@@ -595,21 +460,15 @@ export function useSellerConsole(props: Props) {
     setProfile,
     setThicknessMm,
     setThicknessText,
-    showHistory,
     shownImage,
     shownMarbles,
-    shownTiles,
-    startEdit,
     startEditProduct,
-    startPublish,
     stepOverhang,
     stepThickness,
     surfaces,
     thicknessMm,
     thicknessText,
-    tiles,
     title,
-    toggleHistory,
     toggleSurface,
     width,
   };

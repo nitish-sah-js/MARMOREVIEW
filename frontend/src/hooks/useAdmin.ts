@@ -3,15 +3,14 @@
  * The page itself (`pages/Admin.tsx`) only renders what this hands it.
  */
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type AdminRoom, type Marble, type SavedTile, type Seller, type ShopEvent, type TrainingSummary } from "../api";
+import { api, ApiError, type AdminRoom, type Marble, type Seller, type TileUse, type TrainingSummary } from "../api";
 
 export function useAdmin(props: { onRoomDeleted?: (id: string) => void; onChange?: () => void }) {
   const { onRoomDeleted, onChange } = props;
   const [sellers, setSellers] = useState<Seller[]>([]);
   const [marbles, setMarbles] = useState<Marble[]>([]);
-  const [tiles, setTiles] = useState<SavedTile[]>([]);
-  const [history, setHistory] = useState<ShopEvent[]>([]);
   const [training, setTraining] = useState<TrainingSummary | null>(null);
+  const [tileUse, setTileUse] = useState<TileUse[]>([]);
   const [rooms, setRooms] = useState<{ rooms: AdminRoom[]; total: number; benchmark_rooms: number } | null>(null);
   const [onlyFixed, setOnlyFixed] = useState(false);
   const [roomsError, setRoomsError] = useState<string | null>(null);
@@ -29,7 +28,7 @@ export function useAdmin(props: { onRoomDeleted?: (id: string) => void; onChange
         },
         (e) => setRoomsError(e instanceof ApiError ? e.message : (e as Error).message),
       );
-      // Each list shows as it arrives: waiting for all of them, the tiles' photos
+      // Each list shows as it arrives: waiting for all of them, the products' photos
       // stayed away until the slowest list (the corpus's summary) had answered.
       setError(null);
       const show = <T,>(p: Promise<T>, set: (v: T) => void) =>
@@ -37,9 +36,8 @@ export function useAdmin(props: { onRoomDeleted?: (id: string) => void; onChange
       await Promise.all([
         show(api.listSellers(), setSellers),
         show(api.listAllMarbles(filter || undefined), setMarbles),
-        show(api.listAllTiles(filter || undefined), setTiles),
-        show(api.listAllHistory(filter || undefined), setHistory),
         show(api.adminTraining(), setTraining),
+        show(api.tileUse(), setTileUse),
       ]);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : (e as Error).message);
@@ -74,15 +72,40 @@ export function useAdmin(props: { onRoomDeleted?: (id: string) => void; onChange
       () => api.deleteRoom(r.id),
       () => onRoomDeleted?.(r.id),
     );
+  /** The next fifty rooms, under the ones already shown. */
+  async function moreRooms() {
+    if (!rooms) return;
+    setBusy(true);
+    try {
+      const next = await api.adminRooms(rooms.rooms.length);
+      setRooms({ ...next, rooms: [...rooms.rooms, ...next.rooms] });
+      setRoomsError(null);
+    } catch (e) {
+      setRoomsError(e instanceof ApiError ? e.message : (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Make a room a preset every seller has. It is a copy: the room stays its seller's. */
+  async function sharePreset(r: AdminRoom) {
+    const name = window.prompt("A name for this preset (every seller will see it):")?.trim();
+    if (!name) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.sharePreset(r.id, name);
+      await load(); // the preset is a room of its own: it is in the list now
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const removeProduct = (m: Marble) =>
     remove(`Delete "${m.name}" from ${m.seller || "its seller"}'s catalog? This cannot be undone.`,
       () => api.deleteMarble(m.id), onChange);
-  const removeTile = (t: SavedTile) =>
-    remove(`Delete the saved photo "${t.name}" of ${t.seller || "its seller"}? This cannot be undone.`,
-      () => api.deleteSavedTile(t.id));
-  const removeEdit = (h: ShopEvent) =>
-    remove(`Delete this line of the history ("${h.what}")? Only the line goes, not the photo.`,
-      () => api.deleteHistory(h.id));
 
   async function setActive(seller: Seller, active: boolean) {
     setBusy(true);
@@ -129,13 +152,11 @@ export function useAdmin(props: { onRoomDeleted?: (id: string) => void; onChange
     busy,
     error,
     filter,
-    history,
     marbles,
+    moreRooms,
     onlyFixed,
-    removeEdit,
     removeProduct,
     removeRoom,
-    removeTile,
     resetPassword,
     rooms,
     roomsError,
@@ -144,7 +165,8 @@ export function useAdmin(props: { onRoomDeleted?: (id: string) => void; onChange
     setFilter,
     setOnlyFixed,
     setRole,
-    tiles,
+    sharePreset,
+    tileUse,
     training,
   };
 }

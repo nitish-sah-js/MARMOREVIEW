@@ -126,7 +126,7 @@ def signup(request: Request, response: Response, body: SignupIn):
         s.add(user)
         s.commit()
         s.refresh(user)
-    token = auth.create_session(user.id, "user", request.headers.get("user-agent", ""))
+    token = auth.create_session(user.id, request.headers.get("user-agent", ""))
     auth.set_session_cookie(request, response, token)
     return _user_out(user)
 
@@ -148,7 +148,7 @@ def login(request: Request, response: Response, body: LoginIn):
     if (user is None or not user.is_active
             or not auth.verify_password(body.password, user.password_hash)):
         raise HTTPException(401, "wrong email or password")
-    token = auth.create_session(user.id, "user", request.headers.get("user-agent", ""))
+    token = auth.create_session(user.id, request.headers.get("user-agent", ""))
     auth.set_session_cookie(request, response, token)
     with session() as s:
         u = s.get(User, user.id)
@@ -204,6 +204,6 @@ def change_password(request: Request, response: Response, body: PasswordIn,
         s.add(u)
         s.commit()
     auth.revoke_user_sessions(user.id)
-    token = auth.create_session(user.id, "user", request.headers.get("user-agent", ""))
+    token = auth.create_session(user.id, request.headers.get("user-agent", ""))
     auth.set_session_cookie(request, response, token)
     return {"ok": True}

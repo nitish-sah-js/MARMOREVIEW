@@ -19,7 +19,7 @@ const FOUND = { corners: [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]], found
 
 const product = {
   id: "m1", name: "slab", width_mm: 1200, height_mm: 600, finish: "polished", surfaces: ["floor"],
-  image_url: "/files/marbles/m1.jpg", source: "seller" as const,
+  image_url: "/files/marbles/m1.jpg",
 };
 
 interface Call {
@@ -97,9 +97,9 @@ describe("SellerConsole: the tile scan", () => {
     render(<SellerConsole onChange={() => {}} />);
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await waitFor(() => expect(posted("/api/seller/tile-scan/detect")).toBeDefined());
-    await userEvent.click(screen.getByRole("button", { name: "Save to my tiles" }));
-    await waitFor(() => expect(posted("/api/seller/tiles")).toBeDefined());
-    expect(formOf("/api/seller/tiles").has("corners")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
+    await waitFor(() => expect(posted("/api/marbles")).toBeDefined());
+    expect(formOf("/api/marbles").has("corners")).toBe(false);
     expect(screen.queryByText("Something went wrong on the server.")).toBeNull(); // not the seller's problem
   });
 

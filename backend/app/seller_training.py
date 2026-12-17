@@ -134,22 +134,6 @@ def _update_meta(seller_id: str, product_id: str, attributes: dict) -> None:
     _write_atomic(meta_path, json.dumps(meta, indent=1).encode("utf-8"))
 
 
-def log_tile(seller_id: str, tile_id: str, image_name: str, attributes: dict) -> None:
-    """A tile in the seller's own library (not published yet)."""
-    if not enabled() or not seller_id:
-        return
-    try:
-        d = _product_dir(seller_id, f"tile-{tile_id}")
-        photo = storage.path("tiles", image_name)
-        if photo.exists():
-            _write_atomic(d / "image.jpg", photo.read_bytes())
-        meta = {"tile_id": tile_id, "seller_id": seller_id, "image": "image.jpg",
-                "kind": "tile", "uploaded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **attributes}
-        _write_atomic(d / "meta.json", json.dumps(meta, indent=1).encode("utf-8"))
-    except Exception:
-        log.warning("seller training log: could not log the tile %s", tile_id, exc_info=True)
-
-
 def summary(seller_id: str | None = None) -> dict:
     """What the corpus holds (the admin's overview)."""
     root = storage.root() / "training" / "sellers"

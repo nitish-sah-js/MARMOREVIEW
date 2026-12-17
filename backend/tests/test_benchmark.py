@@ -189,7 +189,7 @@ def test_switches_never_hold_a_secret(monkeypatch):
 # ------------------------------------------------------------------ the admin's button
 
 @pytest.fixture()
-def api_app(tmp_path, monkeypatch, kitchen):
+def api_app(tmp_path, monkeypatch, kitchen, database):
     """The app on an empty storage holding one scanned room, "room1"."""
     monkeypatch.setenv("MARBLE_SEGMENTER", "classic")
     monkeypatch.setenv("MARBLE_GEOMETRY", "classic")
@@ -197,7 +197,6 @@ def api_app(tmp_path, monkeypatch, kitchen):
     from app import models
 
     monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
     from app.main import app
 
     s, geo, result = kitchen
@@ -206,8 +205,10 @@ def api_app(tmp_path, monkeypatch, kitchen):
     geo.save(storage.path("geometry", "room1.npz"))
     scan.save_scan("room1", result)
     with models.session() as db:
-        db.add(models.Room(id="room1", image="room1.jpg", width=w, height=h, focal_px=s.f,
-                           focal_source="moge"))
+        db.add(models.User(id="owner1", email="owner@example.com", password_hash="x"))
+        db.commit()
+        db.add(models.Room(id="room1", owner_id="owner1", image="room1.jpg", width=w, height=h,
+                           focal_px=s.f, focal_source="moge"))
         db.commit()
     return app
 

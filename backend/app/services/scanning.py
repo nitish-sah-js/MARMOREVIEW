@@ -16,8 +16,9 @@ import numpy as np
 from PIL import Image
 from fastapi import HTTPException
 
-from .. import storage, training
-from ..models import Room, session
+from . import gpu, room_files, scan_queue
+from .. import auth, storage, training
+from ..models import Room, User, session
 from ..pipeline import depth, geometry, intrinsic, labels, objects, scan
 
 log = logging.getLogger("marble")
@@ -50,7 +51,8 @@ def estimate_geometry(room_id: str, img: np.ndarray, focal: float | None) -> dep
     return geo
 
 
-def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None) -> scan.RoomScan:
+def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None,
+              keep_for_training: bool = True) -> scan.RoomScan:
     """Label the photo and find its surfaces (cached per room); "unavailable" without
     the label model or MoGe geometry, or if anything fails (the manual tools still work)."""
     if geo is None:
@@ -74,7 +76,8 @@ def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None) -> 
         result = scan.scan_room(img, label_map, geo, geo.focal_px, objects.get_refiner(room_id),
                                 hints=hints)
         scan.save_scan(room_id, result)
-        training.save_auto(room_id)
+        if keep_for_training:
+            training.save_auto(room_id)
     except Exception:
         log.exception("room scan failed for %s", room_id)
         return scan.RoomScan("unavailable")
@@ -97,10 +100,71 @@ def decompose_room(room_id: str, img: np.ndarray) -> None:
     log.info("shading %s via %s in %.2fs", room_id, dec.name, time.perf_counter() - t)
 
 
+def scan_upload(room_id: str, img: np.ndarray, focal: float | None,
+                ticket: str = "") -> tuple[depth.RoomGeometry | None, scan.RoomScan]:
+    """The models' part of an upload: the depth points, the scan, the lighting. On this
+    machine's GPU one room at a time (`scan_queue`), or on whichever worker is free."""
+    if not gpu.on_workers():
+        with scan_queue.turn(ticket):
+            geo = estimate_geometry(room_id, img, focal)
+            room_scan = scan_room(room_id, img, geo)
+            decompose_room(room_id, img)
+        return geo, room_scan
+    gpu.work_on_room(room_id, storage.get_bytes("rooms", f"{room_id}.jpg"), focal,
+                     [gpu.POINTS, gpu.SURFACES, gpu.LIGHT], ticket)
+    training.save_auto(room_id)
+    points = storage.path("geometry", f"{room_id}.npz")
+    geo = depth.RoomGeometry.load(points) if points.exists() else None
+    return geo, scan.load_scan(room_id) or scan.RoomScan("unavailable")
+
+
+def ahead(ticket: str) -> int | None:
+    """How many rooms are before the upload that carries this ticket (0: it is being
+    scanned; None: it is not in the line)."""
+    return gpu.board.ahead(ticket) if gpu.on_workers() else scan_queue.ahead(ticket)
+
+
+def remake(room: Room) -> None:
+    """Make the room's depth points and its lighting map again from its photo, where
+    this machine does not hold them: they are megabytes each and are not kept in the
+    bucket. Without the models nothing is made, and the room is drawn without them."""
+    no_points = not storage.path("geometry", f"{room.id}.npz").exists()
+    no_light = not storage.path("scans", f"{room.id}/shading.npy").exists()
+    if not (no_points or no_light):
+        return
+    if gpu.on_workers():
+        steps = [gpu.POINTS] * no_points + [gpu.LIGHT] * no_light
+        try:
+            gpu.work_on_room(room.id, storage.get_bytes("rooms", room.image), room.focal_exif_px, steps)
+        except HTTPException as e:  # no worker now: drawn without them, and tried again next time
+            log.warning("room %s: its points and lighting were not made again (%s)", room.id, e.detail)
+        return
+    img = storage.load_image("rooms", room.image)
+    with scan_queue.turn():  # the models: in the line, like an upload's scan
+        if no_points:
+            estimate_geometry(room.id, img, room.focal_exif_px)
+        if no_light:
+            decompose_room(room.id, img)
+
+
 def find_room(room_id: str) -> Room:
+    """The room, whoever it belongs to (the admin's routes, the scripts). A room this
+    machine does not hold is fetched from the bucket first."""
     with session() as s:
         room = s.get(Room, room_id)
     if not room:
+        raise HTTPException(404, "room not found")
+    if room_files.ensure_local(room) or room.files == "slim":
+        remake(room)
+        room = room_files.mark_full(room)
+    return room
+
+
+def own_room(room_id: str, user: User) -> Room:
+    """The room, if the caller may see it: whoever uploaded it, and the admin. Somebody
+    else's answers 404 like a room that is not there, so an id cannot be probed."""
+    room = find_room(room_id)
+    if not auth.can_see_room(user, room):
         raise HTTPException(404, "room not found")
     return room
 
@@ -125,3 +189,14 @@ def ok_scan(room_id: str) -> scan.RoomScan:
 
 
 SURFACE_NAMES = {"floor": ("floor", "Floor"), "wall": ("wall", "Wall"), "countertop": ("counter", "Countertop")}
+
+
+def room_block(room: Room, user: User, room_scan: scan.RoomScan | None = None) -> dict:
+    """A room as the API gives it to `user`: its photo, its size, its scan (the one
+    given, else the stored one), what it is called when it is a preset, and whether it
+    is the caller's own (`mine`: the admin opens every room, but only its owner keeps
+    one as a preset)."""
+    preset = {"name": room.preset_name, "shared": room.preset == "shared"} if room.preset != "none" else None
+    return {"id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
+            "height": room.height, "preset": preset, "mine": room.owner_id == user.id,
+            "scan": scan.scan_block(room_scan if room_scan is not None else scan.load_scan(room.id))}

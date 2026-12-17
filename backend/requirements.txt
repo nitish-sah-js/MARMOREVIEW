@@ -2,6 +2,12 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9
 sqlmodel>=0.0.22
+# The database is Postgres: its driver, and the tool that makes and changes its tables.
+psycopg[binary]>=3.2
+alembic>=1.13
+# The bucket (S3, or any store that speaks its protocol), and its stand-in for the tests.
+boto3>=1.35
+moto[s3]>=5
 numpy>=1.26
 opencv-python-headless>=4.10
 pillow>=10.4

@@ -2,17 +2,17 @@ import { AdjustPanel } from "../components/AdjustPanel";
 import { BenchmarkButton } from "../components/BenchmarkButton";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { DeleteCross } from "../components/DeleteCross";
-import { ShareButton } from "../components/ShareButton";
 import { SplitEditor } from "../components/SplitEditor";
-import { storedLayers } from "../lib/restore";
 import { SurfaceChips } from "../components/SurfaceChips";
 import { MAX_LINES, partsAfterAdd, partsAfterRemove } from "../lib/partition";
 import { KINDS } from "./Catalogue";
 import { useRoomView, type Props, TEXT, ORDER, productEdge } from "../hooks/useRoomView";
 import { ErrorNote } from "../components/ErrorNote";
 import { PhotoInput } from "../components/PhotoInput";
+import { PresetButton } from "../components/PresetButton";
+import { PresetPicker } from "../components/PresetPicker";
 
-/** Customer result screen: one room photo, the picked tiles laid automatically. */
+/** The room view: one room photo, the picked tiles laid automatically. */
 export function RoomView(props: Props) {
   const { initial, onFix } = props;
   const {
@@ -31,6 +31,7 @@ export function RoomView(props: Props) {
     mustChooseFix,
     onParts,
     onPhoto,
+    openRoom,
     partInfo,
     partTileName,
     photo,
@@ -54,6 +55,7 @@ export function RoomView(props: Props) {
     setChoosingFix,
     setKind,
     setPartTile,
+    setRoomPreset,
     setSelectedPart,
     setSkirting,
     setSplitting,
@@ -118,6 +120,7 @@ export function RoomView(props: Props) {
           </p>
         )}
         <p className="hint">Tip: stand in a corner and hold the camera level, so more of the room is in view.</p>
+        <PresetPicker disabled={photoBusy} onOpen={openRoom} />
         <ErrorNote message={error} />
       </div>
     );
@@ -402,7 +405,6 @@ export function RoomView(props: Props) {
               Download
             </span>
           )}
-          {room && !photoBusy && <ShareButton roomId={room.id} kind={kind} layers={storedLayers(layers)} skirting={skirting} />}
           {choosingFix && room && (
             <div className="fix-chooser" role="group" aria-label={`Which ${TEXT[kind].noun} is wrong?`}>
               <span className="hint">
@@ -446,6 +448,10 @@ export function RoomView(props: Props) {
               New photo
             </label>
           </div>
+          {/* The room kept to start from again, and the saved rooms to start from instead. */}
+          {/* only a room's owner keeps it as a preset (the admin has every room open) */}
+          {room && room.mine !== false && !photoBusy && <PresetButton room={room} onChange={setRoomPreset} />}
+          <PresetPicker collapsed disabled={photoBusy} watch={room?.preset?.name ?? ""} onOpen={openRoom} />
           {/* The admin marks a fully corrected room as ground truth (the benchmark). */}
           {user?.role === "admin" && room && !photoBusy && <BenchmarkButton roomId={room.id} scan={room.scan} />}
         </div>

@@ -1,19 +1,20 @@
 """Audit the isolation: walk the API as one seller with another seller's ids.
 
 The point is to find the places where a seller could see somebody else's
-catalogue, their photos or their edits - the holes are not obvious from reading
+catalogue, their photos or their rooms - the holes are not obvious from reading
 the code, and a new endpoint may forget the check.
 
     cd backend
     .venv/Scripts/python scripts/audit_isolation.py --base http://127.0.0.1:8000
 
-The script signs two sellers up, gives the first one a product and a tile, and
-then tries every id-sensitive endpoint as the second one, as an anonymous
-visitor and as the admin. Anything that answers with 200 (or 403) where it
+The script signs two sellers up, gives the first one a product and a room, and
+then tries every id-sensitive endpoint as the second one, as an anonymous visitor
+and as the admin. Anything that answers with 200 (or 403) where it
 should answer 404 (or 401) is reported.
 
-With --run it starts its own server on a spare port with a temporary storage,
-so it needs nothing running.
+With --run it starts its own server on a spare port with a temporary storage and
+a schema of its own in the database (`MARBLE_DATABASE_URL`), dropped at the end: it
+needs no server running, and its sellers never meet the real ones.
 """
 from __future__ import annotations
 
@@ -81,16 +82,30 @@ def main() -> int:
     ap.add_argument("--run", action="store_true", help="start a server of our own and audit that")
     args = ap.parse_args()
 
-    base = args.base
-    server = None
-    tmp = None
-    if args.run:
-        import subprocess
+    if not args.run:
+        return audit(args.base)
 
-        tmp = tempfile.mkdtemp(prefix="marble-audit-")
+    import subprocess
+
+    sys.path.insert(0, str(BACKEND))
+    from sqlalchemy import create_engine
+
+    from app import models  # (the app's settings file is read here)
+
+    try:
+        database = create_engine(models.database_url(), isolation_level="AUTOCOMMIT")
+    except RuntimeError as e:
+        print(e)
+        return 2
+    schema = f"audit_{os.getpid()}"
+    with database.connect() as c:
+        c.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+    server = None
+    try:
         port = 8099
         env = dict(os.environ)
-        env["MARBLE_STORAGE"] = tmp
+        env["MARBLE_STORAGE"] = tempfile.mkdtemp(prefix="marble-audit-")
+        env["MARBLE_DATABASE_URL"] = models.in_schema(os.environ["MARBLE_DATABASE_URL"], schema)
         env["MARBLE_PBKDF2_ROUNDS"] = "10000"
         env["PYTHONPATH"] = str(BACKEND)
         # an admin account, so the admin's view is checked too
@@ -114,15 +129,15 @@ def main() -> int:
                 time.sleep(0.5)
         else:
             print("the server did not start")
-            server.terminate()
             return 2
-
-    try:
         return audit(base)
     finally:
         if server is not None:
             server.terminate()
             server.wait(timeout=10)
+        with database.connect() as c:
+            c.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+        database.dispose()
 
 
 def audit(base: str) -> int:
@@ -141,30 +156,27 @@ def audit(base: str) -> int:
         print("could not sign the second seller up:", status)
         return 2
 
-    # the first seller gets a product and a tile
-    png = _png()
-    boundary = "----audit"
+    # the first seller gets a product and a room
     product = _upload(base, a_cookies, "/api/marbles", {
-        "name": "Audit slab", "width_mm": "600", "height_mm": "600"}, png)
-    tile = _upload(base, a_cookies, "/api/seller/tiles", {
-        "name": "Audit tile", "width_mm": "600", "height_mm": "600"}, png)
-    if not product or not tile:
-        print("could not upload the seller's product and tile")
+        "name": "Audit slab", "width_mm": "600", "height_mm": "600"}, _png())
+    room = _upload(base, a_cookies, "/api/rooms", {}, _png(size=(240, 320)))
+    if not product or not room:
+        print("could not upload the seller's product and room")
         return 2
 
-    pid, tid = product["id"], tile["id"]
-    photo = product["image_url"]
-    tile_photo = tile["image_url"]
+    pid, rid = product["id"], room["id"]
+    photo, room_photo = product["image_url"], room["image_url"]
 
     checks = [
         ("GET", "/api/marbles", None, 200),          # the seller's own list: empty
         ("GET", f"/api/marbles/{pid}", None, 404),    # the other seller's product
-        ("GET", f"/api/seller/tiles/{tid}", None, 404),
         ("PUT", f"/api/marbles/{pid}", {"name": "mine"}, 404),
         ("DELETE", f"/api/marbles/{pid}", None, 404),
-        ("POST", f"/api/seller/tiles/{tid}/publish", {}, 404),
         ("GET", photo, None, 404),                    # the photo itself
-        ("GET", tile_photo, None, 404),
+        ("GET", f"/api/rooms/{rid}", None, 404),      # the other seller's room
+        ("GET", f"/api/rooms/{rid}/scan", None, 404),
+        ("DELETE", f"/api/rooms/{rid}/scan/surfaces/floor", None, 404),
+        ("GET", room_photo, None, 404),               # and its photo
     ]
     problems = []
     for method, path, body, want in checks:
@@ -172,11 +184,13 @@ def audit(base: str) -> int:
         if status != want:
             problems.append(f"seller B: {method} {path} -> {status} (expected {want})")
 
-    # an anonymous visitor
+    # a visitor who is not signed in
     for method, path, body, want in [
-        ("GET", f"/api/marbles/{pid}", None, 404),
+        ("GET", "/api/marbles", None, 401),
+        ("GET", f"/api/marbles/{pid}", None, 401),
         ("GET", photo, None, 404),
-        ("GET", "/api/seller/tiles", None, 401),
+        ("GET", f"/api/rooms/{rid}", None, 401),
+        ("GET", room_photo, None, 404),
         ("GET", "/api/admin/marbles", None, 401),
     ]:
         status, _, _ = request(base, method, path, body)
@@ -190,10 +204,10 @@ def audit(base: str) -> int:
     if status == 200:
         for method, path, body, want in [
             ("GET", f"/api/marbles/{pid}", None, 200),
-            ("GET", f"/api/seller/tiles/{tid}", None, 200),
             ("GET", photo, None, 200),
+            ("GET", f"/api/rooms/{rid}", None, 200),
+            ("GET", room_photo, None, 200),
             ("GET", "/api/admin/marbles", None, 200),
-            ("GET", "/api/admin/tiles", None, 200),
         ]:
             status, _, _ = request(base, method, path, body, cookies=admin_cookies)
             if status != want:
@@ -206,15 +220,15 @@ def audit(base: str) -> int:
         for p in problems:
             print("  " + p)
         return 1
-    print("the isolation holds: no seller sees another seller's catalogue, photos or edits")
+    print("the isolation holds: no seller sees another seller's catalogue, photos or rooms")
     return 0
 
 
-def _png() -> bytes:
+def _png(size: tuple[int, int] = (60, 90)) -> bytes:
     import cv2
     import numpy as np
 
-    return cv2.imencode(".png", np.full((60, 90, 3), 210, np.uint8))[1].tobytes()
+    return cv2.imencode(".png", np.full((*size, 3), 210, np.uint8))[1].tobytes()
 
 
 def _upload(base: str, cookies: dict, path: str, fields: dict, png: bytes):

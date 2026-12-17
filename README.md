@@ -1,13 +1,14 @@
 # Marble Visualizer
 
 A platform for marble and tile sellers. Every seller has an account with its
-own catalogue and its own library of slabs; nobody else sees them. The admin
-sees every seller's uploads and edits, and everything the sellers upload goes
-into the training corpus.
+own catalogue; nobody else sees it. The admin sees every seller's catalogue,
+and everything the sellers upload goes into the training corpus. The sellers
+and the admin are the only people who use the app: nothing works without
+signing in, and the customer has no account of their own.
 
-On the customer side, a customer uploads a room photo and sees a tile laid on
-the floor, the walls or a countertop in correct perspective and real-world
-scale, with furniture and rugs left in front and clean, straight edges along
+In the showroom, with the customer beside them, a seller uploads a photo of the
+customer's room and the two see a tile laid on the floor, the walls or a
+countertop in correct perspective and real-world scale, with furniture and rugs left in front and clean, straight edges along
 cabinets and walls. A surface can be split into parts with different tiles (or
 none), and a wrong surface can be corrected with rough loops that the model
 snaps to the real edges.
@@ -51,31 +52,16 @@ on a USB cable, run `adb reverse tcp:8000 tcp:8000` and open `http://localhost:8
 (`http://10.0.2.2:8000` works, but without the camera). `docs/acceptance-tile-scan.md`
 records what it did on real images.
 
-Two ways to add it:
-- **Add to catalog** - the tile goes straight to the seller's own catalogue.
-- **Save to my tiles** - the tile is kept in the seller's own library (*My
-  tiles*), to be used another time.
+**Add to catalog** puts the tile in the seller's own catalogue.
 
-**My tiles** is where the seller keeps its slabs for later:
-- **Add to catalog...** puts a saved tile into the catalogue (its details come up
-  first, so the same slab can be offered in another size); the catalogue gets
-  its own copy of the photo, so the saved tile stays as it is;
-- **Edit** changes what is stored (name, size, finish, sections, and the photo);
-- **Forget** removes it from the library (the catalogue keeps its own copy).
-
-**Catalog** (the products the seller offers) has the same buttons:
-- **Edit** changes a product of the seller's own (name, size, finish, sections,
-  and the photo);
-- **See it in a room** opens the customer view with that tile picked, so the
+**Catalog** (the seller's products):
+- **Edit** changes a product (name, size, finish, sections, and the photo);
+- **See it in a room** opens the room page with that tile picked, so the
   seller can put it in a room photo right away;
 - **Delete** removes it from the catalogue.
 
-**Section** (above the two lists) filters them: *All / Floor / Wall /
-Countertop*. A tile in more than one section is listed under each of them.
-
-**History** (the same page) says what the seller changed on its photos, newest
-first: a tile saved, changed, given a new photo, published to the catalogue or
-forgotten (with the photo it was about). Only the seller sees it.
+**Section** (above the list) filters it: *All / Floor / Wall / Countertop*. A
+tile in more than one section is listed under each of them.
 
 **Your account** (the same page) holds the name, the shop's name and the
 password.
@@ -84,8 +70,7 @@ password.
 what they have uploaded; every **room** (newest first: how many of its surfaces
 someone fixed by hand, how many fixes are logged, and whether it is in the
 benchmark - *Only rooms fixed by hand* narrows the list, *Open* opens the room);
-every product and every saved photo with whose it is; every edit any seller made;
-and the **training corpus**: what has been kept from the sellers, ready to be
+every product with whose it is; and the **training corpus**: what has been kept from the sellers, ready to be
 turned into a dataset. The admin can deactivate a seller, make one an admin, and
 reset a password.
 
@@ -98,12 +83,10 @@ room was fixed again after it was saved (*Save again*), and *Remove* takes it ou
 **Sign out** is at the right end of the top bar on every page while signed in (and
 in *Your account*).
 
-**The customer page** (at `/`, phone first)
-1. **Catalogue**: the tiles the customer uploaded themselves. *Try my own tile*
-   takes a photo of a tile plus its size (presets 300x600, 600x600, 600x1200,
-   800x800 or custom mm) and floor, wall or countertop; it is visible only in
-   that browser session and is not kept across visits. There is no public
-   catalogue any more: a product belongs to its seller.
+**The room page** (at `/` once signed in, phone first; signed out, every address
+shows the sign-in page)
+1. **Catalogue**: the seller's own tiles, added on the seller page. There is no
+   public catalogue: a product belongs to its seller.
 2. **Photo**: take one (phones open the camera) or upload one. The browser
    shrinks it to 1600 px on the long side; *Scanning your room…* finds the floor,
    walls, ceiling, countertops and everything standing in front of them.
@@ -381,31 +364,111 @@ uv pip install --python .venv "git+https://github.com/microsoft/MoGe.git"
 .venv/Scripts/python -m uvicorn app.main:app --reload --port 8000
 ```
 
+**The database** is Postgres: any server will do, and the app makes its own tables
+when it starts. Once, make a login and two databases for it (the second is for the
+tests), for example in `psql`:
+```
+create role marble login password '...';
+create database marble owner marble;
+create database marble_test owner marble;
+```
+and name them in the settings file (below):
+```
+MARBLE_DATABASE_URL=postgresql://marble:...@localhost:5432/marble
+MARBLE_TEST_DATABASE_URL=postgresql://marble:...@localhost:5432/marble_test
+```
+Without `MARBLE_DATABASE_URL`, or with a database that does not answer, the server
+does not start and says why. A change to a table is a revision in
+`backend/migrations` (Alembic), applied when the app next starts: change the model
+in `app/models.py`, then
+`cd backend && .venv/Scripts/alembic revision --autogenerate --rev-id 0002 -m "what changed"`
+and read what it wrote (the command compares the models with your own database, so
+that must be reachable and up to date: start the app once first).
+
 **Showing it on a phone.** The command above listens on this computer only
 (`127.0.0.1`), so a phone cannot reach it. Two ways:
 - *Same Wi-Fi, quick look:* add `--host 0.0.0.0` and open
   `http://<this computer's IP>:8000` on the phone (allow port 8000 for private
-  networks in Windows Firewall). The camera tile scan and the share sheet need
-  https, so over plain http the seller gets "Choose a photo" instead.
-- *A real demo (https, links that work anywhere):* keep the server on
+  networks in Windows Firewall). The camera tile scan needs https, so over
+  plain http the seller gets "Choose a photo" instead.
+- *A quick demo (https, a new address every time):* keep the server on
   `127.0.0.1:8000` and put a tunnel in front of it, e.g.
   `cloudflared tunnel --url http://127.0.0.1:8000`. Start uvicorn with
   `--forwarded-allow-ips 127.0.0.1` so it reads the caller's real address (the
   sign-in rate limits are per address: without it every seller is one caller)
-  and the https scheme. Share links carry the address they were made on, so
-  make them on the tunnel's address, never on `localhost`.
+  and the https scheme.
 
-**The admin account** (the one that owns the rows from before the sellers
-existed, and that sees every seller's):
+**Keeping it online from this PC** (a fixed address, up again after a restart):
+1. *The address.* Buy a domain and add it to a (free) Cloudflare account. In the
+   dashboard create a tunnel, run the install command it shows in a PowerShell opened
+   as administrator (the tunnel is a Windows service from then on; the command holds a
+   secret), and add a public hostname that points to `http://127.0.0.1:8000`. Make no
+   cache rule for `/files` or `/api`: the app tells Cloudflare to keep neither, and a
+   rule can overrule that (the photos are the sellers' own).
+2. *The backup's folder.* Put `MARBLE_BACKUP_DIR=E:/marble-backup` in `.env.local`: a
+   folder on another disk, or one a cloud service copies.
+3. *The server and the nightly backup.* As administrator:
+   `powershell -ExecutionPolicy Bypass -File backend\scripts\install_tasks.ps1`.
+   It makes two scheduled tasks: the server starts with the PC, also when nobody signs
+   in to Windows (`backend/serve.log`), and the backup runs at 03:00
+   (`backend/backup.log`; `-BackupAt 21:30` for another time). `-Remove` takes both away.
+   A server started by hand keeps the port: the task's waits until it stops.
+4. *No sleep.* `powercfg /change standby-timeout-ac 0`.
+
+After a backend edit, end the server's `python.exe`: the task starts it again in about
+ten seconds. Cloudflare cuts a request after 125 s, and an upload waits its turn at the
+GPU inside one request: about eleven uploads at the same moment reach that.
+
+**Scanning on other PCs** (GPU workers). The app can leave the models to other machines:
+each runs a small program that asks the app for rooms to scan and sends the scans back.
+They connect to the app, nothing connects to them, so no router is touched; they need
+no database and keep no photo. Any number may run, one a GPU, at home or rented.
+Step by step, with the checks and what to do when something is wrong:
+[docs/connect-gpu-pcs.md](docs/connect-gpu-pcs.md). In short:
+1. *The app.* Make a key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`
+   and put it in the app's `.env.local`, with the switch, then restart the app:
+   ```
+   MARBLE_GPU=workers
+   MARBLE_WORKER_KEY=<the key>
+   ```
+   From then on the app loads no model itself: with no worker connected, an upload is
+   told so (rooms scanned before still open, and their tiles change as always). To scan
+   on the app's own PC too, run a worker there as well (its `MARBLE_SERVER` is
+   `http://127.0.0.1:8000`).
+2. *Each worker PC.* Get the code, make the Python environment with the ML extras (as
+   above; Postgres and the frontend are not needed), and give its `.env.local`:
+   ```
+   MARBLE_SERVER=https://<the app's address>
+   MARBLE_WORKER_KEY=<the same key>
+   ```
+   Try it: `cd backend`, `.venv/Scripts/python -m app.worker`. "asking ... for work" means
+   it is connected; it stops with the reason when a model is missing. To start it with
+   the PC, as administrator:
+   `powershell -ExecutionPolicy Bypass -File backend\scripts\install_tasks.ps1 -Worker`
+   (log: `backend/worker.log`).
+
+A worker switched off in the middle of a scan: after 20 seconds another one takes the
+room. The scan switches (`MARBLE_LABEL_MODEL`, `MARBLE_WALL_TOPS`, ...) belong in the
+workers' settings then, the drawing ones stay in the app's. After an update of the code,
+update the workers too. Whoever has the key receives the sellers' room photos: give each
+rented machine up with a new key.
+
+**The backup** (`backend/scripts/backup.py`; `--to <folder>` for another place): a dump of
+the database, the newest 14 kept, and a copy of the photos, the scans and the training
+logs. The renders and the depth points are not in it, the app makes them again. To go
+back, restore into an empty database and copy `files/` over `backend/storage/`:
+```
+pg_restore --no-owner -h localhost -U marble -d <an empty database> marble-<date>-<time>.dump
+```
+
+**The admin account** (the one that sees every seller's catalogue):
 ```
 cd backend
 .venv/Scripts/python scripts/create_admin.py --email admin@company.com --password "..."
 ```
 The password can also come from `MARBLE_ADMIN_PASSWORD` (safer: a password on
 the command line is visible in the process list) or be typed with `--prompt`.
-The script also gives the admin the products, tiles and history that existed
-before the sellers did; they are the admin's, and nobody else sees them. It is
-idempotent: `--force` resets the password of an account that already exists.
+It is idempotent: `--force` resets the password of an account that already exists.
 
 The sellers sign themselves up at `/#login`.
 
@@ -479,8 +542,8 @@ mkdir -p storage/bench
 It prints per-stage times (geometry, labels, planes, objects, alphas, quads,
 shading, compose), upload → first result and tile-switch time, and writes `bench.json`,
 `bench.md` and every composite to `storage/bench/<timestamp>/`. It adds three
-"bench tile" products to the server's storage (set `MARBLE_STORAGE` for the
-server to keep them out of your dev data). `scripts/make_scenes.py` re-renders
+"bench tile" products to the server's database and storage (give the server
+another `MARBLE_DATABASE_URL` and `MARBLE_STORAGE` to keep them out of your dev data). `scripts/make_scenes.py` re-renders
 the synthetic sample rooms.
 
 Frontend:
@@ -492,7 +555,9 @@ npm run test       # the browser's own tests (vitest)
 ```
 Or `npm run build` and open http://localhost:8000 (the backend serves `frontend/dist`).
 
-Tests: `cd backend && .venv/Scripts/python -m pytest` – includes ray-cast
+Tests: `cd backend && .venv/Scripts/python -m pytest` (the tests that use the
+database need `MARBLE_TEST_DATABASE_URL`, see above; the rest need no Postgres) –
+includes ray-cast
 synthetic rooms with known camera pitch, roll, focal length and height, so the
 geometry is checked against ground truth. The browser's tests are
 `cd frontend && npm run test`: the units of the maths the browser reimplements
@@ -521,12 +586,35 @@ Env vars:
   in a cookie;
 - `MARBLE_SECURE_COOKIES` - `1` marks the session cookies `Secure` (production
   behind TLS), `0` never does, `auto` (the default) only over https;
+- `MARBLE_GPU` - `here` (the default: the models run in the app) or `workers` (they run on
+  the machines that ask for work); `MARBLE_WORKER_KEY` - the key the workers show (at
+  least 24 characters, the same on both sides); `MARBLE_SERVER` - on a worker, the app's
+  address;
+- `MARBLE_BACKUP_DIR` - where `scripts/backup.py` copies the database and the files;
+  `MARBLE_PG_BIN` - Postgres' `bin` folder, when it is neither on the PATH nor where
+  Windows installs it;
 - `MARBLE_PBKDF2_ROUNDS` - the rounds the passwords are hashed with (600000 by
   default; a test lowers them);
 - `MARBLE_LOGIN_LIMIT`, `MARBLE_LOGIN_WINDOW`, `MARBLE_LOGIN_ACCOUNT_LIMIT`,
   `MARBLE_SIGNUP_LIMIT`, `MARBLE_SIGNUP_WINDOW` - the rate limits on signing in
   and signing up (per caller and per account);
-- `MARBLE_STORAGE` - data folder (default `backend/storage`);
+- `MARBLE_DATABASE_URL` - the Postgres database the rows are in
+  (`postgresql://user:password@host:5432/name`). Required: there is no other
+  database the app runs on. `MARBLE_TEST_DATABASE_URL` - the database the tests
+  fill and empty (each test in a schema of its own, dropped when it ends); the tests
+  never touch the first one;
+- `MARBLE_STORAGE` - the folder for the files (photos, scans, renders; default
+  `backend/storage`);
+- `MARBLE_S3_BUCKET` - a bucket for the files that must outlive this machine's disk
+  (S3, or any store that speaks its protocol). With it, every product photo is
+  written there too, and each room's photo, scan and fine-tuning log are copied
+  there in the background after every change; a file this machine does not hold (a
+  new server, a wiped disk) is fetched back the first time it is asked for. A
+  room's depth points and lighting map are not kept: they are made again from its
+  photo. Unset (the default) the files are on this machine only.
+  `MARBLE_S3_ENDPOINT` is the store's address (left out: AWS's own),
+  `MARBLE_S3_ACCESS_KEY` and `MARBLE_S3_SECRET_KEY` its keys, `MARBLE_S3_REGION` its
+  region (default `us-east-1`). The bucket stays private: the app serves the files;
 - `MARBLE_SELLER_TRAINING_LOG=off` - stop collecting the sellers' training
   corpus (their uploads, their photo revisions and their edits). Default on:
   the corpus is the material a model would be trained on;
@@ -707,6 +795,10 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 [`docs/PROJECT.md`](docs/PROJECT.md): one page, kept true by `backend/tests/test_project_doc.py`.
 
 ## API
+Every route but signup, login, logout and health needs a session (401 without one).
+A product and a room belong to whoever added them: somebody else's answers 404, on
+every route that takes its id, and only the admin has every seller's.
+
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/auth/signup` | `{email, password, display_name?, shop_name?}` -> a seller account, signed in (the session is an httpOnly cookie) |
@@ -715,52 +807,48 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 | GET | `/api/auth/me` | the signed-in account (401 when nobody is signed in) |
 | PATCH | `/api/auth/me` | `{display_name?, shop_name?}` -> the account |
 | POST | `/api/auth/me/password` | `{current_password, new_password}` -> the password is changed and the other sessions end |
-| GET | `/api/marbles` | the products the caller may use: their own catalogue (a seller) or the tiles they uploaded (a customer). There is no public catalogue |
-| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop), `thickness_mm` (12-100, default 20), `overhang_mm` (0-40, default 20) and `edge_profile` (`square` / `eased` / `bevel` / `half_bullnose` / `full_bullnose`, default `square`) -> a product of the caller's own catalogue, or a customer's own tile; optional corners (four [x, y], 0..1): the tile is cut out and straightened |
-| GET | `/api/marbles/{id}` | one product, if the caller may see it (404 otherwise) |
+| GET | `/api/marbles` | the caller's own catalogue (signed in; 401 otherwise). There is no public catalogue |
+| POST | `/api/marbles` | multipart: image, name, width_mm, height_mm, finish, `surfaces` (comma list of floor, wall, countertop), `thickness_mm` (12-100, default 20), `overhang_mm` (0-40, default 20) and `edge_profile` (`square` / `eased` / `bevel` / `half_bullnose` / `full_bullnose`, default `square`) -> a product of the caller's own catalogue (signed in; 401 otherwise); optional corners (four [x, y], 0..1): the tile is cut out and straightened |
+| GET | `/api/marbles/{id}` | one product, if the caller may see it (signed in; somebody else's answers 404) |
 | PUT | `/api/marbles/{id}` | `{name?, width_mm?, height_mm?, finish?, surfaces?, thickness_mm?, overhang_mm?, edge_profile?}` -> change a product of the caller's own |
 | POST | `/api/marbles/{id}/photo` | multipart: image -> a new photo for a product of the caller's own (the old one goes); optional corners (four [x, y], 0..1): the tile is cut out and straightened |
 | DELETE | `/api/marbles/{id}` | remove a product of the caller's own |
-| GET | `/api/seller/tiles` | the caller's own library (nobody else sees it) |
-| POST | `/api/seller/tiles` | multipart: the same fields -> a tile in the caller's own library; optional corners (four [x, y], 0..1): the tile is cut out and straightened |
-| GET | `/api/seller/tiles/{id}` | one tile of the caller's own library |
-| PUT | `/api/seller/tiles/{id}` | change a tile of the caller's own library |
-| POST | `/api/seller/tiles/{id}/photo` | a new photo for a tile of the caller's own library; optional corners (four [x, y], 0..1): the tile is cut out and straightened |
-| DELETE | `/api/seller/tiles/{id}` | forget a tile of the caller's own library |
-| POST | `/api/seller/tiles/{id}/publish` | the same fields, optional -> a product in the caller's own catalogue (the photo is copied) |
 | POST | `/api/seller/tile-scan/detect` | multipart: image -> `{corners, found, aspect, blur_px, sharp}`: where the tile is in the photo (nothing is stored) |
 | POST | `/api/seller/tile-scan/preview` | multipart: image, corners, aspect -> a small JPEG of the tile cut out and straightened (nothing is stored) |
-| GET | `/api/seller/history` | what the caller changed on their own photos (newest first) |
 | GET | `/api/admin/sellers` | every account, with what each has uploaded (admin only) |
 | PATCH | `/api/admin/sellers/{id}` | `{role?, is_active?, display_name?, shop_name?}` (admin only) |
 | POST | `/api/admin/sellers/{id}/reset-password` | `{password}` (admin only) |
 | GET | `/api/admin/marbles` | every seller's products, `?seller_id=` to pick one (admin only) |
-| GET | `/api/admin/tiles` | every seller's saved photos (admin only) |
-| GET | `/api/admin/history` | every seller's edits (admin only) |
 | GET | `/api/admin/training` | what the training corpus holds (admin only) |
-| GET | `/api/admin/rooms` | every room, newest first (`limit`, default 200): `rooms` [{`id`, `image_url`, `created_at`, `scan_status`, `surfaces`, `hand_surfaces`, `fixes`, `in_benchmark`, `changed_since`}], `total`, `benchmark_rooms` (admin only) |
+| GET | `/api/admin/rooms` | every room, newest first, a page at a time (`limit`, default 50, from `offset`): `rooms` [{`id`, `image_url`, `created_at`, `owner_id`, `seller`, `preset`, `preset_name`, `tiles` [{`surface`, `name`}: what was laid on it], `last_render_url` (its last finished picture), `scan_status`, `surfaces`, `hand_surfaces`, `fixes`, `in_benchmark`, `changed_since`}], `total`, `benchmark_rooms` (admin only) |
+| GET | `/api/admin/tile-use` | which tiles were laid on the most rooms, first: [{`marble_id`, `name`, `seller`, `rooms`, `last_at`}] (admin only) |
+| POST | `/api/admin/rooms/{id}/preset` | `{name}` -> a preset every seller has, made from any room as a copy of the admin's own: `{id, name, shared, image_url, width, height}` (admin only) |
 | GET | `/api/admin/benchmark/{room_id}` | whether the room is in the real-room benchmark: `in_benchmark`, `frozen_at`, `hand_surfaces`, `rooms` (how many), `changed_since` (fixed again after it was saved) (admin only) |
 | POST | `/api/admin/benchmark/{room_id}` | "This room is correct": save the room's surfaces, as they are now, as ground truth (again replaces); the same answer (admin only) |
 | DELETE | `/api/admin/benchmark/{room_id}` | take the room out of the benchmark (admin only) |
-| POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
-| GET | `/api/rooms/{id}` | the room (photo, size) with its current scan: reopening a room from its link |
+| POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `preset` (null), `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default; one room at a time: `ticket`, optional, 8-64 letters, digits, `-` or `_`, is what `/api/scan-queue/{ticket}` is asked with while the upload waits); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
+| GET | `/api/rooms/{id}` | the room (photo, size, `preset`: `{name, shared}` or null, `mine`: whether it is the caller's own - the admin opens every room, only its owner keeps it as a preset) with its current scan: reopening a room from its link |
+| GET | `/api/scan-queue/{ticket}` | `{ahead}`: how many rooms are before the upload that carries this ticket (0: it is being scanned now; null: not in the line) |
+| POST | `/api/workers/next` | a GPU worker asks for work (`Authorization: Bearer <MARBLE_WORKER_KEY>`, not a session; `lane` `scan` / `clicks`, `worker`, `version`) -> a zip with the job, or 204 after about 15 s without one |
+| POST | `/api/workers/jobs/{job_id}/alive` | the worker is still at it -> `{wanted}` |
+| POST | `/api/workers/jobs/{job_id}/done` | the job's answer, a zip -> `{wanted}` (false: another worker was first, or nobody waits any more) |
+| GET | `/api/presets` | the rooms the caller may start from: their own presets, then the ones the admin shares: [{`id`, `name`, `shared`, `image_url`, `width`, `height`}] |
+| POST | `/api/presets/{id}/open` | start from a preset: a room of the caller's own, copied from it (no scan runs) -> the same answer as an upload |
+| POST | `/api/rooms/{id}/preset` | `{name}` -> keep the caller's own room as a preset under that name (again: rename it) |
+| DELETE | `/api/rooms/{id}/preset` | take the caller's own room off the presets (the room stays) |
 | GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`..., `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
 | POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?, thickness_mm?, overhang_mm?, edge_profile?}], skirting?}` (1-3 layers, each surface in one layer; a countertop brings its front edge; the optional edge fields are a room-preview override; `skirting`, true when left out, is read only with `MARBLE_SKIRTING` on) -> `{image_url, skirting}` (`skirting`: `on`, `off`, or `none` when the switch is off or the room has no walls in its frame); 409 without a scan, 400 if the product is not offered for a surface or the caller may not use it |
-| POST | `/api/rooms/{id}/shares` | `{marble_ids}` (signed in; products the caller owns) -> `{token, room_id, marble_ids}`: a share of this room with those tiles, for the link "Send to customer" makes (`#room=<id>&share=<token>&...`); the tiles on the room's split parts join it |
-| POST | `/api/shares/open` | `{token}` -> `{room_id, products}` and the share kept in the httpOnly `mv_share` cookie; 404 for a token nobody issued |
-| GET | `/api/rooms/{id}/shared` | the products this browser's shares show on that room (`[]` when none): with them the room can be composed, split and fixed, and their photos fetched |
 | POST | `/api/rooms/{id}/scan/surfaces` | `{kind, mask_id, quad, quad_width_mm, quad_height_mm?, replaces?, clad?, width_set?}`: add a hand-selected surface (from `/segment`) to the scan, or replace one of the same kind; cut against the scan's objects -> the new scan. `width_set: true`: the customer typed or measured `quad_width_mm`, and it sets the scale of the whole room (every surface is drawn with it; 400 when it is more than 5 times, or less than a fifth of, what the photo shows); without it the width is the editor's own estimate and the surface is saved at the room's measure. `clad: true` (walls only): the selection is an object (a box, a pillar) and is saved as one surface per face, each on its own plane from the depth points, grouped as one "Box N" (each surface's `group`); replacing any face replaces the whole object. The response adds `clad: {group, faces}`, or `{faces: 1, reason: "one_plane" \| "no_depth"}` when it was saved as one surface |
 | POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` -> mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback` / `manual`), `focal_px` |
 | POST | `/api/rooms/{id}/segment/loop` | `{polygon, mode: redraw/add/cut, base_mask_id?, surface, snap?}` (`snap: false` = apply the shape exactly): edit a selection with a rough loop (add / cut need `base_mask_id`) -> the same answer as `/segment`; the new mask records its parent, so the save knows what was added / cut |
 | POST | `/api/rooms/{id}/segment/edge` | `{line: [x1, y1, x2, y2], base_mask_id, surface}`: the Edge tool - beside the drawn segment the selection's edge is made exactly straight (past the line trimmed up to 6 % of the photo's short side, gaps up to it filled up to 3 %, the side with more of the selection kept) -> the same answer as `/segment`; 400 for a line too short or far from the selection, 422 if nothing changed. What it fills is kept at save like an add |
 | DELETE | `/api/rooms/{id}/scan/surfaces/{surface_id}` | take a surface out of the scan (one the scan should not have found, or two walls found as one: removed, then drawn again one by one). A clad object's faces go together, a countertop takes its front faces; a front face on its own is refused (400); an unknown surface is 404 -> the new scan |
 | PUT | `/api/rooms/{id}/scan/surfaces/{surface_id}/splits` | `{lines: [[x1, y1, x2, y2]...] (<= 12), parts: {key: marble_id \| null}}`: split a surface with straight lines into parts (key: one `+`/`-` per line, the side of each line) and set each part's tile (null = none; unlisted = the layer's) -> the new scan |
-| DELETE | `/api/admin/rooms/{id}` | admin only: remove a room and what was made from it (its photo, depth points, scan, the selections drawn on it, its fine-tuning log). The benchmark keeps its own copy; renders stay -> `{ok, in_benchmark}` |
-| DELETE | `/api/seller/history/{event_id}` | remove a line of the caller's own history (the admin: any seller's); only the line, not the photo. Somebody else's line answers 404 |
+| DELETE | `/api/admin/rooms/{id}` | admin only: remove a room and what was made from it (its photo, depth points, scan, the selections drawn on it, its fine-tuning log). The benchmark keeps its own copy; its renders and its copy in the bucket go too -> `{ok, in_benchmark}` |
 | POST | `/api/rooms/{id}/scan/surfaces/{surface_id}/selection` | a scanned surface as an editable selection: its outline as a mask, its own quad and size (the start of "Fix a surface") |
 | POST | `/api/render` | room, mask, marble, quad, `quad_width_mm` (+ optional `quad_height_mm`, `width_set`), layout, grout, rotation, `surface` -> result image URL; 400 for a crossed or degenerate quad, 404 for a product the caller may not use. A `surface` of `countertop` also draws the slab's face below the front edge (as the automatic scan does) |
 | GET | `/api/health` | `{"ok": true}` - the server is up |
-| GET | `/files/{kind}/{name}` | the file. The sellers' photos (`marbles`, `tiles`) are served only to their owner and the admin; the rest (rooms, renders, scans, masks) stay open behind their random ids |
+| GET | `/files/{kind}/{name}` | the file, to its owner and the admin only (404 otherwise): a product's photo (`marbles`) is its seller's; a room's photo, scan and renders (`rooms`, `scans/<room>/…`, `renders/<room>/…`) are whoever's uploaded the room. Everything else under the storage folder is the admin's alone |
 
 ## Known limits
 - **The scan still needs validation on real furnished-room photos.** So far it has
@@ -822,9 +910,8 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 - Split lines are straight lines in the photo (so on the plane); parts are picked by
   tapping a spot of the surface itself (tapping an object in front picks nothing; the
   part list always works). Many lines slow composing (8 lines, up to 25 parts: ~2.5 s).
-- A room's link (`#room=…`) opens the room, its photo and tiles for anyone who has the
-  link (room ids are random, not guessable); a customer's own tile is not shown as the
-  main tile in another browser (parts already set to it still render).
+- A room's link (`#room=…`) opens the room for the seller who uploaded it and for the
+  admin; for anybody else it is a room that is not there.
 - Reflections only mirror what stands on the surface's far edge.
 - **Licence:** the lighting model, Marigold, is Open RAIL++-M (commercial use under
   its use restrictions).
@@ -832,14 +919,12 @@ The folder map, where new code goes, the layer rules and the gates before a comm
   window strongly and leave a faint trace of a large old pattern (seen on the
   synthetic checkerboard room in the comparison, `fall_image/`). Very bright window
   light is clipped at 1.6x.
-- **A room's link now only carries the tiles the recipient may use.** A seller's
-  product belongs to that seller, so a shared room link cannot re-compose with
-  it for somebody else; the customer sees the message that the link needs a
-  tile they cannot see. (A room's own product copy would fix it; it is not
-  done yet.)
-- The sellers' photos are the sellers': only they and the admin may fetch them,
-  and the API answers 404 (not 403) for an id that is not theirs, so an id
-  cannot be probed. The images of a room, a render and a scan stay open behind
-  their random ids, the way the room links have always been.
-- Uploaded rooms and renders are never cleaned up, and there is no per-customer
-  account on the customer side: a customer's session is a cookie.
+- **A room's link only carries the tiles the person opening it may use.** A
+  seller's product belongs to that seller, so a room link opened by another
+  seller cannot re-compose with it: they see the message that the link needs a
+  tile they cannot see.
+- The sellers' photos and rooms are the sellers': only they and the admin may fetch
+  them, and the API answers 404 (not 403) for an id that is not theirs, so an id
+  cannot be probed.
+- Uploaded rooms and renders are never cleaned up (the admin can delete a room,
+  with its renders, from the admin page).

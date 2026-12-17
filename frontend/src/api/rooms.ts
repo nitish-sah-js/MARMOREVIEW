@@ -6,20 +6,27 @@ import type {
   ComposeLayer,
   Kind,
   LoopParams,
-  Marble,
-  OpenedShare,
+  Preset,
   Pt,
   RenderParams,
   Room,
   Scan,
   Segmentation,
-  ShareMade,
 } from "./types";
 
 export const rooms = {
   createRoom: (form: FormData) => call<Room>("/api/rooms", { method: "POST", body: form }),
   /** A room with its current scan (reopened from its link). */
   getRoom: (roomId: string) => call<Room>(`/api/rooms/${roomId}`),
+  /** How many rooms are ahead of the upload that carries this ticket (null: not in the line). */
+  queuePlace: (ticket: string) => call<{ ahead: number | null }>(`/api/scan-queue/${ticket}`),
+  /** The rooms to start from: the caller's own presets, then the ones the admin shares. */
+  listPresets: () => call<Preset[]>("/api/presets"),
+  /** Start from a preset: a room of the caller's own, copied from it, as an upload answers. */
+  openPreset: (presetId: string) => call<Room>(`/api/presets/${presetId}/open`, { method: "POST" }),
+  /** Keep the caller's own room as a preset under this name (again: rename it). */
+  savePreset: (roomId: string, name: string) => call<Preset>(`/api/rooms/${roomId}/preset`, json({ name })),
+  removePreset: (roomId: string) => call<{ ok: boolean }>(`/api/rooms/${roomId}/preset`, { method: "DELETE" }),
   addSurface: (roomId: string, p: AddSurfaceParams) =>
     call<Scan>(`/api/rooms/${roomId}/scan/surfaces`, json(p)),
   /** Take a surface out of the scan (a clad object's faces and a countertop's go with it). */
@@ -42,13 +49,4 @@ export const rooms = {
     call<Segmentation>(`/api/rooms/${roomId}/scan/surfaces/${encodeURIComponent(surfaceId)}/selection`, json({})),
   render: (p: RenderParams) =>
     call<{ image_url: string; quad_height_mm: number }>("/api/render", json(p)),
-
-  // ---- a room shown to a customer (the token travels in a cookie the server sets on open)
-  /** Share this room with the products laid on it (a signed-in seller or the admin). */
-  createShare: (roomId: string, marbleIds: string[]) =>
-    call<ShareMade>(`/api/rooms/${roomId}/shares`, json({ marble_ids: marbleIds })),
-  /** Open a share link: this browser keeps its token; a token nobody issued is a 404. */
-  openShare: (token: string) => call<OpenedShare>("/api/shares/open", json({ token })),
-  /** The products the shares this browser holds show on this room ([]: none). */
-  sharedProducts: (roomId: string) => call<Marble[]>(`/api/rooms/${roomId}/shared`),
 };

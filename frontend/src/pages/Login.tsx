@@ -41,7 +41,7 @@ export function Login({ onDone }: { onDone: () => void }) {
       <h2>{mode === "login" ? "Sign in" : "Create a seller account"}</h2>
       <p className="hint">
         {mode === "login"
-          ? "Your account holds your catalogue and your own tile library."
+          ? "Your account holds your catalogue."
           : "Your uploads and the changes you make to them are kept as training material for our model."}
       </p>
       {mode === "signup" && (

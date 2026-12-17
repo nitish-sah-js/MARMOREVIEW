@@ -1,4 +1,4 @@
-"""Create the admin account - the one that owns the rows from before the sellers.
+"""Create the admin account - the one that sees every seller's catalogue.
 
     cd backend
     .venv/Scripts/python scripts/create_admin.py --email admin@company.com --password "..."
@@ -10,10 +10,8 @@ password on the command line is visible in the process list), or be typed with
 Both can live in the repository's `.env.local` file (`KEY=VALUE` lines), which
 the app reads when it starts; the shell wins over the file.
 
-The script also gives the admin the rows that existed before the sellers did:
-the products, the tiles and the history the shop made become the admin's, and
-nobody else sees them. It is idempotent - running it again with the same
-email does nothing unless --force is given (which resets the password).
+It is idempotent - running it again with the same email does nothing unless
+--force is given (which resets the password).
 """
 from __future__ import annotations
 
@@ -67,7 +65,6 @@ def main() -> int:
         print(problem)
         return 2
 
-    eng = models.engine()
     with models.session() as s:
         user = s.exec(select(User).where(User.email == email)).first()
         if user is not None and not args.force:
@@ -94,12 +91,7 @@ def main() -> int:
         s.refresh(user)
         admin_id = user.id
 
-    # the admin owns the rows that existed before the sellers did
-    models.set_setting(eng, "admin_owner_id", admin_id)
-    moved = models.assign_legacy_owner(eng, admin_id)
-
     print(f"{action} the admin {email} (id {admin_id})")
-    print(f"{moved} row(s) without an owner now belong to the admin")
     return 0
 
 

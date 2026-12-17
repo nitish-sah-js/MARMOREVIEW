@@ -9,7 +9,7 @@
 import type { Kind, Marble, Room, Scan, ScanSurface } from "../api";
 import type { StoredLayer } from "./restore";
 
-/** The pages, by their hash: the customer's has none. */
+/** The pages, by their hash: the room view's (the tiles to pick, then the room) has none. */
 export type Page = "customer" | "seller" | "admin" | "login";
 
 interface Picked {
@@ -41,16 +41,12 @@ interface Restored {
   layers: StoredLayer[];
   skirting: boolean;
   n: number;
-  /** The share token the link carried (absent: an ordinary room link). */
-  share?: string;
 }
 
 export interface Shell {
   page: Page;
   /** The catalogue's tab. */
   catalogueKind: Kind;
-  /** The form for a tile of the customer's own is open. */
-  ownTile: boolean;
   /** The latest pick. The room view stays mounted once there is one. */
   picked: Picked | null;
   /** The catalogue is shown (the room view, if there is one, is hidden behind it). */
@@ -58,37 +54,23 @@ export interface Shell {
   fixing: Fixing | null;
   scanPatch: ScanPatch | null;
   restore: Restored | null;
-  /** The products a seller's share link shows on the room open (not the person's own:
-   *  they are not in the catalogue, only in the room view and its editor). */
-  shared: Marble[];
 }
 
 export type ShellAction =
   | { type: "page"; page: Page }
   | { type: "catalogueKind"; kind: Kind }
-  | { type: "ownTile"; open: boolean }
   | { type: "pick"; product: Marble; kind: Kind }
   | { type: "browse" }
   | { type: "fix"; room: Room; surface?: ScanSurface; kind: Kind }
   | { type: "fixCancel" }
   | { type: "fixDone"; scan: Scan; roomId: string; kind: Kind }
-  | {
-      type: "restore";
-      room: Room;
-      layers: StoredLayer[];
-      skirting?: boolean;
-      product: Marble;
-      kind: Kind;
-      /** what a share link shows on the room, and its token */
-      shared?: Marble[];
-      share?: string;
-    }
+  | { type: "restore"; room: Room; layers: StoredLayer[]; skirting?: boolean; product: Marble; kind: Kind }
   | { type: "openTile"; product: Marble; kind: Kind }
   | { type: "roomDeleted"; id: string }
   /** Somebody else is signed in now (signed out, or in as another account). */
   | { type: "signedInChanged" };
 
-/** The page an address names. A room link or a tile link is the customer's page. */
+/** The page an address names. A room link or a tile link is the room view's page. */
 export function pageOf(hash: string): Page {
   if (hash.startsWith("#admin")) return "admin";
   if (hash.startsWith("#seller")) return "seller";
@@ -100,13 +82,11 @@ export function initialShell(hash: string): Shell {
   return {
     page: pageOf(hash),
     catalogueKind: "floor",
-    ownTile: false,
     picked: null,
     browsing: true,
     fixing: null,
     scanPatch: null,
     restore: null,
-    shared: [],
   };
 }
 
@@ -116,8 +96,6 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
       return { ...state, page: action.page };
     case "catalogueKind":
       return { ...state, catalogueKind: action.kind };
-    case "ownTile":
-      return { ...state, ownTile: action.open };
     case "pick":
       // an editor open on the pick before belongs to that pick
       return { ...state, fixing: null, picked: { product: action.product, kind: action.kind }, browsing: false };
@@ -146,24 +124,19 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
       return {
         ...state,
         fixing: null, // an editor open on the room shown before belongs to that room
-        ownTile: false,
         restore: {
           room: action.room,
           layers: action.layers,
           skirting: action.skirting ?? true,
           n: (state.restore?.n ?? 0) + 1,
-          ...(action.share ? { share: action.share } : {}),
         },
         picked: { product: action.product, kind: action.kind },
         browsing: false,
-        // a share shows its products on its own room only: another room starts without them
-        shared: action.shared ?? [],
       };
     case "openTile":
       return {
         ...state,
         fixing: null,
-        ownTile: false,
         picked: { product: action.product, kind: action.kind },
         browsing: false,
       };
@@ -174,14 +147,14 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
       return {
         ...state,
         fixing: fixingIt ? null : state.fixing,
-        ...(showingIt ? { restore: null, picked: null, browsing: true, shared: [] } : {}),
+        ...(showingIt ? { restore: null, picked: null, browsing: true } : {}),
       };
     }
     case "signedInChanged":
-      // What was on the customer side was the last person's: their pick (maybe a private
-      // product of theirs), their room, the editor, the tiles a share showed them. Signed
-      // out on the seller's phone, it stayed on screen for the next person, and the next
-      // compose answered 404. The page and the catalogue's tab are not anybody's.
+      // What was in the room view was the last person's: their pick (a product of their
+      // own), their room, the editor. Signed out on the seller's phone, it stayed on screen
+      // for the next person, and the next compose answered 404. The page and the
+      // catalogue's tab are not anybody's.
       return { ...initialShell(""), page: state.page, catalogueKind: state.catalogueKind };
   }
 }

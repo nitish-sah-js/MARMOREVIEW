@@ -2,9 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Marble Visualizer: every seller has an account with its own catalogue and its own
-library of slabs (nobody else sees them; the admin sees every seller's, and what
-they upload trains the model); customers upload a room photo and see a tile laid on
+Marble Visualizer: every seller has an account with its own catalogue (nobody else
+sees it; the admin sees every seller's, and what they upload trains the model). The
+sellers and the admin are the only users: the customer stands beside the seller and
+has no account, no session and no data. A seller uploads a room photo and sees a tile laid on
 the automatically found floor / walls / countertops in correct perspective and scale;
 surfaces can be split into parts with their own tiles, and wrong surfaces fixed in
 the manual editor (loops, points, clicks).
@@ -14,13 +15,30 @@ the layers, the error / state / naming rules, the gates).
 
 ## Commands (Windows, run from repo root)
 - Backend tests: `cd backend && .venv/Scripts/python -m pytest -q -p no:warnings`
-- The admin account (the one that owns the rows from before the sellers, and
-  sees every seller's): `cd backend && .venv/Scripts/python scripts/create_admin.py`
+  (the tests that use the database need `MARBLE_TEST_DATABASE_URL`, a Postgres
+  database they may fill and empty; the rest need no Postgres).
+- The database is Postgres, named by `MARBLE_DATABASE_URL` in `.env.local`: the server
+  does not start without it. A change to a table is a revision:
+  `cd backend && .venv/Scripts/alembic revision --autogenerate --rev-id <next> -m "what changed"`
+  (writes `migrations/versions/<next>_what_changed.py`; read it; the app applies it
+  when it next starts).
+- The admin account (the one that sees every seller's catalogue):
+  `cd backend && .venv/Scripts/python scripts/create_admin.py`
   (the email and the password come from `.env.local`, or from `--email` /
-  `--password` / `MARBLE_ADMIN_PASSWORD` / `--prompt`). It also gives the admin
-  the products, tiles and history that existed before the sellers did.
+  `--password` / `MARBLE_ADMIN_PASSWORD` / `--prompt`).
 - The isolation audit (walks the API as one seller with another seller's ids):
-  `cd backend && .venv/Scripts/python scripts/audit_isolation.py --run`
+  `cd backend && .venv/Scripts/python scripts/audit_isolation.py --run` (its own server,
+  in a schema of its own in the database, dropped at the end)
+- Give the old rooms' large files back to the disk (depth points, lighting map, every render
+  but the last; made again when the room is opened; a preset is never touched):
+  `cd backend && .venv/Scripts/python scripts/slim_rooms.py --days 30` (a dry run) / `--run`.
+- Online from this PC (README, "Keeping it online from this PC"): `backend/scripts/install_tasks.ps1`
+  (administrator; `-Remove`) makes two scheduled tasks: `scripts/serve.ps1` (uvicorn on
+  127.0.0.1:8000 behind a Cloudflare tunnel, started again when it stops; `backend/serve.log`)
+  and the nightly `scripts/backup.py` (a `pg_dump`, checked and the newest 14 kept, and the files
+  that cannot be made again, to `MARBLE_BACKUP_DIR`; nothing is deleted from the copy).
+- A GPU worker: `cd backend && .venv/Scripts/python -m app.worker` (`MARBLE_SERVER`, `MARBLE_WORKER_KEY`;
+  the app with `MARBLE_GPU=workers`); README, "Scanning on other PCs".
 - The sellers' training corpus as a dataset: `cd backend &&
   .venv/Scripts/python scripts/export_seller_dataset.py`
 - Compare the two label foldings over real photos:
@@ -87,17 +105,20 @@ the layers, the error / state / naming rules, the gates).
 ## Architecture in one pass
 Three layers, each using only the ones below it (`tests/test_layers.py` holds that):
 - `app/api/` the endpoints, one router per subject: `accounts.py`, `catalogue.py` (the products,
-  the sellers' libraries, the admin's views of them), `rooms.py` (upload, scan, a room's
-  surfaces and splits), `editor.py` (segment, loops, the edge, `/api/render`), `compose.py`
-  (the room view), `admin_rooms.py` (the admin's rooms and the benchmark), `files.py`
-  (`/files`, health). An endpoint reads the request, checks the owner, calls a service
-  (a service may refuse with the status the endpoint answers: `find_room` 404, `ok_scan` 409).
+  the admin's views of them), `rooms.py` (upload, scan, a room's surfaces and splits, the
+  upload's place in the line), `editor.py` (segment, loops, the edge, `/api/render`),
+  `compose.py` (the room view), `presets.py` (preset rooms), `admin_rooms.py` (the admin's
+  rooms, the tiles tried, the benchmark), `files.py` (`/files`, health). An endpoint reads the request, checks the owner, calls a service
+  (a service may refuse with the status the endpoint answers: `own_room` 404, `ok_scan` 409).
 - `app/services/` the room logic the endpoints share, lifted out of the old `main.py`:
   `scanning.py` (the upload's models, `find_room`, `ok_scan`), `geometry_cache.py` (the
   depth points, the floor, the walls' frame), `scaling.py` (the room's one scale),
   `selections.py` (masks, their records, what an edit added and cut), `drawing.py` (the
   render order, a split's parts, what a surface may not tile, a hand-drawn worktop's
-  faces), `cladding.py` (a clad object's faces and light). A service never imports `app/api`.
+  faces), `cladding.py` (a clad object's faces and light), `room_files.py` (a room's files in
+  the bucket; an old room made slim), `presets.py` (who may start from a preset, and the copy
+  they get), `room_record.py` (the tiles laid on a room, its last finished picture),
+  `scan_queue.py` (the line for the GPU). A service never imports `app/api`.
 - `app/pipeline/` the vision and the render: arrays in, arrays out, no request.
 `main.py` is the app only (middleware, the error handler of `errors.py`, the models'
 warm-up, the routers, the static mount last). `schemas.py` holds the request bodies and
@@ -109,17 +130,17 @@ one that is also a common local name (`covered`, `parts`) is called through its 
 The modules, from the endpoints down to `pipeline/`:
 - `auth.py` who is asking: the passwords (PBKDF2 from the standard library), the
   sessions (an opaque token in an httpOnly cookie; only its hash is in the
-  database) and the ownership checks (`can_see_marble`, `owned_marble`,
-  `owned_tile`). **The rule: an id is never an authorisation.** Every lookup
+  database) and the ownership checks (`can_see_marble`, `owned_marble`). There is
+  one kind of session, a signed-in user's: no visitor's session, no share token.
+  **The rule: an id is never an authorisation.** Every lookup
   that takes an id from the client re-checks the owner, and answers 404 (not
   403) when the row is somebody else's, so an id cannot be probed.
 - `accounts.py` the accounts: signup, login, logout, the profile. The signup and
   the login are rate limited (per caller and per account), because an open
   signup is also an open door to the training corpus.
-- `catalogue.py` the catalogues: a seller's products, their own library, their
-  history, and the admin's views of all of them. There is no public catalogue: a
-  product belongs to its seller (or to the admin, for the rows from before the
-  sellers existed).
+- `catalogue.py` the catalogues: a seller's products, and the admin's views of all
+  of them. Every route needs a session. There is no public catalogue: a product
+  belongs to the seller (or the admin) who added it.
 - `seller_training.py` the training corpus: what every seller uploaded, every
   photo they replaced and every field they changed, with the seller's own
   declarations as the labels. `scripts/export_seller_dataset.py` writes it as a
@@ -129,11 +150,29 @@ The modules, from the endpoints down to `pipeline/`:
   points, one `gt_<kind>.png` per kind, `meta.json` with the scan.json's hash, so a
   later fix shows as `changed_since`). Only the admin adds rooms (they are customers'
   photos); `scripts/benchmark.py --run` scores today's scan against them.
-- `storage.py` the files, through a `BlobStore` interface (`LocalBlobStore`
-  now, a bucket store later). The `/files` route is the one place that decides
-  who may have a file: the sellers' photos (`marbles`, `tiles`) only to their
-  owner and the admin, the rest (rooms, renders, scans, masks) open behind
-  their random ids.
+- `models.py` the tables and the database they live in: Postgres, and only Postgres
+  (`database_url` reads `MARBLE_DATABASE_URL` with psycopg, whatever driver the address
+  names, and refuses another kind of database). `engine` brings the tables to the
+  newest revision of `backend/migrations` (Alembic, `upgrade`) when it is first asked
+  for; `main.py` asks when the server starts, so a missing address or a database that
+  does not answer stops the server with its reason. `in_schema` is the address of the
+  same database with its tables in a schema of their own (the tests, the audit).
+- `storage.py` the files. The app works from this machine's disk (`LocalBlobStore`);
+  with `MARBLE_S3_BUCKET` set, `S3BlobStore` (S3's protocol, any provider) keeps a copy
+  of what must outlive the disk. A kind in `storage.MIRRORED` (`marbles`) is written to
+  the bucket first and then here (a photo that could not reach the bucket is not kept),
+  and `storage.local(kind, name)` fetches one this disk lost; `storage.path` is only for
+  files worked on here. `services/room_files.py` does the same for a room, as a whole:
+  `push_later(room_id)` after every change (the upload, a fix, a split, a removal)
+  copies its photo, scan and fine-tuning log in the background, `scanning.find_room`
+  pulls a room this machine does not hold (`ensure_local`), and `scanning.remake` makes
+  its depth points and lighting map again from the photo (megabytes each, never kept).
+  Without a bucket none of it does anything. The `/files` route is the one place that decides
+  who may have a file (`_may_have`): a product's photo (`marbles`) only to its owner
+  and the admin; a room's photo, scan and renders (`rooms`, `scans/<room>/`,
+  `renders/<room>/`) only to whoever uploaded the room and the admin; everything
+  else (masks, depth points, the training log, a file of no room) to the admin
+  alone. `tiles` (the saved-tile library, gone) is never served.
 - `segment.py` clicks -> bool mask (SAM 2, else flood-fill + GrabCut).
 - `depth.py` MoGe-2 once per room in `create_room`, cached as
   `storage/geometry/{room_id}.npz` (points in mm, every `stride`-th pixel). The
@@ -589,14 +628,17 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - Room focal length: `Room.focal_source` is `exif | moge | vanishing | default`;
   only `default` lets vanishing points re-estimate it. MoGe points are only
   consistent with MoGe's own focal, so never mix them with another focal.
-- New `Room`/`Marble` columns need a line in `models._migrate` (SQLite has no
-  auto-migration; existing dev databases must keep working). A **new table**
-  (`SavedTile`) needs nothing: `create_all` makes it - but a column added to it
-  later does (the dev databases have that table).
+- **A change to a table is a revision** in `backend/migrations/versions` (a new
+  column, a new table, an index), never an edit to a revision that has run somewhere.
+  `tests/test_database.py` fails while the models and the revisions disagree. A
+  revision imports only `sqlalchemy` and `alembic`: `migrations/env.py` writes
+  SQLModel's own types as the plain ones they are in the database.
+- **A time is written with its zone** (`datetime.now(timezone.utc)`): SQLModel's
+  `UTCDateTime` refuses a naive one, stores `timestamp with time zone` and gives every
+  time back in UTC, whatever the database server's own clock is set to.
 - **A slab's edge belongs to the product, not to the room.** `thickness_mm`,
-  `overhang_mm` and `edge_profile` are on `Marble` *and* `SavedTile` (publishing
-  copies them); new products default to a square edge, while existing rows keep
-  the profile they were created with. The slab of a countertop is built **when
+  `overhang_mm` and `edge_profile` are on `Marble`; new products default to a
+  square edge, while existing rows keep the profile they were created with. The slab of a countertop is built **when
   the room is composed** (`countertop.build_slab`), not when it was scanned, so one
   room can be shown with a 20 mm and a 40 mm slab. `ComposeLayer` may carry optional
   thickness/overhang/profile as a **room-preview override**; absent those fields
@@ -614,8 +656,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   own, not the room's (`Room.focal_px` may be the photo's) - the two must not be
   mixed.
 - The engine is created once, under a lock (`models.engine`): two requests at the
-  same time (the seller's page loads the catalogue and the tile library at once) would
-  otherwise create the tables twice ("table marble already exists").
+  same time (a page that loads two lists at once) would
+  otherwise both run the revisions ("relation marble already exists").
 - Optional ML packages (SAM 2, MoGe, the label models, intrinsic) are imported lazily and
   fail over to the classical path; keep that pattern (`get_segmenter`, `get_estimator`,
   `get_labeler`, `get_decomposer`). No labeller or no MoGe → scan `status: "unavailable"`, manual tools only.
@@ -626,26 +668,66 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - The scan errs towards objects: an unsure pixel is the object's (a small untiled strip
   is fine, tile on furniture is not).
 - **A seller's catalogue is the seller's.** Nobody else sees it: not another
-  seller, not a visitor. The admin sees every seller's, and owns the rows from
-  before the sellers existed. `Marble.owner_id` / `SavedTile.owner_id` /
-  `Event.owner_id` say whose a row is; `Marble.source` says whether it is a
-  seller's (`seller`) or a customer's own upload (`customer`). The customer
-  session is a cookie (`mv_customer`), so the browser never asserts who it is.
-- **A room share is the one way a customer sees a seller's tiles** (`api/share.py`,
-  `RoomShare`): "Send to customer" in RoomView (`ShareButton`, `useShare`) makes a token
-  for one room and the products laid on it (plus the tiles on its split parts the creator
-  may see); the link is `#room=<id>&share=<token>&...`. Opening it (`POST /api/shares/open`)
-  puts the token in the httpOnly `mv_share` cookie (so `<img>` file URLs carry it), and
-  `auth.shared_marbles(request, room_id)` is the extra `shared` set `can_see_marble` /
-  `owned_marble` take: that room's compose, splits and `/api/render`, and those products'
-  photos (`/files`, any room). Only the token's hash is stored; a token nobody issued is no
-  token; a deactivated creator's shares stop working. A token is not an id: never accept
-  one from a body field other than the open call. Three cookies: `mv_auth`, `mv_customer`,
-  `mv_share`. Known, left: compose draws split-part tiles stored in the scan
-  (`drawing.parts`) without an owner check (the room's id is the only key).
-- The files follow the rows: `/files/{kind}/{name}` checks the owner for
-  `marbles` and `tiles` and serves the rest open. A route that hands out a
-  seller's photo without the check is a leak.
+  seller, not a visitor. The admin sees every seller's. `Marble.owner_id` says whose
+  a product is, and it is never empty. The session is a cookie (`mv_auth`), so the
+  browser never asserts who it is.
+- **Nobody but the sellers and the admin uses the app** (the owner's decision,
+  `docs/superpowers/specs/2026-12-15-database-design.md`): there is no anonymous
+  customer, no customer's own tile, no share link, no saved-tile library and no
+  history log. Do not build for a visitor without an account: every route but
+  signup, login, logout and health needs a session.
+- **A room is its uploader's** (`Room.owner_id`, never empty): every route that takes
+  a room's id looks it up with `scanning.own_room(room_id, user)`, which answers 404
+  for somebody else's room (`auth.can_see_room`: the owner, or the admin).
+  `scanning.find_room` is the lookup without the check, for the admin's routes and
+  the scripts only. Known, left: compose draws the split-part tiles stored in the
+  scan (`drawing.parts`) without an owner check of each tile (the room's is checked).
+- The files follow the rows: `/files/{kind}/{name}` gives a file only to its owner
+  and the admin (`api/files.py`). A render is written to `renders/<room id>/`, so
+  its owner is the room's. A route that hands out a file without the check is a leak.
+- **No proxy may keep an answer** (`main._no_cache_on_the_way`): `/files` is `private, no-cache`
+  (the browser asks again, `get_file` answers 304 when its copy is still good), `/api` is
+  `no-store`. Cloudflare keeps every `.jpg` / `.png` without it and would give a seller's photo
+  to anybody.
+- **A preset is a room** (`Room.preset`: `none` / `seller` / `shared`, `preset_name`). A
+  seller marks their own room (`POST /api/rooms/{id}/preset`); the admin makes a shared one
+  from any room, as a copy of the admin's own (`POST /api/admin/rooms/{id}/preset`).
+  **Picking a preset never opens the preset**: `/api/presets/{id}/open` answers with a copy
+  (`presets.copy_room`: photo, scan with its lighting map, depth points, the models' first
+  scan; `Room.copied_from`), so one person's fixes are not there for the next. Only its owner
+  reaches a preset as a room; a shared preset's photo is the one file of it every seller gets
+  (`api/files.py`). A preset keeps its depth points and lighting map everywhere (the bucket,
+  the clean-up): starting from it must need no model.
+- **What is kept of every room, for the admin only** (`services/room_record.py`, called by
+  the compose endpoint, never failing it): `tileuse`, one row the first time a tile is laid
+  on a surface of a room (a change of joints or direction is the same tile; the tiles of a
+  split's parts are not recorded), and `Room.last_render`, the last finished picture - the
+  room's earlier renders and the editor's previews go once they are `GRACE_S` (120 s) old.
+  `compose.draw` is the drawing alone (the scripts call it: nothing written, nothing
+  recorded); the `compose` endpoint draws, saves and records. A seller has no list of rooms.
+- **One room is scanned at a time on this GPU** (`services/scan_queue.py`: `turn`, `ahead`): the upload's
+  three model steps run inside one turn, in arrival order, and so does `scanning.remake`. The
+  browser sends a `ticket` with the upload and asks `/api/scan-queue/{ticket}` how many are
+  ahead. The line is this process's own: more than one worker needs a shared one.
+- **The models may be elsewhere** (`MARBLE_GPU=workers`; `here` is the default). Whoever needs a model
+  in a request asks `services/gpu.py` (`gpu.segmenter()`, `scanning.scan_upload`, `scanning.remake`),
+  never `get_segmenter()` / `get_estimator()` itself: an endpoint that does would load the model into the
+  web process. `gpu.work_on_room` / `WorkerSegmenter` put a job on `services/job_board.py` (two lanes,
+  `scan` and `clicks`; a worker silent for `LEASE_S` loses its job to the next; this process's own, so one
+  web process) and wait; `app/worker.py` (its own program: no database, its files removed after each job)
+  takes it through `api/workers.py` (the key `MARBLE_WORKER_KEY`, not a session) and answers with one zip
+  (`services/wire.py`; raise `wire.VERSION` when a job or an answer changes shape). **A worker's answer is
+  untrusted** (a rented machine): `gpu._checked` lets through only a scan's own file names, the photo's
+  size, and surface ids that are plain names. No worker: 503 with a sentence, the loop tools fall back to
+  GrabCut, and a slim room is drawn without its points. The worker gets the saved JPEG, not the
+  decoded upload, so a scan can differ from a local one by a pixel. The scripts use the local models.
+- **A slim room** (`Room.files`: `full` / `slim`; `room_files.slim`, `scripts/slim_rooms.py`)
+  has given up its depth points, its lighting map and every render but the last.
+  `scanning.find_room` makes them again (`remake`, then `room_files.mark_full`) the first
+  time anything asks for the room; without the models it stays slim and is drawn without them.
+- **The database holds its own links**: `marble.owner_id`, `room.owner_id` and
+  `authsession.user_id` are foreign keys to `user.id`. A test that makes a product, a
+  room or a session by hand makes its user first.
 - The training corpus is the sellers' own declarations: the size, the finish
   and the sections they set, plus the photo's own `source_px_per_mm`. It is
   captured as the sellers work (`seller_training.py`), never fails a request,
@@ -713,11 +795,13 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   was no answer, and a 401 outside `/api/auth/*` signs the page out through `AuthProvider`).
   No page may pass 500 lines. Where this file says a page "keeps" a state (`RoomView` keeps
   its room), the state is in that page's hook: the page is still what stays mounted.
-- Customer flow: `Catalogue` (the customer's own tiles) → `RoomView` (upload,
+- **Signed out, every address is the sign-in page** (`App.tsx`: `if (!user)`): nothing but
+  `/api/auth/me` is asked for a visitor, and `useLinks` follows a room or tile link only
+  once somebody is signed in (so a link opened signed out opens after the sign-in).
+- The room flow (the page id is still `"customer"` in `lib/shell.ts`): `Catalogue` (the
+  signed-in person's own products; an empty tab links to `#seller`) → `RoomView` (upload,
   scan, compose, chips, `AdjustPanel`) → "Fix a surface" opens `Visualize` with a
-  surface to replace; its result goes back through `/scan/surfaces`. A
-  customer's tile belongs to their session - the `mv_customer` cookie, not an id
-  the browser sends.
+  surface to replace; its result goes back through `/scan/surfaces`.
   "Fix a surface" goes straight to the floor (there is only ever one). For walls and
   countertops it **always asks** (the chooser, also with a single wall): a surface's chip
   redraws it, "Add a missing wall" appends one, the cross beside a chip removes it after
@@ -739,12 +823,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   known) wiped the reason and left an empty page. The notice lasts until the address changes or a
   tile is picked. A room link the admin opens with no product of their own takes one of the
   sellers' (`useLinks`: the admin page's *Open*; `roomLinkNotice.test.tsx`).
-- **Deleting**: the cross (`components/DeleteCross.tsx`) in a card's corner or at a history line's
-  end, always after `window.confirm`. The admin's page: a room (`DELETE /api/admin/rooms/{id}`:
+- **Deleting**: the cross (`components/DeleteCross.tsx`) in a card's corner, always after
+  `window.confirm`. The admin's page: a room (`DELETE /api/admin/rooms/{id}`:
   photo, depth points, scan, its selections and its fine-tuning log; the benchmark keeps its own
-  copy; renders stay), a product, a saved photo, a history line. The seller's page: their own
-  product (*Delete*), saved tile (*Forget*) and history line (`DELETE /api/seller/history/{id}`:
-  the line only, never the photo or the corpus; somebody else's answers 404).
+  copy) and a product. The seller's page: their own product (*Delete*).
 - **Shortcuts** (`keys.ts`): `undoRedoKey` reads Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (Cmd on a Mac) for
   the editor and the split editor; `isTyping` leaves the keys to a field that takes text only - a
   checkbox or a slider keeps the focus after a click, and stopping for any `<input>` made Ctrl+Z
@@ -759,34 +841,28 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   clamped) plus the five profiles. `RoomView` sends them as optional `ComposeLayer`
   overrides and keeps them in the room link; the catalogue product remains the
   permanent default.
-- Seller flow (`SellerConsole`, at `#seller`): one form for four jobs - a new tile
-  (*Add to catalog* / *Save to my tiles*), a saved tile being edited, a saved tile
-  being published (its details come up first, so the same slab can go out in another
-  size), and a product of the catalogue being changed (*Edit* on its card). The
-  library is the seller's own list; publishing copies the photo, so the saved tile
-  and the catalogue product are independent. The *Section* filter (All / Floor /
-  Wall / Countertop) filters both lists; a tile in more than one section is listed
-  under each. The *History* panel (the same page) lists what the seller changed on
-  its photos, and the *Your account* panel holds the profile and the password.
+- Seller flow (`SellerConsole`, at `#seller`): one list, the seller's products, and one
+  form for two jobs - a new tile (*Add to catalog*) and a product being changed (*Edit*
+  on its card, then *Save changes* / *Cancel*). The *Section* filter (All / Floor /
+  Wall / Countertop) filters the list; a tile in more than one section is listed
+  under each. The *Your account* panel holds the profile and the password.
   *See it in a room* on a catalogue card links `#tile=<id>`, which the App opens in
   the room view (`restore.ts`'s `tileLink` / `parseTileLink`) - it works for the
   seller, who may see their own product.
 - The admin's page (`Admin`, at `#admin`): every seller (with what they uploaded,
   and a button to deactivate them or make them an admin), every room (`/api/admin/rooms`:
   surfaces fixed by hand, fixes logged, in the benchmark or not; *Open* links `#room=<id>`,
-  where the admin's `BenchmarkButton` is), every product and every
-  saved photo with whose it is, every edit any seller made, and the training
-  corpus's summary. The rooms load on their own (a failure there does not empty the
+  where the admin's `BenchmarkButton` is), every product with whose it is, and the
+  training corpus's summary. The rooms load on their own (a failure there does not empty the
   page). `BenchmarkButton` (RoomView, admin only) asks the status again whenever the
   room's scan changes.
 - The top bar (`components/TopBar.tsx`) has *Sign out* on every page while signed in;
-  it goes back to the customer page.
+  signed out it is the app's name alone (the page under it is the sign-in page).
   The form shows the slab's edge (thickness, overhang, edge profile) only when
   the tile is offered for **countertop**; thickness and overhang are numeric
   steppers (direct entry preserves fractional millimetres) with common presets,
   and `EdgeProfilePreview` shows the schematic cross-section. The fields travel
-  with the product and with a saved tile, and
-  publishing copies them. New products default to a square edge; existing rows
+  with the product. New products default to a square edge; existing rows
   keep their profile. The editor's render request carries the `surface` it drew,
   because only a countertop has a slab's face.
 - Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
@@ -809,8 +885,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - **Requests time out** (`api/client.ts`): 60 s, or 180 s for a FormData upload, then a plain
   sentence. Photos are read by `lib/image.ts` (createImageBitmap, else `<img>` + canvas; a
   seller's photo over 4096 px is sent as an upright 4096 px JPEG, `shrinkForUpload`).
-- Signing in or out resets the customer side (shell action `signedInChanged`): a phone handed
-  from the seller to a customer shows none of the seller's room or tiles.
+- Signing in or out resets the room view (shell action `signedInChanged`): the next
+  person to sign in on that phone sees none of the last one's room or tiles.
 - Fix mode starts from the scan outline (`/selection`) with the Add tool; each edit pushes a
   history entry (Undo pops it onto a redo stack, Redo / Ctrl+Y brings it back, a new edit empties
   it; `editHistory.ts`, client-side). The *Dot size* slider (`dotScale`, 30-150 %, remembered in
@@ -849,13 +925,35 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   admin, an anonymous visitor - each a client of its own, so each has its own
   cookies (that is what makes the isolation tests mean something).
   `tests/conftest.py` lifts the rate limits and lowers the password rounds.
+- **A test that uses the database asks for the `database` fixture** (`conftest.py`): an
+  empty schema of its own in `MARBLE_TEST_DATABASE_URL`, dropped when the test ends,
+  with `MARBLE_DATABASE_URL` pointing into it (also for a process the test starts).
+  `conftest.py` takes the developer's own `MARBLE_DATABASE_URL` out of the environment
+  before any test runs, so without the fixture there is no database at all
+  (`RuntimeError: MARBLE_DATABASE_URL is not set`). `test_database.py` has the address,
+  the revisions against the models, the server's start, and what the second revision
+  does to a database of before (the dropped tables and the visitor's rows go).
+  `test_bucket.py` (the store, a product's photo mirrored and fetched back) and
+  `test_room_files.py` (a room pushed, pulled, forgotten; through the app) use the `bucket`
+  fixture: S3's protocol answered in memory (`moto`); `conftest.py` takes every `MARBLE_S3_*`
+  of the developer away. `test_presets.py` (a seller's and a shared preset, the copy, the
+  tiles recorded once, the last picture, the admin's rows), `test_scan_queue.py` (the line,
+  with threads) and `test_many_rooms.py` (an upload that waits and is told how many are
+  ahead, the paged list, a slim room and the clean-up command).
+- **Do not change the revisions under a running test suite**: Alembic reads
+  `backend/migrations` from the disk every time an engine is made, so a run that started
+  before a new revision was written fails every insert the old models make.
 - `tests/test_tenancy.py` is the isolation matrix: two sellers, every endpoint
   and every photo in both directions, plus a guard that walks the OpenAPI paths
-  and fails if a `/api/seller/*` or `/api/admin/*` route answers an anonymous
-  caller with anything but 401/403. `scripts/audit_isolation.py` does the same
+  and fails if any route but signup, login, logout and health answers an anonymous
+  caller with anything but 401/403; and a room walked the same way (another seller
+  gets 404 on every route that takes its id). `scripts/audit_isolation.py` does the same
   over real HTTP. `test_auth.py`, `test_files.py`, `test_seller_training.py`,
   `test_create_admin.py` and `test_env_file.py` cover the accounts, the file
-  chokepoint, the corpus, the admin bootstrap and the settings file.
+  chokepoint, the corpus, the admin bootstrap and the settings file; `test_backup.py`
+  the backup (it needs Postgres' own `pg_dump` / `pg_restore`). `test_job_board.py` (the jobs, with a
+  clock of its own, and the zip) and `test_workers.py` (the real worker loop in threads against the app:
+  an upload, a click, a worker that vanishes, no worker, the key, answers that are no scan).
 - `tests/synthetic.py`: `make_room()` (older flat scene, matches
   `samples/rooms/synthetic_room.jpg`) and `Scene` (ray-cast room with pitch, roll,
   yaw, focal, camera height, tiled floor + wall, true 3D points, optional cast `shadow`
@@ -870,7 +968,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   labels and points. `objects.refine_objects` takes the refiner as an argument
   (tests pass `ClassicRefiner` or a fake SAM).
 - Timing / real-photo check: `backend/scripts/bench_scan.py` against a server on a
-  spare port (e.g. 8010, `MARBLE_STORAGE` pointed elsewhere) with its log in a file;
+  spare port (e.g. 8010, `MARBLE_STORAGE` and `MARBLE_DATABASE_URL` pointed elsewhere)
+  with its log in a file;
   results under `storage/bench/`. `scripts/make_scenes.py` renders
   `samples/rooms/scene_*.jpg` (synthetic, not real photos).
 - `test_lasso.py` (loop edits on `Scene`s; fake SAMs: `_BoxSam` box prompts,
@@ -908,8 +1007,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `frontend/src/__tests__/surfaceGroups.test.ts` and `cladCheckbox.test.tsx`, `fixChooser.test.tsx` (one wall: fix / add / remove; the floor goes straight in);
   `staleViews.test.tsx` (a second room link opens the second room; the catalogue follows who is
   signed in), `adminDelete.test.tsx` (the crosses ask first), `keys.test.ts`; the delete endpoints
-  in `test_benchmark.py` (a room: admin only, everything made from it goes) and `test_tenancy.py`
-  (a history line: its seller or the admin only).
+  in `test_benchmark.py` (a room: admin only, everything made from it goes).
 - `test_band.py` (the rim re-toned: the rim takes the tile's tone and keeps the room's light, nothing
   to do returns the image itself, an unlaid worktop keeps its photo, a thin object between a laid
   and a bare wall, a light tile on a dark and on a black wall, tile laid over an object (all or
@@ -943,8 +1041,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - The split editor's Undo / Redo / line dragging has no unit tests; check it in
   headless Edge (draw, drag an end past the other, Ctrl+Z / Ctrl+Y). The frontend
   has vitest (`frontend/src/__tests__/`) for the maths it reimplements and for the
-  seller page's library (`sellerConsole.test.tsx`: the requests it makes, nothing
-  else is mocked), the top bar (`app.test.tsx`, sign in / sign out) and the admin's
+  seller page's catalogue (`sellerConsole.test.tsx`: the requests it makes, nothing
+  else is mocked), the top bar and the sign-in page a signed-out visitor gets at every
+  address (`app.test.tsx`) and the admin's
   benchmark button (`benchmarkButton.test.tsx`); `backend/scripts/make_parity.py` writes the backend's own answers as
   fixtures (`frontend/src/__fixtures__/parity.json`), so `homography.ts` and `geometry.py`
   (and `partition.ts` and `partition.py`) cannot drift apart unnoticed.
@@ -959,7 +1058,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   the readable 422 (`detailMessage`) and the fallback page. `test_script_imports.py`
   reads every `scripts/*.py` (without running it) and fails when a script imports a name
   the app no longer has. `test_tenancy.py`'s session guard probes every method of every
-  seller and admin route and fails if it finds fewer than 21.
+  route but the four open ones and fails if it finds fewer than 33.
   `test_names.py` reads every module under `app/` with `symtable` and fails on a name no
   statement binds (there is no linter, and a moved helper would fail only when its line ran);
   in `app/api`, `app/services`, `errors.py` and `products.py` it also fails on an unused import
@@ -988,8 +1087,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - **`api/editor.py` has an endpoint named `render`** (`POST /api/render`), so the
   `render` *module* cannot be imported under that name: import the functions
   (`from .pipeline.render import edge_lighting, local_scale, render_surface`).
-- `backend/storage/` (database, uploads, renders, geometry cache) is gitignored dev
-  data; test runs add rooms there.
+- `backend/storage/` (uploads, renders, scans, geometry cache) is gitignored dev
+  data; test runs add rooms there. The rows are not in it: they are in Postgres, so
+  `MARBLE_STORAGE` alone no longer names a whole data set.
 - **The rate limits are per process.** The buckets live in the module, so with
   more than one worker each has its own; a deployment behind a load balancer
   needs a shared limiter (Redis) to make the limit mean what it says.
@@ -1000,6 +1100,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `LABEL_MODEL`, `SAM_MODEL`, `WORKTOPS`, `PROMOTE_COUNTERS`.
   Latched on first model load in a singleton (a failed load is never retried;
   restart): `GEOMETRY`, `LABELER`, `MOGE_PARK`, `MOGE_REVISION`, `DA3_RES`, and the intrinsic decomposer itself.
+  `DATABASE_URL` is read when the engine is made (the server's start) and kept: restart.
+  The bucket's `S3_*` are read per call.
 - **MoGe-2 loads a pinned commit** (`depth.DEFAULT_MOGE_REVISION`, the MIT release), never the
   repo's `main`: on 2026-12-11 the author emptied `Ruicheng/moge-2-vitl-normal` (moved to
   `microsoft/moge-2-vitl-normal`, CC BY-NC-SA 4.0, the same file) and `main` answered 404, so
@@ -1056,16 +1158,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   edge variants exist only for `kitchen`, `l-kitchen` and `portrait`). The harness clears only
   `SLAB_EDGE`, `GLOSS`, `SHADING_MODE`, `MIP`; scan-time flags can still move pixels.
 - The owner comes from the session, never the request (`owner_id` in a body is
-  ignored; `source` / `session_id` are derived server-side). Compose, `/api/render`
+  ignored). Compose, `/api/render`
   and the split editor may only use a product the caller may see.
 - The session cookie means `allow_origins` cannot be a wildcard. The admin deletes a room with what was made from it
-  (`DELETE /api/admin/rooms/{id}`); there is no cleanup path for renders.
+  (`DELETE /api/admin/rooms/{id}`, its renders too).
 - `export_training.py` copies customer room photos into datasets: treat retention and
   privacy explicitly. There is no `LICENSE` for the
   product code - see the README's model-licence section before a commercial deploy.
-- Diagnostic scripts write to the server's storage (`bench_scan.py` adds products,
-  `diagnose_top.py --rescan` replaces a scan): point `MARBLE_STORAGE` elsewhere
-  when that matters.
+- Diagnostic scripts write to the server's database and storage (`bench_scan.py` adds
+  products, `diagnose_top.py --rescan` replaces a scan): point `MARBLE_DATABASE_URL`
+  and `MARBLE_STORAGE` elsewhere when that matters.
 - First MoGe-2 use downloads ~1.3 GB of weights and takes ~90 s to load; OneFormer
   Swin-L ~0.9 GB, SAM 2.1 small ~180 MB. Transformers logs a
   "LOAD REPORT" for OneFormer / Mask2Former (Swin `layernorm` MISSING): harmless, the

@@ -14,7 +14,8 @@ import { snapLine, type PartInfo, type SplitLine } from "../lib/partition";
 import { preloadImage } from "../lib/image";
 import { restoreLayers, roomLink, type StoredLayer } from "../lib/restore";
 import type { ScanPatch } from "../lib/shell";
-import { prepareRoomUpload } from "../lib/roomUpload";
+import { aheadWords, prepareRoomUpload } from "../lib/roomUpload";
+import { useQueuePlace } from "./useQueuePlace";
 
 interface Layer {
   product: Marble;
@@ -37,7 +38,7 @@ export interface Props {
   products: Marble[];
   initial: { product: Marble; kind: Kind };
   /** Reopen this room (from its link) instead of asking for a photo. */
-  restore?: { room: Room; layers: StoredLayer[]; skirting?: boolean; share?: string } | null;
+  restore?: { room: Room; layers: StoredLayer[]; skirting?: boolean } | null;
   onFix: (room: Room, surface: ScanSurface | undefined, kind: Kind) => void;
   /** A scan changed by the manual editor; applied to the current room. */
   scanPatch?: ScanPatch | null;
@@ -75,6 +76,10 @@ export function useRoomView(props: Props) {
   const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
   const [room, setRoom] = useState<Room | null>(restore?.room ?? null);
   const [scanning, setScanning] = useState(false);
+  // The upload's ticket while it is in flight: the server scans one room at a time, and
+  // says how many are ahead of this one.
+  const [ticket, setTicket] = useState<string | null>(null);
+  const ahead = useQueuePlace(ticket);
   // The photo is being decoded and shrunk in the browser (a 12-50 MP photo takes a moment
   // on a phone): said at once, so the tap is seen to have done something.
   const [preparing, setPreparing] = useState(false);
@@ -218,8 +223,7 @@ export function useRoomView(props: Props) {
         const l = layers[k];
         return l ? [{ k, p: l.product.id, t: l.target, l: l.look, e: l.edge }] : [];
       });
-      // a shared room keeps its share token in the address: a link copied from there still opens it
-      const link = roomLink(room.id, kind, stored, skirting, restore?.room.id === room.id ? restore.share : undefined);
+      const link = roomLink(room.id, kind, stored, skirting);
       // The seller's own page and the admin's are separate: do not steal their hash.
       if (here !== link && !here.startsWith("#seller") && !here.startsWith("#admin")) {
         window.history.replaceState(null, "", link);
@@ -305,14 +309,35 @@ export function useRoomView(props: Props) {
       setResult(null);
       setSkirting(true); // a new room starts with the skirting on
       setScanning(true);
+      setTicket(prepared.ticket);
       const created = await api.createRoom(form);
       if (seq === photoSeq.current) setRoom(created);
     } catch (e) {
       if (seq === photoSeq.current) setError(`We couldn't use this photo: ${(e as Error).message}`);
     } finally {
-      if (seq === photoSeq.current) setScanning(false);
+      if (seq === photoSeq.current) {
+        setScanning(false);
+        setTicket(null);
+      }
     }
   }
+
+  /** A room that is there already (a preset's copy): shown as a fresh upload would be. */
+  const openRoom = useCallback((opened: Room) => {
+    photoSeq.current++;
+    setError(null);
+    setComposeError(null);
+    setPhoto(opened.image_url);
+    setRoom(opened);
+    setResult(null);
+    setSkirting(true);
+    setScanning(false);
+    setPreparing(false);
+    setTicket(null);
+  }, []);
+
+  /** The open room was saved as a preset, renamed, or taken off the presets. */
+  const setRoomPreset = useCallback((preset: Room["preset"]) => setRoom((r) => (r ? { ...r, preset } : r)), []);
 
   function startOver() {
     photoSeq.current++;
@@ -324,6 +349,7 @@ export function useRoomView(props: Props) {
     setComposeError(null);
     setScanning(false);
     setPreparing(false);
+    setTicket(null);
   }
 
   function pickProduct(p: Marble) {
@@ -497,7 +523,9 @@ export function useRoomView(props: Props) {
   const status = preparing
     ? "Preparing your photo…"
     : scanning
-      ? "Scanning your room… about 15 seconds"
+      ? aheadWords(ahead)
+        ? `Waiting for the scanner… ${aheadWords(ahead)}`
+        : "Scanning your room… about 15 seconds"
       : composing && !result
         ? "Laying your tiles…"
         : null;
@@ -528,6 +556,7 @@ export function useRoomView(props: Props) {
     mustChooseFix,
     onParts,
     onPhoto,
+    openRoom,
     partInfo,
     partTileName,
     photo,
@@ -552,6 +581,7 @@ export function useRoomView(props: Props) {
     setChoosingFix,
     setKind,
     setPartTile,
+    setRoomPreset,
     setSelectedPart,
     setSkirting,
     setSplitting,

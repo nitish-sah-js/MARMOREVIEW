@@ -23,7 +23,7 @@ describe("pageOf", () => {
     expect(pageOf("")).toBe("customer");
   });
 
-  it("takes a room link or a tile link for the customer page", () => {
+  it("takes a room link or a tile link for the room view's page", () => {
     expect(pageOf("#room=abc&kind=floor")).toBe("customer");
     expect(pageOf("#tile=m1")).toBe("customer");
   });
@@ -31,7 +31,7 @@ describe("pageOf", () => {
 
 describe("the app's state", () => {
   it("starts on the catalogue of the page the address names", () => {
-    expect(start).toMatchObject({ page: "customer", browsing: true, picked: null, fixing: null, restore: null, ownTile: false });
+    expect(start).toMatchObject({ page: "customer", browsing: true, picked: null, fixing: null, restore: null });
     expect(initialShell("#seller").page).toBe("seller");
   });
 
@@ -59,20 +59,19 @@ describe("the app's state", () => {
     const first = shellReducer(start, { type: "restore", room: room("r1"), layers: [], product: tile, kind: "floor" });
     expect(first.restore).toMatchObject({ n: 1 });
     expect(first.restore?.room.id).toBe("r1");
-    const withEditor = shellReducer({ ...first, ownTile: true }, { type: "fix", room: room("r1"), kind: "floor" });
+    const withEditor = shellReducer(first, { type: "fix", room: room("r1"), kind: "floor" });
     const second = shellReducer(withEditor, { type: "restore", room: room("r2"), layers: [], product: tile, kind: "wall" });
     expect(second.restore).toMatchObject({ n: 2 });
     expect(second.restore?.room.id).toBe("r2");
     // an editor open on the room shown before belongs to that room
     expect(second.fixing).toBeNull();
-    expect(second.ownTile).toBe(false);
     expect(second.picked).toEqual({ product: tile, kind: "wall" });
     expect(second.browsing).toBe(false);
   });
 
   it("opens a tile from its link in the room view", () => {
-    const opened = shellReducer({ ...start, ownTile: true }, { type: "openTile", product: tile, kind: "wall" });
-    expect(opened).toMatchObject({ picked: { product: tile, kind: "wall" }, browsing: false, ownTile: false, fixing: null });
+    const opened = shellReducer(start, { type: "openTile", product: tile, kind: "wall" });
+    expect(opened).toMatchObject({ picked: { product: tile, kind: "wall" }, browsing: false, fixing: null });
   });
 
   it("hands the editor's result to the room view, numbered, and closes the editor", () => {
@@ -124,9 +123,8 @@ describe("the app's state", () => {
     expect(shellReducer(open, { type: "roomDeleted", id: "r9" })).toBe(open);
   });
 
-  it("changes the page, the catalogue's tab and the own-tile form", () => {
+  it("changes the page and the catalogue's tab", () => {
     expect(shellReducer(start, { type: "page", page: "admin" }).page).toBe("admin");
     expect(shellReducer(start, { type: "catalogueKind", kind: "wall" }).catalogueKind).toBe("wall");
-    expect(shellReducer(start, { type: "ownTile", open: true }).ownTile).toBe(true);
   });
 });

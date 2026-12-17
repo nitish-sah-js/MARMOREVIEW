@@ -16,7 +16,7 @@ const ROOM = "aaaaaaaaaaaaaaaa";
 
 const tile = {
   id: "cccccccccccccccc", name: "Aqua", image_url: "/files/marbles/c.jpg", width_mm: 600, height_mm: 600,
-  finish: "polished", surfaces: ["floor", "wall"], source: "seller", owner_id: "u1", thickness_mm: 20, overhang_mm: 20,
+  finish: "polished", surfaces: ["floor", "wall"], owner_id: "u1", thickness_mm: 20, overhang_mm: 20,
   edge_profile: "square",
 } as unknown as Marble;
 

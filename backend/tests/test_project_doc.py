@@ -100,7 +100,11 @@ def test_the_folder_map_names_nothing_git_ignores():
     would make this page's own test fail on a fresh clone."""
     if shutil.which("git") is None or not (ROOT / ".git").exists():
         pytest.skip("not a git checkout")
-    done = subprocess.run(["git", "check-ignore", *_folder_map()], cwd=ROOT, capture_output=True, text=True)
+    # Asked without the trailing slash: on a checkout with Windows line ends, the blank
+    # line of `.gitignore` is an empty pattern, and it matches any path that ends in one
+    # (so every folder git does not track yet, like one added a minute ago).
+    paths = [p.rstrip("/") for p in _folder_map()]
+    done = subprocess.run(["git", "check-ignore", *paths], cwd=ROOT, capture_output=True, text=True)
     assert done.stdout.split() == [], "the folder map names paths git ignores"
 
 

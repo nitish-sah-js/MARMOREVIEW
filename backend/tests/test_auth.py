@@ -7,12 +7,11 @@ from .people import PASSWORD
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, database):
     monkeypatch.setenv("MARBLE_PBKDF2_ROUNDS", "10000")
-    from app import models, storage
+    from app import storage
 
     monkeypatch.setattr(storage, "ROOT", tmp_path)
-    monkeypatch.setattr(models, "_engine", None)
     from fastapi.testclient import TestClient
 
     from app.main import app
@@ -138,3 +137,25 @@ def test_a_deactivated_account_cannot_sign_in(client):
     other = anonymous(app)
     r = other.post("/api/auth/login", json={"email": "a@example.com", "password": PASSWORD})
     assert r.status_code == 401
+
+
+def test_a_session_ends_when_its_time_is_up(client):
+    """An expired session is no session; one with time left is found."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlmodel import select
+
+    from app import auth, models
+
+    with models.session() as s:
+        s.add(models.User(id="someone", email="someone@example.com", password_hash="x"))
+        s.commit()
+    token = auth.create_session("someone")
+    assert auth.find_session(token) is not None
+
+    with models.session() as s:
+        row = s.exec(select(models.AuthSession)).one()
+        row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        s.add(row)
+        s.commit()
+    assert auth.find_session(token) is None

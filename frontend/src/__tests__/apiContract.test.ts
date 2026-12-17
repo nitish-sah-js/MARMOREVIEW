@@ -42,30 +42,27 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   updateMarble: [ID, { name: "A" }],
   replaceMarblePhoto: [ID, file],
   deleteMarble: [ID],
-  listSavedTiles: [],
-  createSavedTile: [new FormData()],
-  updateSavedTile: [ID, { name: "A" }],
-  replaceSavedTilePhoto: [ID, file],
-  deleteSavedTile: [ID],
-  publishSavedTile: [ID, { name: "A" }],
-  listSellerHistory: [],
-  deleteHistory: [ID],
   detectTile: [file],
   previewTile: [file, [[0, 0], [1, 0], [1, 1], [0, 1]], 2],
   listSellers: [],
   updateSeller: [ID, { is_active: false }],
   resetSellerPassword: [ID, "p"],
   listAllMarbles: ["seller-1"],
-  listAllTiles: ["seller-1"],
-  listAllHistory: ["seller-1"],
   adminTraining: [],
-  adminRooms: [],
+  adminRooms: [50],
+  sharePreset: [ID, "Showroom"],
+  tileUse: [],
   benchmarkStatus: [ID],
   benchmarkAdd: [ID],
   deleteRoom: [ID],
   benchmarkRemove: [ID],
   createRoom: [new FormData()],
   getRoom: [ID],
+  queuePlace: [ID],
+  listPresets: [],
+  openPreset: [ID],
+  savePreset: [ID, "Kitchen"],
+  removePreset: [ID],
   addSurface: [ID, { kind: "wall", mask_id: "m", quad, quad_width_mm: 1000 }],
   removeSurface: [ID, ID],
   saveSplits: [ID, ID, [], {}],
@@ -74,9 +71,6 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   segmentLoop: [ID, { polygon: quad, mode: "redraw", surface: "floor" }],
   segmentEdge: [ID, { line: [0, 0, 10, 10], base_mask_id: "m", surface: "floor" }],
   surfaceSelection: [ID, ID],
-  createShare: [ID, [ID]],
-  openShare: ["token"],
-  sharedProducts: [ID],
   render: [
     {
       room_id: "r",
@@ -92,8 +86,14 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   ],
 };
 
-/** Routes the browser does not call: the scripts and the tests use them. */
-const NOT_CALLED_BY_THE_BROWSER = ["GET /api/health", "GET /api/rooms/{X}/scan", "GET /api/seller/tiles/{X}"];
+/** Routes the browser does not call: the scripts and the tests use them, and the GPU workers. */
+const NOT_CALLED_BY_THE_BROWSER = [
+  "GET /api/health",
+  "GET /api/rooms/{X}/scan",
+  "POST /api/workers/jobs/{X}/alive",
+  "POST /api/workers/jobs/{X}/done",
+  "POST /api/workers/next",
+];
 
 let sent: string[] = [];
 

@@ -6,17 +6,18 @@ on the stored scan, under `scan.room_lock`.
 from __future__ import annotations
 
 import logging
+import re
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from .. import auth, schemas, storage, training
 from ..models import Room, session, User
 from ..pipeline import countertop, coverage, geometry, labels, layout, partition, roomscale, scan, slab_edge
 from ..products import PRODUCT_SURFACE
-from ..services import cladding, drawing, geometry_cache, scaling, scanning, selections
+from ..services import cladding, drawing, geometry_cache, room_files, scaling, scanning, selections
 
 log = logging.getLogger("marble")
 router = APIRouter()
@@ -24,13 +25,21 @@ router = APIRouter()
 
 @router.post("/api/rooms")
 async def create_room(image: UploadFile = File(...),
-                      exif_head: UploadFile | None = File(None)):
-    """A room photo, its scan and its lighting.
+                      exif_head: UploadFile | None = File(None),
+                      ticket: str | None = Form(None),
+                      user: User = Depends(auth.require_user)):
+    """A room photo, its scan and its lighting. The room is the caller's own.
+
+    The scan waits its turn at the GPU (`scanning.scan_upload`). `ticket` is a token
+    the browser makes up: while the upload waits, `/api/scan-queue/{ticket}` says how
+    many rooms are ahead of it.
 
     `exif_head` is the first 64 KB of the original photo: the browser shrinks
     the photo before uploading it (which drops the EXIF block), and those bytes
     still carry the photo's focal length.
     """
+    if ticket is not None and not _TICKET.fullmatch(ticket):
+        raise HTTPException(422, "ticket: 8 to 64 letters, digits, - or _")
     data = await image.read()
     try:
         img = storage.decode_image(data, storage.MAX_ROOM_SIDE)
@@ -48,45 +57,57 @@ async def create_room(image: UploadFile = File(...),
         head_received = True
         exif_focal = scanning.exif_focal(await exif_head.read(), w, h)
     focal, source = (exif_focal, "exif") if exif_focal else (geometry.default_focal(w, h), "default")
-    geo = await run_in_threadpool(scanning.estimate_geometry, rid, img, exif_focal)
+    try:
+        geo, room_scan = await run_in_threadpool(scanning.scan_upload, rid, img, exif_focal, ticket or "")
+    except HTTPException:  # no worker took it: there is no room, so its photo is nobody's
+        storage.delete_file("rooms", fname)
+        raise
     if geo is not None and not exif_focal:
         focal, source = geo.focal_px, "moge"
-    room_scan = await run_in_threadpool(scanning.scan_room, rid, img, geo)
-    await run_in_threadpool(scanning.decompose_room, rid, img)
     log.info("room %s: focal %.0f px (%s), exif %s, moge %s, head %s", rid, focal, source,
              f"{exif_focal:.0f}" if exif_focal else "none",
              f"{geo.focal_px:.0f}" if geo is not None else "none",
              "yes" if head_received else "no")
-    room = Room(id=rid, image=fname, width=w, height=h, focal_px=focal, focal_source=source,
+    room = Room(id=rid, owner_id=user.id, image=fname, width=w, height=h, focal_px=focal, focal_source=source,
                 focal_exif_px=exif_focal, exif_head_received=head_received)
     with session() as s:
         s.add(room)
         s.commit()
-    return {"id": rid, "image_url": storage.url("rooms", fname), "width": w, "height": h,
-            "scan": scan.scan_block(room_scan)}
+        s.refresh(room)  # (read again while the session is open: the answer names it)
+    room_files.push_later(rid)  # with a bucket: its copy that outlives this disk
+    return scanning.room_block(room, user, room_scan)
+
+
+# What a browser's ticket looks like.
+_TICKET = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
+
+@router.get("/api/scan-queue/{ticket}")
+def queue_place(ticket: str, user: User = Depends(auth.require_user)):
+    """How many rooms are ahead of the upload that carries this ticket (0: it is being
+    scanned now; null: it is not in the line - not arrived yet, or done)."""
+    return {"ahead": scanning.ahead(ticket)}
 
 
 @router.get("/api/rooms/{room_id}")
-def get_room(room_id: str):
+def get_room(room_id: str, user: User = Depends(auth.require_user)):
     """A room as the upload returned it, with its current scan (splits and part tiles
-    included): the customer page reopens a room from its link."""
-    room = scanning.find_room(room_id)
-    return {"id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
-            "height": room.height, "scan": scan.scan_block(scan.load_scan(room_id))}
+    included): the room page reopens a room from its link."""
+    return scanning.room_block(scanning.own_room(room_id, user), user)
 
 
 @router.get("/api/rooms/{room_id}/scan")
-def get_scan(room_id: str):
-    scanning.find_room(room_id)
+def get_scan(room_id: str, user: User = Depends(auth.require_user)):
+    scanning.own_room(room_id, user)
     return scan.scan_block(scan.load_scan(room_id))
 
 
 @router.put("/api/rooms/{room_id}/scan/surfaces/{surface_id}/splits")
-def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: Request,
-               user: User | None = Depends(auth.current_user)):
+def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn,
+               user: User = Depends(auth.require_user)):
     """Split a scanned surface with straight lines into parts and choose each part's tile
     (`pipeline/partition.py`); an empty list of lines removes the split."""
-    room = scanning.find_room(room_id)
+    room = scanning.own_room(room_id, user)
     for x1, y1, x2, y2 in body.lines:
         if not all(np.isfinite([x1, y1, x2, y2])) or np.hypot(x2 - x1, y2 - y1) < partition.MIN_LINE_PX:
             raise HTTPException(400, "a split line needs two different points")
@@ -96,7 +117,6 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
     for key in body.parts:
         if not partition.valid_key(key, len(body.lines)):
             raise HTTPException(400, f"part {key!r} does not match the {len(body.lines)} line(s)")
-    customer_sid, shared = auth.customer_session_id(request), auth.shared_marbles(request, room_id)
     with scan.room_lock(room_id):  # load-modify-save
         room_scan = scan.load_scan(room_id)
         surf = next((x for x in room_scan.surfaces if x.id == surface_id), None) if room_scan else None
@@ -107,24 +127,24 @@ def set_splits(room_id: str, surface_id: str, body: schemas.SplitsIn, request: R
         for key, marble_id in body.parts.items():
             if marble_id is None:
                 continue
-            # a part may only be tiled with a product the caller may see (a share of
-            # this room counts)
-            m = auth.owned_marble(user, marble_id, customer_sid, shared)
+            # a part may only be tiled with a product the caller may see
+            m = auth.owned_marble(user, marble_id)
             if PRODUCT_SURFACE[surf.kind] not in set(m.surfaces.split(",")):
                 raise HTTPException(400, f"{m.name} is not offered for {surf.label.lower()}")
         surf.splits = [list(map(float, ln)) for ln in body.lines]
         surf.parts = dict(body.parts) if body.lines else {}
         scan.save_scan(room_id, room_scan)
+    room_files.push_later(room_id)
     log.info("scan %s: %s split by %d line(s), %d part(s) set", room_id, surface_id, len(body.lines), len(surf.parts))
     return scan.scan_block(room_scan)
 
 
 @router.post("/api/rooms/{room_id}/scan/surfaces")
-def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
+def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn, user: User = Depends(auth.require_user)):
     """Add a hand-selected surface to the room scan, or replace one of the same kind.
 
     Works without an automatic scan too: the scan then holds just the hand-added surfaces."""
-    room = scanning.find_room(room_id)
+    room = scanning.own_room(room_id, user)
     if body.clad and body.kind != "wall":
         raise HTTPException(400, "only a wall can be saved as an object's faces")
     mask, plane = selections.mask_and_plane(room, body.mask_id, body.quad, body.quad_width_mm, body.quad_height_mm)
@@ -157,6 +177,7 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
             training.log_fix(room_id, room.image, body.kind, group, replaced, mask, body.quad,
                              real.width_mm, real.height_mm, origin=edits.origin, start=edits.start,
                              loops=edits.loops, added=edits.added, cut=edits.cut, scale=k)
+            room_files.push_later(room_id)
             log.info("scan %s: %s clad by hand as %d face(s)", room_id, group, len(clad.faces))
             return {**scan.scan_block(room_scan), "clad": {"group": group, "faces": len(clad.faces)}}
 
@@ -243,19 +264,20 @@ def add_scan_surface(room_id: str, body: schemas.ScanSurfaceIn):
                      mask, body.quad, real.width_mm, real.height_mm,
                      origin=edits.origin, start=edits.start, loops=edits.loops, added=edits.added, cut=edits.cut,
                      scale=k)
+    room_files.push_later(room_id)
     log.info("scan %s: %s %s by hand", room_id, "replaced" if index is not None else "added", sid)
     block = scan.scan_block(room_scan)
     return {**block, "clad": clad_note} if clad_note else block
 
 
 @router.delete("/api/rooms/{room_id}/scan/surfaces/{surface_id}")
-def remove_scan_surface(room_id: str, surface_id: str):
+def remove_scan_surface(room_id: str, surface_id: str, user: User = Depends(auth.require_user)):
     """Take a surface out of the room scan: one the scan should not have found, or two
     walls it found as one (removed, then drawn again one by one with "Add a missing wall").
 
     What was made together goes together: a clad object's faces, a countertop's front
     faces. The rest of the scan is left as it is."""
-    room = scanning.find_room(room_id)
+    room = scanning.own_room(room_id, user)
     with scan.room_lock(room_id):  # load-modify-save: concurrent edits must not lose one
         room_scan = scan.load_scan(room_id)
         surf = next((s for s in room_scan.surfaces if s.id == surface_id), None) if room_scan else None
@@ -275,5 +297,6 @@ def remove_scan_surface(room_id: str, surface_id: str):
         room_scan.surfaces[:] = [x for x in room_scan.surfaces if not goes(x)]
         scan.save_scan(room_id, room_scan)
     training.log_removed(room_id, room.image, surf.kind, removed)
+    room_files.push_later(room_id)
     log.info("scan %s: %s removed by hand (%d surface(s))", room_id, surface_id, len(removed))
     return scan.scan_block(room_scan)
