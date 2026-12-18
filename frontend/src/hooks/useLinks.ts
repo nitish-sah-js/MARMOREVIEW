@@ -46,11 +46,15 @@ export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>, 
           everySellers().then((all) => {
             const choice = pickRestore(all, link);
             for (const p of all) if (p.id === choice.product?.id || link.layers.some((l) => l.p === p.id)) add(p);
-            if (!open(choice)) setNotice("This room link needs a tile we can't see. Pick a tile and upload the photo again.");
+            if (!open(choice)) {
+              setNotice("This room link needs a tile we can't see. Pick a tile and upload the photo again.");
+              dispatch({ type: "tiles" });
+            }
           });
         },
         () => {
           setNotice("This room link no longer works. Pick a tile and upload the photo again.");
+          dispatch({ type: "tiles" });
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
         },
       );
@@ -71,7 +75,10 @@ export function useLinks(catalogue: Catalogue, dispatch: Dispatch<ShellAction>, 
             kind: kind && m.surfaces.includes(kind) ? kind : (m.surfaces[0] as Kind),
           });
         },
-        () => setNotice("That tile is not in the catalog any more."),
+        () => {
+          setNotice("That tile is not in the catalog any more.");
+          dispatch({ type: "tiles" });
+        },
       );
     },
     [add, dispatch, setNotice],

@@ -12,6 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SellerConsole } from "../pages/SellerConsole";
 
+/** The plus button opens the form for a tile in a drawer. */
+async function openForm() {
+  await userEvent.click(await screen.findByRole("button", { name: "Add a tile" }));
+}
+
 vi.mock("../lib/image", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/image")>()),
   downscaleImage: vi.fn(async (f: Blob) => f),
@@ -83,12 +88,16 @@ const photo = new File(["x"], "slab.jpg", { type: "image/jpeg" });
 describe("the seller's form on a phone", () => {
   it("is about tiles", async () => {
     render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Nero Marquina");
+    expect(screen.queryByRole("heading", { name: "Add a tile" })).toBeNull(); // the form is in a drawer, from the plus button
+    await openForm();
     expect(await screen.findByRole("heading", { name: "Add a tile" })).toBeInTheDocument();
   });
 
   it("keeps a size field empty while it is retyped (no 0, no 0600)", async () => {
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await screen.findByText("Nero Marquina");
     const width = screen.getByLabelText("Width (mm)") as HTMLInputElement;
     expect(width).toHaveAttribute("inputmode", "numeric");
@@ -111,6 +120,7 @@ describe("the seller's form on a phone", () => {
   it("offers the decimal keypad for the slab's thickness and overhang", async () => {
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await screen.findByText("Nero Marquina");
     await user.click(screen.getByRole("button", { name: "countertop" }));
     expect(screen.getByLabelText("Thickness (mm)")).toHaveAttribute("inputmode", "decimal");
@@ -120,6 +130,7 @@ describe("the seller's form on a phone", () => {
   it("says what a save did right under its button, and shows the new tile on request", async () => {
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await screen.findByText("Nero Marquina");
     await user.upload(screen.getByLabelText("Choose slab photo"), photo);
     await user.click(screen.getByRole("button", { name: "Add to catalog" }));
@@ -131,21 +142,14 @@ describe("the seller's form on a phone", () => {
     expect(document.activeElement?.id).toBe("catalog-card-m2");
   });
 
-  it("brings the form into view when a card's Edit is tapped", async () => {
+  it("opens the form in its drawer when a card's Edit is tapped", async () => {
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
     await screen.findByText("Nero Marquina");
     await user.click(screen.getByRole("button", { name: "Edit Nero Marquina" }));
     expect(screen.getByRole("heading", { name: "Edit the product" })).toBeInTheDocument();
-    expect(scrolled.some((el) => el.tagName === "FORM")).toBe(true);
-  });
-
-  it("keeps the account and its password fields folded away", async () => {
-    render(<SellerConsole onChange={() => {}} />);
-    await screen.findByText("Nero Marquina");
-    const account = screen.getByText("Your account").closest("details") as HTMLDetailsElement;
-    expect(account).not.toBeNull();
-    expect(account.open).toBe(false);
+    expect(screen.getByRole("dialog", { name: "Edit the product" })).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Nero Marquina")).toBeInTheDocument();
   });
 
   it("loads the cards' photos lazily", async () => {
@@ -161,6 +165,7 @@ describe("a tile found in a picked photo", () => {
     holdDetect = true;
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await screen.findByText("Nero Marquina");
     await user.upload(screen.getByLabelText("Choose slab photo"), photo);
     expect(await screen.findByText("Looking for the tile in the photo…")).toBeInTheDocument();
@@ -185,6 +190,7 @@ describe("a tile found in a picked photo", () => {
     holdDetect = true;
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await screen.findByText("Nero Marquina");
     await user.upload(screen.getByLabelText("Choose slab photo"), photo);
     await user.click(screen.getByLabelText("Name"));
@@ -199,6 +205,7 @@ describe("a tile found in a picked photo", () => {
     holdDetect = true;
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await screen.findByText("Nero Marquina");
     await user.upload(screen.getByLabelText("Choose slab photo"), photo);
     await waitFor(() => expect(answerDetect).not.toBeNull());

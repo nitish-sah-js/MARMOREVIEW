@@ -32,6 +32,10 @@ export interface Marble {
   width_mm: number;
   height_mm: number;
   finish: Finish;
+  /** what the seller says: one of `lib/colours.ts`, or "" for none */
+  colour: string;
+  /** the collection it belongs to ("" for none) */
+  collection: string;
   image_url: string;
   surfaces: Kind[];
   /** the seller (or the admin) it belongs to */
@@ -55,6 +59,8 @@ export interface TileDetails {
   width_mm?: number;
   height_mm?: number;
   finish?: Finish;
+  colour?: string;
+  collection?: string;
   surfaces?: string;
   thickness_mm?: number;
   overhang_mm?: number;
@@ -208,6 +214,9 @@ export interface User {
   role: "admin" | "seller";
   display_name: string;
   shop_name: string;
+  /** "+" and the digits, country code first; "" when not given */
+  phone: string;
+  phone_is_whatsapp: boolean;
   is_active: boolean;
   created_at: string;
   last_login_at: string | null;

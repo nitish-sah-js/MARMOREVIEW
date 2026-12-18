@@ -1,0 +1,57 @@
+/* The seller's page (pages/SellerConsole.tsx): filters on the left, the products, a plus button that
+   opens the form for a new tile in a drawer on the right, and the account in the bar's sandwich menu. */
+
+.shop { grid-template-columns: 260px minmax(0, 1fr); gap: 20px; }
+.shop-filters { position: sticky; top: calc(var(--bar-h) + 12px); max-height: calc(100svh - var(--bar-h) - 24px); overflow-y: auto; display: grid; gap: 8px; align-content: start; }
+.shop-filters h2 { margin: 0; font-size: 20px; }
+.shop-filters h3 { margin: 12px 0 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.shop-filters .hint { margin: 10px 0 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { border-radius: 999px; padding: 6px 14px; font-size: 14px; border: 1px solid var(--glass-border, var(--line)); }
+.chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+@media (hover: hover) { .chip:hover:not(.active) { border-color: var(--accent); color: var(--accent); } }
+
+.shop-main { min-width: 0; display: grid; gap: 14px; align-content: start; }
+.shop-head h1 { margin: 0; font-size: clamp(24px, 3vw, 32px); font-weight: 600; letter-spacing: -0.01em; }
+.shop-head .hint { margin: 4px 0 0; }
+.shop-search { display: flex; align-items: center; gap: 8px; max-width: 640px; margin: 14px 0 0; padding: 0 12px; color: var(--muted); border: 1px solid var(--glass-border, var(--line)); border-radius: 12px; background: var(--glass-field, var(--panel)); }
+.shop-search input { margin: 0; padding: 11px 0; border: 0; background: transparent; color: var(--text); outline: none; }
+.shop-search:focus-within { border-color: var(--accent); }
+.catalog-head { margin: 0 0 10px; font-size: 15px; }
+.shop-main .saved-note { margin: 0; }
+
+/* the plus button, always at the right of the screen */
+.fab { position: fixed; right: 24px; bottom: 24px; z-index: 30; display: grid; place-items: center; width: 58px; height: 58px; padding: 0; border-radius: 50%; border: 0; color: var(--accent-text); background: var(--accent); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3); cursor: pointer; transition: transform 0.15s ease, background-color 0.15s ease; }
+.fab svg { width: 28px; height: 28px; stroke-width: 2.2; }
+@media (hover: hover) { .fab:hover { background: var(--accent-hover); transform: scale(1.07); } }
+
+/* the form for a tile, in a drawer from the right */
+.drawer-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: flex-end; background: rgba(15, 12, 9, 0.45); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+.drawer { width: min(460px, 100%); height: 100%; overflow-y: auto; outline: none; background: var(--panel); border-left: 1px solid var(--glass-line, var(--line)); box-shadow: -18px 0 48px rgba(0, 0, 0, 0.3); animation: drawer-in 0.22s ease-out; }
+@keyframes drawer-in { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .drawer { animation: none; } }
+.drawer-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.drawer-head h2 { margin: 0; font-size: 20px; font-weight: 500; }
+.shop-form { padding: 14px 18px 28px; }
+.shop-form > h2 { display: none; }
+
+/* the account: the sandwich button at the bar's right end, and what opens from it */
+.account-menu { position: relative; }
+.account-pop { position: absolute; right: 0; top: calc(100% + 12px); z-index: 60; width: min(360px, 92vw); max-height: min(80vh, 680px); overflow-y: auto; padding: 16px; background: var(--panel); border: 1px solid var(--glass-border, var(--line)); border-radius: 14px; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.22); }
+.account-pop h2 { margin: 0 0 8px; font-size: 16px; }
+.topbar-showroom { display: inline-flex; align-items: center; gap: 8px; }
+.topbar-showroom svg { width: 16px; height: 16px; }
+
+@media (max-width: 900px) {
+  .shop { grid-template-columns: 1fr; gap: 14px; }
+  .shop-filters { position: static; max-height: none; }
+  .fab { right: 16px; bottom: 16px; }
+  .drawer { width: 100%; border-left: 0; }
+}
+
+/* a tile's colour in the form: round swatches, one chosen */
+.colour-picker { display: grid; gap: 6px; margin: 10px 0; }
+.colour-swatches { display: flex; flex-wrap: wrap; gap: 10px; }
+.colour-swatch { width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 1px solid var(--glass-border, var(--line)); }
+.colour-swatch[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--accent); }
+@media (hover: hover) { .colour-swatch:hover { transform: scale(1.1); } }

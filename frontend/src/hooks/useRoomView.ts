@@ -42,6 +42,8 @@ export interface Props {
   onFix: (room: Room, surface: ScanSurface | undefined, kind: Kind) => void;
   /** A scan changed by the manual editor; applied to the current room. */
   scanPatch?: ScanPatch | null;
+  /** A photo to start with (chosen on the home page): uploaded as if it had been picked here. */
+  start?: { file: File; n: number } | null;
 }
 
 export const TEXT: Record<Kind, { noun: string; all: string; subject: string; pick: string }> = {
@@ -71,7 +73,7 @@ export function productEdge(product: Marble): EdgeSettings {
 }
 
 export function useRoomView(props: Props) {
-  const { products, initial, scanPatch, restore } = props;
+  const { products, initial, scanPatch, restore, start } = props;
   const { user } = useAuth();
   const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
   const [room, setRoom] = useState<Room | null>(restore?.room ?? null);
@@ -322,6 +324,14 @@ export function useRoomView(props: Props) {
     }
   }
 
+  // A photo chosen on the home page: each start is uploaded once.
+  const startedN = useRef(0);
+  useEffect(() => {
+    if (!start || start.n === startedN.current) return;
+    startedN.current = start.n;
+    void onPhoto(start.file);
+  }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /** A room that is there already (a preset's copy): shown as a fresh upload would be. */
   const openRoom = useCallback((opened: Room) => {
     photoSeq.current++;
@@ -377,6 +387,12 @@ export function useRoomView(props: Props) {
       delete next[k];
       return next;
     });
+  }
+
+  /** Back to the room as it was photographed: every tile taken off (the splits and the fixes stay). */
+  function resetRoom() {
+    setLayers({});
+    setSkirting(true);
   }
 
   const active = layers[kind];
@@ -569,6 +585,7 @@ export function useRoomView(props: Props) {
     removeLayer,
     removeTarget,
     removing,
+    resetRoom,
     result,
     room,
     saveSplit,

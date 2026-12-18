@@ -52,7 +52,7 @@ describe("the room photo's wait", () => {
     vi.mocked(downscaleImage).mockImplementationOnce(() => new Promise<Blob>((r) => { shrunk = r; }));
     render(
       <AuthProvider>
-        <RoomView products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}} />
+        <RoomView onBack={() => undefined} onChangeRoom={() => undefined} products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}} />
       </AuthProvider>,
     );
     const upload = screen.getByText("Upload a photo").closest("label")!;
@@ -90,7 +90,7 @@ describe("the room photo's wait", () => {
     vi.stubGlobal("Image", LoadingImage);
     render(
       <AuthProvider>
-        <RoomView products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}} />
+        <RoomView onBack={() => undefined} onChangeRoom={() => undefined} products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}} />
       </AuthProvider>,
     );
     await userEvent.upload(screen.getByText("Upload a photo").closest("label")!.querySelector("input")!, photo());

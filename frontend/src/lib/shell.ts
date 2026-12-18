@@ -51,6 +51,11 @@ export interface Shell {
   picked: Picked | null;
   /** The catalogue is shown (the room view, if there is one, is hidden behind it). */
   browsing: boolean;
+  /** What "browsing" shows: the home page (`pages/Home.tsx`, the first screen) or the tiles. */
+  home: boolean;
+  /** A room photo to start the room view with (the person's own, or a demo room's); `n`
+   *  tells one start from the next. */
+  start: { file: File; n: number } | null;
   fixing: Fixing | null;
   scanPatch: ScanPatch | null;
   restore: Restored | null;
@@ -61,6 +66,13 @@ export type ShellAction =
   | { type: "catalogueKind"; kind: Kind }
   | { type: "pick"; product: Marble; kind: Kind }
   | { type: "browse" }
+  /** Back to the first screen. */
+  | { type: "home" }
+  /** "Pick a tile" was said (a link could not be opened): the tiles are shown instead of the first
+   *  screen; somebody already in a room is left in it. */
+  | { type: "tiles" }
+  /** A photo chosen on the home page: the room view starts with it, and with this tile. */
+  | { type: "startRoom"; file: File; product: Marble; kind: Kind }
   | { type: "fix"; room: Room; surface?: ScanSurface; kind: Kind }
   | { type: "fixCancel" }
   | { type: "fixDone"; scan: Scan; roomId: string; kind: Kind }
@@ -91,6 +103,8 @@ export function initialShell(hash: string): Shell {
     catalogueKind: "floor",
     picked: null,
     browsing: true,
+    home: true,
+    start: null,
     fixing: null,
     scanPatch: null,
     restore: null,
@@ -107,7 +121,19 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
       // an editor open on the pick before belongs to that pick
       return { ...state, fixing: null, picked: { product: action.product, kind: action.kind }, browsing: false };
     case "browse":
-      return { ...state, browsing: true };
+      return { ...state, browsing: true, home: false };
+    case "home":
+      return { ...state, browsing: true, home: true };
+    case "tiles":
+      return state.browsing && state.home ? { ...state, home: false } : state;
+    case "startRoom":
+      return {
+        ...state,
+        fixing: null,
+        picked: { product: action.product, kind: action.kind },
+        browsing: false,
+        start: { file: action.file, n: (state.start?.n ?? 0) + 1 },
+      };
     case "fix":
       return { ...state, fixing: { room: action.room, surface: action.surface, kind: action.kind } };
     case "fixCancel":
@@ -154,7 +180,7 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
       return {
         ...state,
         fixing: fixingIt ? null : state.fixing,
-        ...(showingIt ? { restore: null, picked: null, browsing: true } : {}),
+        ...(showingIt ? { restore: null, picked: null, browsing: true, home: true } : {}),
       };
     }
     case "signedInChanged":

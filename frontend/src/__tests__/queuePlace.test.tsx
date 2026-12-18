@@ -66,7 +66,7 @@ afterEach(() => {
 async function upload() {
   render(
     <AuthProvider>
-      <RoomView products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}} />
+      <RoomView onBack={() => undefined} onChangeRoom={() => undefined} products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}} />
     </AuthProvider>,
   );
   const input = screen.getByText("Upload a photo").closest("label")!.querySelector("input")!;

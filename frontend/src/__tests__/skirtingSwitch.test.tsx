@@ -115,9 +115,10 @@ async function go(hash: string) {
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
-async function openAdjust() {
-  const summary = await screen.findByText("Adjust wall tiles");
-  if (!summary.closest("details")?.open) await userEvent.click(summary);
+/** The Menu holds the laying options (it closes when something outside it is clicked): open it, and find `heading` in it. */
+async function openAdjust(heading = "Adjust wall tiles") {
+  if (!screen.queryByRole("region", { name: "Menu" })) await userEvent.click(await screen.findByRole("button", { name: "Menu" }));
+  await screen.findByText(heading);
 }
 
 /** The compose number `n` (1-based) has been asked, answered and drawn: nothing is "Updating…" any more. */
@@ -131,7 +132,7 @@ async function settledAfter(n: number) {
 
 const photo = () => new File(["x"], "room.jpg", { type: "image/jpeg" });
 const fileInput = (text: string) =>
-  screen.getByText(text).querySelector<HTMLInputElement>("input[type=file]")!;
+  screen.getByText(text).closest("label")!.querySelector<HTMLInputElement>("input[type=file]")!;
 
 const box = () => screen.queryByRole("checkbox", { name: "Skirting" });
 const sent = (n: number) => composes[n]?.body.skirting;
@@ -240,21 +241,21 @@ describe("the skirting's switch in the room view", () => {
     const tray = () => document.querySelector(".room-view .tray") as HTMLElement;
 
     // Wall: the layer the link opened with
-    await userEvent.click(await screen.findByText("Adjust wall tiles"));
+    await openAdjust("Adjust wall tiles");
     expect(screen.getByRole("checkbox", { name: "Skirting" })).toBeInTheDocument();
 
     // Floor: pick the tile for it
-    await userEvent.click(within(tabs()).getByRole("button", { name: "Floor tiles" }));
+    await userEvent.click(within(tabs()).getByRole("button", { name: "Floor" }));
     await userEvent.click(within(tray()).getByTitle(/Aqua/));
     await settledAfter(2);
-    await userEvent.click(await screen.findByText("Adjust floor tiles"));
+    await openAdjust("Adjust floor tiles");
     expect(screen.getByRole("checkbox", { name: "Skirting" })).toBeInTheDocument();
 
     // Countertop: its panel is there (the slab edge) and the compose answered "on", but no skirting
-    await userEvent.click(within(tabs()).getByRole("button", { name: "Countertops" }));
+    await userEvent.click(within(tabs()).getByRole("button", { name: "Countertop" }));
     await userEvent.click(within(tray()).getByTitle(/Aqua/));
     await settledAfter(3);
-    await userEvent.click(await screen.findByText("Adjust countertop"));
+    await openAdjust("Adjust countertop");
     expect(screen.getByText("Slab edge")).toBeInTheDocument();
     expect(box()).toBeNull();
     expect(composes.every((c) => c.roomId === ROOM_FULL)).toBe(true);
@@ -289,5 +290,140 @@ describe("the skirting's switch in the room view", () => {
     expect(composes.find((c) => c.roomId === ROOM_B)!.body.skirting).toBe(true);
     await waitFor(() => expect(window.location.hash.startsWith(`#room=${ROOM_B}&kind=wall&layers=`)).toBe(true));
     expect(window.location.hash).not.toContain("skirting");
+  });
+});
+
+/** A browser's storage in memory (this test environment has none). */
+function stubStorage(): Map<string, string> {
+  const data = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+    clear: () => data.clear(),
+  });
+  return data;
+}
+
+describe("the room view's tools", () => {
+  const layer = () => (composes[composes.length - 1].body.layers as { grout_mm: number; grout_color: string }[])[0];
+
+  it("has the photo's tools: Edit, Split, Download, Change room, Menu, the round upload and, once laid, full screen", async () => {
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    const bar = within(screen.getByRole("banner").nextElementSibling as HTMLElement);
+    for (const name of ["Edit", "Split", "Change room", "Menu"]) expect(bar.getByRole("button", { name })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("href", "/files/renders/r.jpg"));
+    expect(fileInput("New photo")).toBeInTheDocument(); // the round upload button
+    expect(screen.getByRole("button", { name: "Full screen" })).toBeInTheDocument();
+  });
+
+  it("opens the photo full screen (stretched where the browser has no full screen) and Esc brings it back", async () => {
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    const frame = document.querySelector(".stage-frame")!;
+    await userEvent.click(await screen.findByRole("button", { name: "Full screen" }));
+    expect(frame).toHaveClass("is-full");
+    expect(screen.getByRole("button", { name: "Exit full screen" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(frame).not.toHaveClass("is-full");
+  });
+
+  it("lays the joint the Grout dialog sets: its colour and its gap, with the next compose", async () => {
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Grout" }));
+    expect(screen.getByRole("dialog", { name: "Grout Setting" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /Charcoal/ }));
+    await waitFor(() => expect(composes.length).toBe(2));
+    expect(layer().grout_color).toBe("#3a3a3a");
+
+    fireEvent.change(within(screen.getByRole("dialog")).getByRole("slider"), { target: { value: "6" } }); // (the photo has a slider too)
+    await waitFor(() => expect(composes.length).toBe(3));
+    expect(layer().grout_mm).toBe(6);
+    expect(layer().grout_color).toBe("#3a3a3a"); // the colour stays
+
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("takes every tile off with Reset, leaving the photo as it was", async () => {
+    await openRoom(`#room=${ROOM_FULL}&kind=wall`);
+    await settledAfter(1);
+    expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(await screen.findByText("No tile picked yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reset" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Grout" })).toBeDisabled();
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Download" })).toBeNull());
+    // a tile can be picked again
+    await userEvent.click(within(document.querySelector(".room-view .tray") as HTMLElement).getByTitle(/Aqua/));
+    await waitFor(() => expect(screen.getByRole("link", { name: "Download" })).toBeInTheDocument());
+  });
+
+  it("keeps the laying options in the Menu, and the joint's in Grout", async () => {
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    expect(screen.queryByLabelText("Pattern")).toBeNull();
+    await openAdjust();
+    expect(screen.getByLabelText("Pattern")).toBeInTheDocument();
+    expect(screen.getByLabelText("Direction")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Joint/)).toBeNull();
+  });
+  it("opens and closes the photo full screen with the F key, but not while typing in the search", async () => {
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    await screen.findByRole("button", { name: /Full screen/ });
+    const frame = document.querySelector(".stage-frame")!;
+    await userEvent.keyboard("f");
+    expect(frame).toHaveClass("is-full");
+    await userEvent.keyboard("f");
+    expect(frame).not.toHaveClass("is-full");
+    await userEvent.click(screen.getByRole("searchbox", { name: "Search tiles" }));
+    await userEvent.keyboard("f");
+    expect(frame).not.toHaveClass("is-full");
+    expect(screen.getByRole("searchbox", { name: "Search tiles" })).toHaveValue("f");
+  });
+
+  it("remembers the list view for this person, and the tiles used last", async () => {
+    stubStorage();
+    await openRoom(`#room=${ROOM_FULL}&kind=wall`);
+    await settledAfter(1);
+    await userEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(JSON.parse(localStorage.getItem("mv.tileView.u1")!)).toBe("list");
+
+    const tray = () => document.querySelector(".room-view .tray") as HTMLElement;
+    await userEvent.click(within(tray()).getByTitle(/Aqua/));
+    expect(JSON.parse(localStorage.getItem("mv.recentTiles.u1")!)).toEqual([tile.id]);
+  });
+
+  it("opens in the list view when that was kept", async () => {
+    stubStorage().set("mv.tileView.u1", JSON.stringify("list"));
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    expect(document.querySelector(".room-view .tray")).toHaveClass("as-list");
+  });
+
+  it("copies the room's address from the Menu", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    await userEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    await userEvent.click(screen.getByRole("button", { name: "Copy room link" }));
+    expect(writeText).toHaveBeenCalledWith(window.location.href);
+    expect(window.location.href).toContain(`#room=${ROOM_A}`);
+    expect(await screen.findByText("Link copied")).toBeInTheDocument();
+  });
+
+  it("says so when the address cannot be copied", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => { throw new Error("no"); }) }, configurable: true });
+    await openRoom(`#room=${ROOM_A}&kind=wall`);
+    await settledAfter(1);
+    await userEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    await userEvent.click(screen.getByRole("button", { name: "Copy room link" }));
+    expect(await screen.findByText(/Couldn't copy/)).toBeInTheDocument();
   });
 });

@@ -10,6 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SellerConsole } from "../pages/SellerConsole";
 
+/** The plus button opens the form for a tile in a drawer. */
+async function openForm() {
+  await userEvent.click(await screen.findByRole("button", { name: "Add a tile" }));
+}
+
 /** Two products in the catalogue: one for the floor and the wall, one for a counter. */
 const product = {
   id: "m1",
@@ -19,6 +24,8 @@ const product = {
   finish: "polished",
   surfaces: ["floor", "wall"],
   image_url: "/files/marbles/m1.jpg",
+  colour: "black",
+  collection: "Stone",
 };
 const counter = {
   id: "m2",
@@ -28,6 +35,8 @@ const counter = {
   finish: "honed",
   surfaces: ["countertop"],
   image_url: "/files/marbles/m2.jpg",
+  colour: "white",
+  collection: "",
   // the slab's own edge, as the shop set it (a profile beyond square and eased:
   // editing the product must keep it)
   thickness_mm: 30,
@@ -90,6 +99,7 @@ describe("SellerConsole", () => {
     const user = userEvent.setup();
     const changed = vi.fn();
     render(<SellerConsole onChange={changed} />);
+    await openForm();
     await screen.findByText("Catalog (2)");
 
     const file = new File(["x"], "slab.jpg", { type: "image/jpeg" });
@@ -124,16 +134,168 @@ describe("SellerConsole", () => {
     expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
     expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Countertop" }));
+    const section = within(screen.getByRole("group", { name: "Filter by section" }));
+    await user.click(section.getByRole("button", { name: "Countertop" }));
     expect(screen.queryByText("Nero Marquina")).not.toBeInTheDocument();
     expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Wall" }));
+    await user.click(section.getByRole("button", { name: "Wall" }));
     expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
     expect(screen.queryByText("Calacatta Gold")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.click(section.getByRole("button", { name: "All" }));
     expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
+  });
+
+  it("narrows the list by finish and by size, by typed words, and clears them all", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    const finish = within(screen.getByRole("group", { name: "Filter by finish" }));
+    const size = within(screen.getByRole("group", { name: "Filter by size" }));
+
+    await user.click(finish.getByRole("button", { name: "Honed" }));
+    expect(screen.queryByText("Nero Marquina")).not.toBeInTheDocument();
+    expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
+    expect(screen.getByText("Catalog (1 of 2)")).toBeInTheDocument();
+
+    await user.click(finish.getByRole("button", { name: "All" }));
+    await user.click(size.getByRole("button", { name: "600×600" }));
+    expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
+    expect(screen.queryByText("Calacatta Gold")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByText("Catalog (2)")).toBeInTheDocument();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search products" }), "calac");
+    expect(screen.queryByText("Nero Marquina")).not.toBeInTheDocument();
+    expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
+    await user.type(screen.getByRole("searchbox", { name: "Search products" }), "zzz");
+    expect(screen.getByText("No tile matches these filters.")).toBeInTheDocument();
+  });
+
+  it("has only the filters that mean something here: no product family or colour group lists, no voice or image search", async () => {
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    for (const gone of [/Product family/i, /Colour group/i, /Colour shades/i, /voice/i, /reference image/i, /English/]) {
+      expect(screen.queryByText(gone)).toBeNull();
+      expect(screen.queryByLabelText(gone)).toBeNull();
+    }
+  });
+
+  it("keeps the form in a drawer: the plus button opens it, the cross and Esc close it", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByLabelText("Choose slab photo")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
+    const drawer = screen.getByRole("dialog", { name: "Add a tile" });
+    expect(within(drawer).getByLabelText("Choose slab photo")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add a tile" })).toBeNull(); // the plus is under the drawer's way
+
+    await user.click(within(drawer).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("drops what was typed in the drawer when it is closed", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
+    await user.type(screen.getByLabelText("Name"), "Half typed");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+  });
+
+  it("closes the drawer after a save, and says what was saved on the page", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
+    await user.upload(screen.getByLabelText("Choose slab photo"), new File(["x"], "slab.jpg", { type: "image/jpeg" }));
+    await user.click(screen.getByRole("button", { name: "Add to catalog" }));
+    expect(await screen.findByText('Added "slab" to the catalog.')).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("narrows the list by colour and by collection, offering only those the catalogue has", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    const colour = within(screen.getByRole("group", { name: "Filter by colour" }));
+    expect(colour.getAllByRole("button").map((b) => b.textContent)).toEqual(["All", "White", "Black"]);
+    const collection = within(screen.getByRole("group", { name: "Filter by collection" }));
+    expect(collection.getAllByRole("button").map((b) => b.textContent)).toEqual(["All", "Stone"]);
+
+    await user.click(colour.getByRole("button", { name: "White" }));
+    expect(screen.queryByText("Nero Marquina")).not.toBeInTheDocument();
+    expect(screen.getByText("Calacatta Gold")).toBeInTheDocument();
+    await user.click(colour.getByRole("button", { name: "All" }));
+    await user.click(collection.getByRole("button", { name: "Stone" }));
+    expect(screen.getByText("Nero Marquina")).toBeInTheDocument();
+    expect(screen.queryByText("Calacatta Gold")).not.toBeInTheDocument();
+  });
+
+  it("sends the colour and the collection with a new tile, and has none until they are set", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
+    const swatches = within(screen.getByRole("group", { name: "Colour" }));
+    expect(swatches.getAllByRole("button")).toHaveLength(10);
+    expect(swatches.getAllByRole("button").every((b) => b.getAttribute("aria-pressed") === "false")).toBe(true);
+
+    await user.click(swatches.getByRole("button", { name: "Grey" }));
+    expect(swatches.getByRole("button", { name: "Grey" })).toHaveAttribute("aria-pressed", "true");
+    await user.type(screen.getByLabelText("Collection"), "Terrazzo");
+    await user.upload(screen.getByLabelText("Choose slab photo"), new File(["x"], "slab.jpg", { type: "image/jpeg" }));
+    await user.click(screen.getByRole("button", { name: "Add to catalog" }));
+
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/marbles")).toBe(true));
+    const form = calls.find((c) => c.method === "POST" && c.url === "/api/marbles")!.body as unknown as FormData;
+    expect(form.get("colour")).toBe("grey");
+    expect(form.get("collection")).toBe("Terrazzo");
+  });
+
+  it("takes a colour off with a second tap, and sends none", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
+    const grey = within(screen.getByRole("group", { name: "Colour" })).getByRole("button", { name: "Grey" });
+    await user.click(grey);
+    await user.click(grey);
+    expect(grey).toHaveAttribute("aria-pressed", "false");
+    await user.upload(screen.getByLabelText("Choose slab photo"), new File(["x"], "slab.jpg", { type: "image/jpeg" }));
+    await user.click(screen.getByRole("button", { name: "Add to catalog" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/marbles")).toBe(true));
+    const form = calls.find((c) => c.method === "POST" && c.url === "/api/marbles")!.body as unknown as FormData;
+    expect(form.get("colour")).toBe("");
+    expect(form.get("collection")).toBe("");
+  });
+
+  it("opens a product with its colour and collection, and saves a change of them", async () => {
+    const user = userEvent.setup();
+    render(<SellerConsole onChange={() => {}} />);
+    await screen.findByText("Catalog (2)");
+    await user.click(screen.getByRole("button", { name: "Edit Nero Marquina" }));
+    expect(within(screen.getByRole("group", { name: "Colour" })).getByRole("button", { name: "Black" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Collection")).toHaveValue("Stone");
+
+    await user.click(within(screen.getByRole("group", { name: "Colour" })).getByRole("button", { name: "Beige" }));
+    await user.clear(screen.getByLabelText("Collection"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    const body = JSON.parse((calls.find((c) => c.method === "PUT") as Call).body);
+    expect(body.colour).toBe("beige");
+    expect(body.collection).toBe("");
   });
 
   it("changes a product in the catalogue", async () => {
@@ -174,6 +336,7 @@ describe("SellerConsole: the slab's edge", () => {
   async function offerCountertop(user: ReturnType<typeof userEvent.setup>) {
     render(<SellerConsole onChange={() => {}} />);
     await screen.findByText("Catalog (2)");
+    await user.click(screen.getByRole("button", { name: "Add a tile" }));
     await user.click(screen.getByRole("button", { name: "countertop" }));
     return screen.getByLabelText("Thickness (mm)") as HTMLInputElement;
   }
@@ -181,6 +344,7 @@ describe("SellerConsole: the slab's edge", () => {
   it("shows the edge only for a countertop, and starts at 20 mm and a square corner", async () => {
     const user = userEvent.setup();
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await screen.findByText("Catalog (2)");
 
     expect(screen.queryByLabelText("Thickness (mm)")).not.toBeInTheDocument();

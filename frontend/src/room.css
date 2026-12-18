@@ -1,0 +1,160 @@
+/* The room view: the photo with its tools on the left, the tiles on the right.
+   (`pages/RoomView.tsx`; the tray's and chips' base rules are in styles.css.) */
+
+.room-view { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; }
+.room-stage { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.room-panel { min-width: 0; padding: 12px; position: sticky; top: calc(var(--bar-h) + 12px); max-height: calc(100vh - var(--bar-h) - 24px); max-height: calc(100svh - var(--bar-h) - 24px); overflow: hidden; display: flex; flex-direction: column; }
+
+/* ---- the bar above the photo ---- */
+.room-toolbar { position: relative; z-index: 20; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.tb-spacer { flex: 1; }
+.tb-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; font-size: 14px; font-weight: 500; line-height: 1.2; color: var(--text); background: var(--panel); border: 1px solid var(--line); text-decoration: none; cursor: pointer; transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.tb-btn svg { flex: none; }
+.tb-btn.icon-only { padding: 8px; }
+.tb-btn[aria-pressed="true"], .tb-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.tb-btn.disabled { opacity: 0.45; cursor: default; pointer-events: none; }
+@media (hover: hover) { .tb-btn:hover:not(:disabled):not(.disabled) { border-color: var(--accent); color: var(--accent); } }
+.tb-menu { position: relative; }
+.menu-pop { position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: min(360px, 88vw); max-height: min(70vh, 640px); overflow-y: auto; padding: 12px; display: grid; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18); }
+.menu-pop .adjust h3 { margin: 0 0 4px; font-size: 14px; }
+.menu-pop .adjust-body { padding: 0; }
+.menu-group { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.menu-group:first-child { padding-top: 0; border-top: 0; }
+.menu-group .presets { margin-top: 0; }
+.menu-group .button, .menu-group button { text-align: center; }
+.room-stage > .fix-chooser { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+
+/* ---- the photo ---- */
+.room-stage .stage-frame { border-radius: 14px; }
+.stage-btn { position: absolute; z-index: 6; display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; margin: 0; border-radius: 50%; color: #fff; background: rgba(20, 16, 12, 0.62); border: 1px solid rgba(255, 255, 255, 0.28); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); cursor: pointer; transition: background-color 0.15s ease, transform 0.15s ease; }
+.stage-btn input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; padding: 0; border: 0; font-size: 0; }
+.full-toggle { top: 48px; right: 12px; } /* under the photo's "After" label */
+.is-full .full-toggle { top: 12px; }
+.is-full .round-upload { display: none; }
+.round-upload { right: 14px; bottom: 14px; width: 56px; height: 56px; background: var(--accent); color: var(--accent-text); border-color: transparent; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35); }
+.round-upload svg { width: 24px; height: 24px; }
+.round-upload.disabled { opacity: 0.5; pointer-events: none; }
+@media (hover: hover) {
+  .stage-btn:hover { background: rgba(20, 16, 12, 0.85); }
+  .round-upload:hover { background: var(--accent-hover); transform: scale(1.06); }
+}
+/* full screen: the photo over everything (the browser's own full screen, or the page stretched) */
+.stage-frame.is-full { position: fixed; inset: 0; z-index: 400; margin: 0; border-radius: 0; align-items: center; background: #000; }
+.stage-frame.is-full .stage-photo, .stage-frame.is-full .compare img:not(.compare-before) { max-width: 100vw; max-height: 100vh; max-height: 100svh; }
+.stage-frame:fullscreen { align-items: center; border-radius: 0; background: #000; }
+.stage-frame:fullscreen .stage-photo, .stage-frame:fullscreen .compare img:not(.compare-before) { max-width: 100vw; max-height: 100vh; }
+
+/* ---- under the photo: the tile laid, Reset, Grout ---- */
+.room-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 8px 8px 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.room-bar-tile { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.room-bar-tile img { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; flex: none; }
+.room-bar-tile > span { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.room-bar-tile small { font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.room-bar-tile strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-bar-tile strong.none { font-weight: 500; color: var(--muted); }
+.room-bar-actions { display: flex; gap: 8px; }
+.bar-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; font-size: 14px; font-weight: 500; }
+@media (hover: hover) { .bar-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); } }
+
+/* ---- the tiles ---- */
+.tile-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; flex: 0 1 auto; overflow-y: auto; }
+.tile-panel > * { flex-shrink: 0; }
+.tile-panel .hint { margin: 0; }
+.tile-panel .kind-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 12px; background: color-mix(in srgb, var(--text) 6%, var(--panel)); }
+.tile-panel .kind-tabs button { position: relative; border: 0; background: transparent; border-radius: 9px; padding: 9px 6px; font-size: 14px; font-weight: 500; box-shadow: none; }
+.tile-panel .kind-tabs button.active { background: var(--accent); color: var(--accent-text); box-shadow: none; }
+.tab-dot { display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.kind-tabs .active .tab-dot { background: var(--accent-text); }
+.tile-tools { display: flex; gap: 8px; }
+.tile-search { position: relative; flex: 1; min-width: 0; margin: 0; display: flex; align-items: center; color: var(--muted); }
+.tile-search svg { position: absolute; left: 10px; pointer-events: none; }
+.tile-search input { margin: 0; padding: 9px 10px 9px 36px; border-radius: 10px; }
+.view-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; flex: none; }
+.view-toggle button { border: 0; border-radius: 0; padding: 8px 10px; background: var(--panel); display: grid; place-items: center; }
+.view-toggle button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.tile-sort { margin: 0; }
+.tile-sort select { margin: 0; padding: 9px 10px; border-radius: 10px; }
+
+.tile-panel .tray { max-height: none; flex: 0 1 auto; min-height: 150px; overflow-y: auto; align-content: start; gap: 10px; padding: 3px; }
+.tile-panel > .tray { flex-shrink: 1; }
+.tile-panel .tray { grid-auto-rows: max-content; } /* a row is as tall as its tile: a scrolling list must not squeeze them */
+.tray.as-list .tray-item { min-height: 64px; }
+.tile-panel .tray-item { padding: 0; border: 2px solid transparent; border-radius: 12px; overflow: hidden; background: var(--panel); gap: 0; }
+.tile-panel .tray-item img { border-radius: 0; margin: 0; aspect-ratio: 1; }
+.tile-panel .tray-item .tray-text { display: flex; flex-direction: column; padding: 5px 6px 6px; min-width: 0; text-align: left; }
+.tile-panel .tray-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tray.as-list { grid-template-columns: 1fr; gap: 6px; }
+.tray.as-list .tray-item { flex-direction: row; align-items: center; gap: 12px; padding: 6px; border-radius: 12px; }
+.tray.as-list .tray-item img { width: 52px; height: 52px; flex: none; border-radius: 8px; }
+.tray.as-list .tray-item .tray-text { padding: 0; }
+.tile-card { display: flex; gap: 12px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--text) 3%, var(--panel)); }
+.tile-card img { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; flex: none; }
+.tile-card > div { display: flex; flex-direction: column; min-width: 0; font-size: 13px; color: var(--muted); }
+.tile-card strong { font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+.tile-finish { text-transform: capitalize; }
+
+.recent { display: grid; gap: 6px; }
+.recent-label { font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.recent-row { display: flex; gap: 8px; overflow-x: auto; padding: 3px; }
+.recent-item { flex: none; width: 46px; height: 46px; padding: 0; border: 2px solid transparent; border-radius: 10px; overflow: hidden; }
+.recent-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.recent-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.copy-link { display: grid; gap: 4px; }
+.copy-link .hint { margin: 0; min-height: 1.2em; }
+
+/* ---- the grout dialog ---- */
+.dialog-backdrop { position: fixed; inset: 0; z-index: 500; display: grid; place-items: center; padding: 16px; background: rgba(15, 12, 9, 0.55); }
+.dialog { width: min(480px, 100%); max-height: calc(100svh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35); }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; background: color-mix(in srgb, var(--text) 7%, var(--panel)); border-bottom: 1px solid var(--line); }
+.dialog-head h2 { margin: 0; font-size: 20px; font-weight: 500; }
+.dialog-close { border: 0; background: transparent; padding: 6px; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
+.dialog-body { padding: 16px 18px 20px; overflow-y: auto; display: grid; gap: 16px; }
+.dialog-body .hint { margin: 0; }
+.grout-gap { display: grid; grid-template-columns: 1fr auto; align-items: center; row-gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.grout-gap label { margin: 0; font-size: 15px; color: var(--text); }
+.grout-gap output { font-size: 15px; color: var(--accent); }
+.grout-gap input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.grout-swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
+.swatch { aspect-ratio: 1; width: 100%; padding: 0; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--text) 16%, transparent); }
+.swatch[aria-pressed="true"] { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--accent); }
+@media (hover: hover) { .swatch:hover:not(:disabled) { transform: scale(1.06); } }
+.grout-custom { display: flex; align-items: center; justify-content: space-between; margin: 0; font-size: 14px; color: var(--text); }
+.grout-custom input { width: 64px; margin: 0; }
+
+/* ---- smaller screens ---- */
+@media (max-width: 900px) {
+  .room-view { grid-template-columns: minmax(0, 1fr); }
+  .room-panel { position: static; max-height: none; overflow: visible; display: block; }
+  .tile-panel { overflow: visible; }
+  .tile-panel .tray { max-height: 52vh; }
+  .stage-photo, .stage-frame .compare img:not(.compare-before) { max-height: 62vh; max-height: 62svh; }
+}
+@media (max-width: 600px) {
+  .room-start { padding: 16px; }
+  .room-toolbar { gap: 6px; padding: 6px; }
+  .tb-btn { padding: 8px 10px; font-size: 13px; gap: 6px; }
+  .tb-spacer { display: none; }
+  .room-stage .stage-frame { margin: 0 -16px; border-radius: 0; }
+  .menu-pop { right: auto; left: 0; }
+  .tile-panel .tray { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .round-upload { width: 50px; height: 50px; }
+}
+/* a phone held upright: the photo stays at the top of the screen while the tiles scroll under it
+   (`display: contents` makes the stage's parts children of the room's grid, the box it sticks within) */
+@media (max-width: 900px) and (orientation: portrait) {
+  .room-view { gap: 10px; }
+  .room-stage { display: contents; }
+  .room-stage .stage-frame { position: sticky; top: 0; z-index: 5; box-shadow: 0 6px 12px -8px #0008; }
+  .room-stage .stage-frame.is-full { position: fixed; }
+  .stage-photo, .stage-frame .compare img:not(.compare-before), .stage-frame .split-canvas { max-height: 46vh; max-height: 46svh; }
+  .room-stage > p, .room-stage > .notice { margin: 0; }
+  .room-stage > .hint { order: 1; } /* the size note after the tiles */
+}
+/* a phone on its side: the photo at the screen's height on the left, the tiles scrolling on the right */
+@media (orientation: landscape) and (max-height: 540px) {
+  .room-view { grid-template-columns: minmax(0, 1fr) minmax(250px, 40%); gap: 12px; }
+  .room-panel { position: sticky; top: 8px; max-height: calc(100vh - 16px); max-height: calc(100svh - 16px); overflow-y: auto; }
+  .stage-photo, .stage-frame .compare img:not(.compare-before), .stage-frame .split-canvas { max-height: calc(100vh - 150px); max-height: calc(100svh - 150px); }
+  .tile-panel .tray { max-height: none; }
+  .room-stage .stage-frame { margin: 0; border-radius: 14px; }
+}

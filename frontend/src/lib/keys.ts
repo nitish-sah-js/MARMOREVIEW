@@ -29,3 +29,9 @@ export function undoRedoKey(e: KeyboardEvent): "undo" | "redo" | null {
   if (key === "y") return "redo";
   return null;
 }
+
+/** The key that opens the photo full screen (and leaves it): a plain F, never while typing and not
+ *  with Ctrl / Cmd / Alt (Ctrl+F is the browser's find). */
+export function fullscreenKey(e: KeyboardEvent): boolean {
+  return e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && !isTyping(e.target);
+}

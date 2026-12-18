@@ -18,6 +18,8 @@ const seller = {
   role: "seller" as const,
   display_name: "Ana",
   shop_name: "",
+  phone: "",
+  phone_is_whatsapp: false,
   is_active: true,
   created_at: "2026-01-01T00:00:00+00:00",
   last_login_at: null,
@@ -52,21 +54,28 @@ const reply = (data: unknown, status = 200) =>
 let signedIn = false;
 let products: (typeof tile)[] = [];
 let asked: string[] = [];
+let signups: Record<string, unknown>[] = [];
 
 beforeEach(() => {
   signedIn = false;
   products = [];
   asked = [];
+  signups = [];
   window.location.hash = "";
   URL.createObjectURL = vi.fn(() => "blob:preview");
   URL.revokeObjectURL = vi.fn();
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: string) => {
+    vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input);
       asked.push(url);
       if (url === "/api/auth/me") return signedIn ? reply(seller) : reply({ detail: "sign in first" }, 401);
       if (url === "/api/auth/login") {
+        signedIn = true;
+        return reply(seller);
+      }
+      if (url === "/api/auth/signup") {
+        signups.push(JSON.parse(String(init?.body)));
         signedIn = true;
         return reply(seller);
       }
@@ -149,6 +158,36 @@ describe("a visitor", () => {
     expect(create).toBeEnabled();
   });
 
+  it("asks for a phone number with its country code, and sends it with the WhatsApp tick", async () => {
+    await openAt("#signup");
+    await userEvent.type(await screen.findByLabelText(/^Your name/), "Ana");
+    await userEvent.type(screen.getByLabelText(/^Company name/), "Ana Tiles");
+    await userEvent.type(screen.getByLabelText(/Email Address/), "n@example.com");
+    // the country code starts as India's; letters and a leading zero never get in
+    expect(screen.getByLabelText("Country code")).toHaveValue("+91");
+    await userEvent.selectOptions(screen.getByLabelText("Country code"), "+977");
+    await userEvent.type(screen.getByLabelText(/Phone \(With Country Code\)/), "09a8-12345678");
+    expect(screen.getByLabelText(/Phone \(With Country Code\)/)).toHaveValue("9812345678");
+    await userEvent.click(screen.getByLabelText(/Is this your whatsapp no/i));
+    await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
+    await userEvent.click(screen.getByRole("button", { name: "Create the account" }));
+    await waitFor(() => expect(signups).toHaveLength(1));
+    expect(signups[0]).toMatchObject({ phone: "+9779812345678", phone_is_whatsapp: true });
+  });
+
+  it("does not need a phone number to sign up, and sends none", async () => {
+    await openAt("#signup");
+    expect(await screen.findByLabelText(/Phone \(With Country Code\)/)).not.toBeRequired();
+    await userEvent.type(await screen.findByLabelText(/^Your name/), "Ana");
+    await userEvent.type(screen.getByLabelText(/^Company name/), "Ana Tiles");
+    await userEvent.type(screen.getByLabelText(/Email Address/), "n@example.com");
+    await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
+    await userEvent.click(screen.getByRole("button", { name: "Create the account" }));
+    await waitFor(() => expect(signups).toHaveLength(1));
+    expect(signups[0]).not.toHaveProperty("phone");
+    expect(signups[0]).not.toHaveProperty("phone_is_whatsapp");
+  });
+
   it("shows and hides the password", async () => {
     await openAt("#login");
     const field = await screen.findByLabelText(/^Password/);
@@ -198,9 +237,12 @@ describe("a visitor", () => {
     await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
     await userEvent.click(screen.getByRole("button", { name: "Login" }));
 
-    expect(await screen.findByText("Aqua")).toBeInTheDocument();
+    // the first screen, and the tiles one step on
+    expect(await screen.findByRole("heading", { name: /Transform Your Space/ })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Login to continue" })).toBeNull();
     expect(window.location.hash).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Try our products in your room" }));
+    expect(await screen.findByText("Aqua")).toBeInTheDocument();
   });
 });
 
@@ -208,7 +250,7 @@ describe("a signed-in seller", () => {
   it("has the way to their own page in the top bar", async () => {
     signedIn = true;
     await openAt("");
-    const link = await screen.findByRole("link", { name: "Your catalogue" });
+    const link = await screen.findByRole("link", { name: "Open Digital Showroom" });
     expect(link).toHaveAttribute("href", "#seller");
   });
 
@@ -216,6 +258,7 @@ describe("a signed-in seller", () => {
     signedIn = true;
     products = [tile];
     await openAt("");
+    await userEvent.click(await screen.findByRole("button", { name: "Try our products in your room" }));
     expect(await screen.findByText("Aqua")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try my own tile" })).toBeNull();
   });
@@ -223,20 +266,71 @@ describe("a signed-in seller", () => {
   it("is told where to add a tile when they have none", async () => {
     signedIn = true;
     await openAt("");
+    await userEvent.click(await screen.findByRole("button", { name: "Try our products in your room" }));
     const line = await screen.findByText(/No tiles here yet/);
     expect(within(line).getByRole("link", { name: "your catalogue" })).toHaveAttribute("href", "#seller");
   });
 
-  it("signs out from the top bar on every page, to the home page", async () => {
+  it("signs out from the account menu in the top bar, on every page, to the home page", async () => {
     for (const hash of ["", "#seller"]) {
       signedIn = true;
       const { unmount } = await openAt(hash);
       const bar = await screen.findByRole("banner");
+      await userEvent.click(await within(bar).findByRole("button", { name: "Account menu" }));
       const button = await within(bar).findByRole("button", { name: "Sign out" });
       await userEvent.click(button);
       expect(await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
       expect(asked).toContain("/api/auth/logout");
+      unmount();
+    }
+  });
+
+  it("has, on the seller's page, Go to Visualizer and the account menu instead of Open Digital Showroom and Customer view", async () => {
+    signedIn = true;
+    await openAt("#seller");
+    const bar = await screen.findByRole("banner");
+    const go = await within(bar).findByRole("link", { name: /Go to Visualizer/ });
+    expect(go).toHaveAttribute("href", "#");
+    expect(within(bar).queryByRole("link", { name: "Open Digital Showroom" })).toBeNull();
+    expect(within(bar).queryByText("Customer view")).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Sign out" })).toBeNull(); // it is in the menu
+    expect(within(bar).getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
+  });
+
+  it("keeps the account in the sandwich menu: the profile, the password and the way out", async () => {
+    signedIn = true;
+    await openAt("#seller");
+    const bar = await screen.findByRole("banner");
+    expect(screen.queryByText("Your account")).toBeNull();
+    await userEvent.click(await within(bar).findByRole("button", { name: "Account menu" }));
+    const menu = within(await screen.findByRole("region", { name: "Your account" }));
+    expect(menu.getByText("seller@example.com")).toBeInTheDocument();
+    expect(menu.getByLabelText("Your name")).toBeInTheDocument();
+    expect(menu.getByLabelText("Current password")).toBeInTheDocument();
+    expect(menu.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("region", { name: "Your account" })).toBeNull();
+  });
+
+  it("goes to the first screen from Go to Visualizer", async () => {
+    signedIn = true;
+    await openAt("#seller");
+    await userEvent.click(await screen.findByRole("link", { name: /Go to Visualizer/ }));
+    expect(await screen.findByRole("heading", { name: /Transform Your Space/ })).toBeInTheDocument();
+  });
+
+  it("has the account's sandwich menu in the top bar on every page", async () => {
+    for (const hash of ["", "#seller", `#room=${ROOM}&kind=wall`]) {
+      signedIn = true;
+      const { unmount } = await openAt(hash);
+      const bar = await screen.findByRole("banner");
+      await userEvent.click(await within(bar).findByRole("button", { name: "Account menu" }));
+      const menu = within(await screen.findByRole("region", { name: "Your account" }));
+      expect(menu.getByText("seller@example.com")).toBeInTheDocument();
+      expect(menu.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+      // and no second Sign out in the bar itself
+      expect(within(bar).getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
       unmount();
     }
   });

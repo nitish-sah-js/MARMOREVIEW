@@ -1,0 +1,90 @@
+/* Light and dark, with glass: the cards and the bars are a translucent face that blurs the soft colour
+   behind them. The colours are the variables of styles.css (`--glass*`, `--wash-*`); the dark ones are
+   under :root[data-theme="dark"]. This file comes last, so it sets only how a surface is made. */
+
+/* the colour the glass sits over: soft pools of the brand's, fixed while the page scrolls */
+body {
+  background:
+    radial-gradient(900px 620px at 6% -6%, var(--wash-a), transparent 62%),
+    radial-gradient(820px 600px at 104% 8%, var(--wash-b), transparent 58%),
+    radial-gradient(1000px 700px at 48% 112%, var(--wash-c), transparent 62%),
+    var(--bg);
+  background-attachment: fixed;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+/* the cards and bars */
+.panel, .room-toolbar, .room-bar, .room-stage > .fix-chooser, .dialog, .tile-card, .card {
+  background: var(--glass);
+  border-color: var(--glass-line);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-line);
+}
+/* an inner edge-light in dark, a fine outline in light, so a card's edge reads on either */
+.panel, .room-toolbar, .room-bar, .card { outline: 1px solid var(--glass-edge); outline-offset: -1px; }
+.card { overflow: hidden; }
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .panel, .room-toolbar, .room-bar, .room-stage > .fix-chooser, .dialog, .card {
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+  .dialog-backdrop { -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+}
+/* what stands out of a glass bar is more opaque: a blur inside a blur shows nothing in some browsers,
+   and a pop-up must be read over whatever is behind it */
+.menu-pop { background: color-mix(in srgb, var(--panel) 95%, transparent); border-color: var(--glass-line); box-shadow: var(--glass-shadow); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
+.dialog { background: color-mix(in srgb, var(--panel) 92%, transparent); }
+.copy-link button { width: 100%; }
+.dialog-head { background: transparent; }
+
+/* controls on glass are glass too */
+button, .button, .tb-btn, .tile-panel .tray-item, .view-toggle button, .tile-panel .kind-tabs button:not(.active) {
+  background: var(--glass-field);
+}
+button.primary, .topbar-showroom, .tile-panel .kind-tabs button.active, .view-toggle button[aria-pressed="true"] { background: var(--accent); }
+.tile-panel .kind-tabs { background: var(--glass-field); }
+.ghost, .tile-panel .kind-tabs button:not(.active) { background: transparent; }
+input, select { background: var(--glass-field); border-color: var(--glass-border); }
+input[type="range"], input[type="color"] { background: transparent; }
+.tile-panel .tray-item.active, .recent-item.active { background: var(--glass-field); }
+@media (hover: hover) {
+  .tb-btn:hover:not(:disabled):not(.disabled), .bar-btn:hover:not(:disabled) { background: var(--glass-strong); }
+}
+
+/* a thin line round what sits inside a card: the tabs, the search, the sort, the tiles, the tile laid */
+.tile-panel .kind-tabs, .tile-search input, .tile-sort select, .view-toggle, .tile-card, .recent-item,
+.tile-panel .tray-item, .room-bar-tile img, .tile-card img {
+  border: 1px solid var(--glass-border);
+}
+.tile-panel .tray-item.active, .recent-item.active { border-color: var(--accent); }
+.view-toggle button { border: 0; }
+.tile-panel .kind-tabs button { border: 0; }
+.tile-panel .tray-item img { border-radius: 0; }
+.tray.as-list .tray-item img { border-radius: 8px; }
+
+/* the bar at the top */
+.topbar {
+  background: var(--glass);
+  border-bottom-color: var(--glass-line);
+  box-shadow: var(--glass-shadow);
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .topbar { background: var(--glass); border-bottom-color: var(--glass-line); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
+}
+/* the first screen is light whatever the app's look (home.css): its bar stays as designed, without the light / dark button (the account's sandwich stays) */
+body:has(main.home-main) .topbar {
+  --glass: rgba(255, 255, 255, 0.62); --glass-line: rgba(255, 255, 255, 0.7); --glass-shadow: 0 6px 24px rgba(0, 0, 0, 0.06);
+  --glass-field: rgba(255, 255, 255, 0.5);
+}
+body:has(main.home-main) .topbar .theme-toggle:not(.account-btn) { display: none; }
+
+/* the light / dark button */
+.theme-toggle {
+  display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; margin: 0;
+  border-radius: 50%; border: 1px solid var(--glass-line); color: var(--text); cursor: pointer;
+  background: var(--glass-field);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+@media (hover: hover) { .theme-toggle:hover { border-color: var(--accent); color: var(--accent); } }
+.topbar > .theme-toggle { margin-left: auto; }
+
+@media (prefers-reduced-motion: reduce) { body { transition: none; } }

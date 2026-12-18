@@ -6,8 +6,12 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles.css";
 import "./editor.css";
 import "./seller.css";
+import "./room.css";
+import "./shop.css";
 import "./landing.css";
+import "./home.css";
 import "./auth.css";
+import "./theme.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

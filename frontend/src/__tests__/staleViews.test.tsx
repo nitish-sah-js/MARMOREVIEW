@@ -121,10 +121,18 @@ describe("a view follows what it shows", () => {
   it("reads the catalogue again when the signed-in person changes", async () => {
     render(<AuthProvider><App /></AuthProvider>);
     const bar = await screen.findByRole("banner");
-    const out = await within(bar).findByRole("button", { name: "Sign out" });
+    const menu = await within(bar).findByRole("button", { name: "Account menu" });
+    // the way out is in the account menu
+    const out = {
+      click: async () => {
+        await userEvent.click(menu);
+        await userEvent.click(await within(bar).findByRole("button", { name: "Sign out" }));
+      },
+    };
+    await userEvent.click(await screen.findByRole("button", { name: "Try our products in your room" }));
     expect(await screen.findByText("Aqua")).toBeInTheDocument();
 
-    await userEvent.click(out);
+    await out.click();
     await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ });
     expect(screen.queryByText("Aqua")).toBeNull();
 
@@ -135,6 +143,8 @@ describe("a view follows what it shows", () => {
     await userEvent.type(screen.getByLabelText(/Email Address/), "next@example.com");
     await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
     await userEvent.click(screen.getByRole("button", { name: "Login" }));
+    // signing in starts at the first screen again: the tiles are one step on
+    await userEvent.click(await screen.findByRole("button", { name: "Try our products in your room" }));
     expect(await screen.findByText("Basalt")).toBeInTheDocument();
     expect(screen.queryByText("Aqua")).toBeNull();
     expect(calls.some((c) => c.url === "/api/marbles")).toBe(true);

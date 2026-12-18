@@ -24,6 +24,8 @@ const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => 
   width_mm: 600,
   height_mm: 600,
   finish: "polished",
+  colour: "",
+  collection: "",
   image_url: `/files/marbles/${id}.jpg`,
   surfaces,
   owner_id: "u1",

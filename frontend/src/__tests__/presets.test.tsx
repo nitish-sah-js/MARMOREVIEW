@@ -66,10 +66,15 @@ const made = (method: string) => calls.filter((c) => c.method === method).map((c
 function show(room?: Room) {
   render(
     <AuthProvider>
-      <RoomView products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}}
+      <RoomView onBack={() => undefined} onChangeRoom={() => undefined} products={[tile]} initial={{ product: tile, kind: "floor" }} onFix={() => {}}
         restore={room ? { room, layers: [] } : null} />
     </AuthProvider>,
   );
+}
+
+/** The saved-room buttons are in the open room's Menu. */
+async function openMenu() {
+  await userEvent.click(await screen.findByRole("button", { name: "Menu" }));
 }
 
 describe("starting from a preset", () => {
@@ -86,7 +91,7 @@ describe("starting from a preset", () => {
 
     await waitFor(() => expect(screen.getByAltText("Your room")).toHaveAttribute("src", "/files/rooms/copycopycopycopy.jpg"));
     expect(made("POST")).toEqual([`/api/presets/${shared.id}/open`]);
-    expect(screen.getByRole("button", { name: "Fix a surface" })).toBeEnabled(); // the room is open
+    expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled(); // the room is open
   });
 
   it("shows no list when there is no preset", async () => {
@@ -110,6 +115,7 @@ describe("starting from a preset", () => {
 
   it("offers the saved rooms from an open room too, behind a button", async () => {
     show(aRoom("aaaaaaaaaaaaaaaa"));
+    await openMenu(); // the room's tools are in its Menu
     const toggle = await screen.findByRole("button", { name: "Start from a saved room" });
     expect(screen.queryByRole("button", { name: /Showroom bathroom/ })).toBeNull();
     await userEvent.click(toggle);
@@ -123,6 +129,7 @@ describe("saving the open room as a preset", () => {
     presets = [];
     vi.spyOn(window, "prompt").mockReturnValue("  Kitchen  ");
     show(aRoom("aaaaaaaaaaaaaaaa"));
+    await openMenu(); // the room's tools are in its Menu
 
     await userEvent.click(await screen.findByRole("button", { name: "Save as preset" }));
     expect(await screen.findByText(/Saved as a preset/)).toHaveTextContent("Saved as a preset: Kitchen");
@@ -139,6 +146,7 @@ describe("saving the open room as a preset", () => {
   it("saves nothing without a name", async () => {
     const prompt = vi.spyOn(window, "prompt").mockReturnValue(null);
     show(aRoom("aaaaaaaaaaaaaaaa"));
+    await openMenu(); // the room's tools are in its Menu
     await userEvent.click(await screen.findByRole("button", { name: "Save as preset" }));
     prompt.mockReturnValue("   ");
     await userEvent.click(screen.getByRole("button", { name: "Save as preset" }));
@@ -147,6 +155,7 @@ describe("saving the open room as a preset", () => {
 
   it("is not offered on a room that is somebody else's (the admin has every room open)", async () => {
     show({ ...aRoom("aaaaaaaaaaaaaaaa"), mine: false } as Room);
+    await openMenu(); // the room's tools are in its Menu
     // the room is there (the saved rooms are offered), but it is not the admin's to keep
     expect(await screen.findByRole("button", { name: "Start from a saved room" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save as preset" })).not.toBeInTheDocument();
@@ -154,6 +163,7 @@ describe("saving the open room as a preset", () => {
 
   it("names a room that is a preset already, and says when every seller has it", async () => {
     show(aRoom("aaaaaaaaaaaaaaaa", { name: "Showroom bathroom", shared: true }));
+    await openMenu(); // the room's tools are in its Menu
     expect(await screen.findByText(/Saved as a preset/)).toHaveTextContent(
       "Saved as a preset: Showroom bathroom (shared with every seller)");
     expect(screen.getByRole("button", { name: "Remove from presets" })).toBeInTheDocument();

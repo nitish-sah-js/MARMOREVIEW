@@ -9,6 +9,7 @@ import { useLinks } from "./hooks/useLinks";
 import { initialShell, isHome, shellReducer } from "./lib/shell";
 import { Admin } from "./pages/Admin";
 import { Catalogue } from "./pages/Catalogue";
+import { Home } from "./pages/Home";
 import { Landing } from "./pages/Landing";
 import { Login } from "./pages/Login";
 import { RoomView } from "./pages/RoomView";
@@ -29,7 +30,7 @@ export function App() {
   const { user, loading } = useAuth();
   const hash = useHash();
   const [shell, dispatch] = useReducer(shellReducer, window.location.hash, initialShell);
-  const { page, catalogueKind, picked, browsing, fixing, scanPatch, restore } = shell;
+  const { page, catalogueKind, picked, browsing, home, start, fixing, scanPatch, restore } = shell;
   const catalogue = useCatalogue(user?.id);
   const { products, error, refresh, setNotice } = catalogue;
   useLinks(catalogue, dispatch, !!user);
@@ -71,10 +72,12 @@ export function App() {
     return loading ? null : <Login onDone={page === "login" ? leaveLogin : () => undefined} />;
   }
 
+  // the first screen is the whole page, edge to edge, and slides under the bar
+  const onFirstScreen = page === "customer" && browsing && home && !fixing;
   return (
     <>
-      <TopBar page={page} user={user} />
-      <main>
+      <TopBar page={page} user={user} onHome={() => dispatch({ type: "home" })} />
+      <main className={onFirstScreen ? "home-main" : undefined}>
         <ErrorNote message={error} />
         {page === "login" && <Login onDone={leaveLogin} />}
         {page === "seller" && <SellerConsole onChange={refresh} />}
@@ -84,9 +87,6 @@ export function App() {
         <div hidden={page !== "customer"}>
           {picked && (
             <div hidden={browsing || !!fixing}>
-              <button className="ghost small back" onClick={() => dispatch({ type: "browse" })}>
-                ← Back to products
-              </button>
               {/* The room view keeps its room in its own state, so a link to another room
                   starts a new one: `restore.n` is its key. */}
               <RoomView
@@ -95,7 +95,10 @@ export function App() {
                 initial={picked}
                 restore={restore}
                 scanPatch={scanPatch}
+                start={start}
                 onFix={(room, surface, kind) => dispatch({ type: "fix", room, surface, kind })}
+                onBack={() => dispatch({ type: "browse" })}
+                onChangeRoom={() => dispatch({ type: "home" })}
               />
             </div>
           )}
@@ -115,7 +118,17 @@ export function App() {
               />
             </>
           )}
-          {browsing && !fixing && (
+          {browsing && !fixing && home && (
+            <Home
+              products={products}
+              onStart={(file, product, kind) => {
+                setNotice(null);
+                dispatch({ type: "startRoom", file, product, kind });
+              }}
+              onBrowse={() => dispatch({ type: "browse" })}
+            />
+          )}
+          {browsing && !fixing && !home && (
             <Catalogue
               products={products}
               kind={catalogueKind}

@@ -91,13 +91,14 @@ function MmStepper({ label, noun, value, min, max, presets, onCommit }: MmSteppe
   );
 }
 
-/** Laying options, tucked away: pattern, direction, joint width and colour. */
+/** Laying options, kept in the room's menu: pattern, direction, the skirting and (a countertop) the
+ *  slab's edge. The joints' width and colour are in the Grout dialog. */
 export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirting }: Props) {
   const set = (patch: Partial<Look>) => onChange({ ...look, ...patch });
   const setEdge = (patch: Partial<EdgeSettings>) => edge && onEdgeChange?.({ ...edge, ...patch });
   return (
-    <details className="adjust">
-      <summary>Adjust {subject}</summary>
+    <section className="adjust">
+      <h3>Adjust {subject}</h3>
       <div className="adjust-body">
         <label>
           Pattern
@@ -115,28 +116,6 @@ export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirt
             <option value={45}>Diagonal 45°</option>
           </select>
         </label>
-        {look.layout !== "continuous" && (
-          <div className="row">
-            <label>
-              Joint (mm)
-              <input
-                type="number"
-                min={0}
-                max={20}
-                step={0.5}
-                value={look.grout_mm}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (e.target.value !== "" && v >= 0 && v <= 20) set({ grout_mm: v });
-                }}
-              />
-            </label>
-            <label>
-              Joint colour
-              <input type="color" value={look.grout_color} onChange={(e) => set({ grout_color: e.target.value })} />
-            </label>
-          </div>
-        )}
         {skirting && (
           <div className="skirting-adjust">
             <label className="check">
@@ -180,6 +159,6 @@ export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirt
           </div>
         )}
       </div>
-    </details>
+    </section>
   );
 }

@@ -32,11 +32,12 @@ function Part({ crop }: { crop: Crop }) {
   );
 }
 
-export function BrandLogo() {
+/** The icon and the wordmark, or with `mark` the icon alone (the top bar). */
+export function BrandLogo({ mark = false }: { mark?: boolean }) {
   return (
     <span className="brand-logo" role="img" aria-label="MARMORVIEW">
       <Part crop={MARK} />
-      <Part crop={WORDMARK} />
+      {!mark && <Part crop={WORDMARK} />}
     </span>
   );
 }

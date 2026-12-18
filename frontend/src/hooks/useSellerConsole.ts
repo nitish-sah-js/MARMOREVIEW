@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type EdgeProfile, type Finish, type Kind, type Marble, type TileDetails } from "../api";
 import { useAuth } from "../auth";
 import { isEdgeProfile } from "../lib/edgeProfiles";
+import { collectionsOf, coloursOf, filterProducts, isFiltered, NO_FILTER, type ShopFilter, sizesOf } from "../lib/shopFilter";
 import { shrinkForUpload } from "../lib/image";
 import { aspectDisagrees, type Corners, ratioText } from "../lib/tileOutline";
 import { type ScanResult, useTileScan } from "./useTileScan";
@@ -65,6 +66,13 @@ function edgeProfileOf(profile: EdgeProfile | undefined): EdgeProfile {
   return isEdgeProfile(profile) ? profile : "square";
 }
 
+/** The finishes the shop can filter by. */
+export const FINISH_FILTERS: { key: Finish; label: string }[] = [
+  { key: "polished", label: "Polished" },
+  { key: "honed", label: "Honed" },
+  { key: "matte", label: "Matte" },
+];
+
 /** The sections the shop can filter by ("all" = every section). */
 export const FILTERS: { key: Kind | "all"; label: string }[] = [
   { key: "all", label: "All" },
@@ -94,6 +102,8 @@ export function useSellerConsole(props: Props) {
   const width = sideMm(widthText);
   const height = sideMm(heightText);
   const [finish, setFinish] = useState<Finish>("polished");
+  const [colour, setColour] = useState("");
+  const [collection, setCollection] = useState("");
   const [surfaces, setSurfaces] = useState<Kind[]>(["floor", "wall"]);
   // The thickness is kept twice: as the number that is sent, and as the text the
   // field shows (so it can be emptied and typed over).
@@ -104,7 +114,15 @@ export function useSellerConsole(props: Props) {
   const [profile, setProfile] = useState<EdgeProfile>("square");
   const [mode, setMode] = useState<Mode>("add");
   const [target, setTarget] = useState<Marble | null>(null);
+  // what the list is narrowed by: the section, the finish, the size and typed words
   const [filter, setFilter] = useState<Kind | "all">("all");
+  const [finishFilter, setFinishFilter] = useState<Finish | "all">("all");
+  const [sizeFilter, setSizeFilter] = useState("all");
+  const [colourFilter, setColourFilter] = useState("all");
+  const [collectionFilter, setCollectionFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  // the drawer with the form (the plus button opens it; a product's Edit does too)
+  const [formOpen, setFormOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<Saved | null>(null);
@@ -251,6 +269,8 @@ export function useSellerConsole(props: Props) {
     width_mm: width ?? DEFAULT_WIDTH_MM,
     height_mm: height ?? DEFAULT_HEIGHT_MM,
     finish,
+    colour,
+    collection: collection.trim(),
     surfaces: surfaces.join(","),
     thickness_mm: thicknessMm(),
     overhang_mm: overhangMm(),
@@ -266,6 +286,8 @@ export function useSellerConsole(props: Props) {
     form.append("width_mm", String(d.width_mm));
     form.append("height_mm", String(d.height_mm));
     form.append("finish", d.finish as string);
+    form.append("colour", d.colour as string);
+    form.append("collection", d.collection as string);
     form.append("surfaces", d.surfaces as string);
     form.append("thickness_mm", String(d.thickness_mm));
     form.append("overhang_mm", String(d.overhang_mm));
@@ -282,6 +304,8 @@ export function useSellerConsole(props: Props) {
     setWidthText(String(DEFAULT_WIDTH_MM));
     setHeightText(String(DEFAULT_HEIGHT_MM));
     setFinish("polished");
+    setColour("");
+    setCollection("");
     setSurfaces(["floor", "wall"]);
     setThicknessMm(DEFAULT_THICKNESS_MM);
     setOverhangMm(DEFAULT_OVERHANG_MM);
@@ -306,6 +330,7 @@ export function useSellerConsole(props: Props) {
       const made = await guarded(() => api.createMarble(form));
       if (made) {
         resetForm();
+        setFormOpen(false);
         setSaved({ text: `Added "${made.name}" to the catalog.`, id: made.id });
         load();
         onChange();
@@ -334,6 +359,7 @@ export function useSellerConsole(props: Props) {
       }
       if (updated) {
         resetForm();
+        setFormOpen(false);
         setSaved({ text: `Saved the changes to "${updated.name}".`, id: updated.id });
       }
       load();
@@ -356,6 +382,8 @@ export function useSellerConsole(props: Props) {
     setWidthText(String(m.width_mm));
     setHeightText(String(m.height_mm));
     setFinish(m.finish);
+    setColour(m.colour ?? "");
+    setCollection(m.collection ?? "");
     setSurfaces(m.surfaces);
     setThicknessMm(m.thickness_mm, DEFAULT_THICKNESS_MM);
     setOverhangMm(m.overhang_mm, DEFAULT_OVERHANG_MM);
@@ -363,13 +391,36 @@ export function useSellerConsole(props: Props) {
     setTarget(m);
     setMode("product");
     setError(null);
-    formRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    setFormOpen(true);
+  }
+
+  /** The plus button: the drawer, with an empty form for a new tile. */
+  function openAdd() {
+    resetForm();
+    setError(null);
+    setFormOpen(true);
+  }
+
+  /** The drawer's cross or Cancel: what was typed there is dropped. */
+  function closeForm() {
+    resetForm();
+    setError(null);
+    setFormOpen(false);
+  }
+
+  function clearFilters() {
+    setFilter(NO_FILTER.section);
+    setFinishFilter(NO_FILTER.finish);
+    setSizeFilter(NO_FILTER.size);
+    setColourFilter(NO_FILTER.colour);
+    setCollectionFilter(NO_FILTER.collection);
+    setQuery(NO_FILTER.query);
   }
 
   /** "Show it": the card of the last save, with every section shown so it is there. */
   function showSaved() {
     if (!saved) return;
-    setFilter("all");
+    clearFilters();
     setJump(saved);
   }
 
@@ -381,13 +432,13 @@ export function useSellerConsole(props: Props) {
     card.scrollIntoView?.({ behavior: "smooth", block: "center" });
     card.focus?.({ preventScroll: true });
     setJump(null);
-  }, [jump, marbles, filter]);
+  }, [jump, marbles, filter, finishFilter, sizeFilter, colourFilter, collectionFilter, query]);
 
   async function remove(m: Marble) {
     if (!window.confirm(`Delete "${m.name}" from the catalog? This cannot be undone.`)) return;
     try {
       if (await guarded(() => api.deleteMarble(m.id))) {
-        if (target?.id === m.id) resetForm();
+        if (target?.id === m.id) closeForm();
         load();
         onChange();
       }
@@ -416,8 +467,12 @@ export function useSellerConsole(props: Props) {
     corners && sharp === false ? "This photo looks blurred: the tile will look soft in a room. Take it again if you can." : null;
   const canSave = surfaces.length > 0 && width !== null && height !== null && (mode === "add" ? !!file : true);
 
-  /** The products of a section (the filter). */
-  const shownMarbles = filter === "all" ? marbles : marbles.filter((m) => m.surfaces.includes(filter));
+  /** The products that pass the filter. */
+  const current: ShopFilter = { section: filter, finish: finishFilter, size: sizeFilter, colour: colourFilter, collection: collectionFilter, query };
+  const shownMarbles = filterProducts(marbles, current);
+  const sizes = sizesOf(marbles);
+  const colours = coloursOf(marbles);
+  const collections = collectionsOf(marbles);
 
   return {
     busy,
@@ -434,6 +489,28 @@ export function useSellerConsole(props: Props) {
     commitThickness,
     error,
     filter,
+    finishFilter,
+    sizeFilter,
+    colourFilter,
+    collectionFilter,
+    setColourFilter,
+    setCollectionFilter,
+    colours,
+    collections,
+    colour,
+    collection,
+    setColour,
+    setCollection,
+    query,
+    sizes,
+    formOpen,
+    openAdd,
+    closeForm,
+    clearFilters,
+    filtered: isFiltered(current),
+    setFinishFilter,
+    setSizeFilter,
+    setQuery,
     finish,
     height,
     hint,

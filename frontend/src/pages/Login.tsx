@@ -11,6 +11,24 @@ function touchScreen(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
 }
 
+/** The country codes offered with the phone number (the first is the default). */
+const DIAL_CODES = [
+  { code: "+91", name: "India" },
+  { code: "+977", name: "Nepal" },
+  { code: "+92", name: "Pakistan" },
+  { code: "+880", name: "Bangladesh" },
+  { code: "+94", name: "Sri Lanka" },
+  { code: "+971", name: "United Arab Emirates" },
+  { code: "+966", name: "Saudi Arabia" },
+  { code: "+974", name: "Qatar" },
+  { code: "+965", name: "Kuwait" },
+  { code: "+1", name: "United States / Canada" },
+  { code: "+44", name: "United Kingdom" },
+  { code: "+61", name: "Australia" },
+  { code: "+65", name: "Singapore" },
+  { code: "+49", name: "Germany" },
+];
+
 const POINTS = [
   "Apply tiles, stones, wallpapers & more on any room photo",
   "Get real-time, realistic previews",
@@ -48,6 +66,9 @@ export function Login({ onDone }: { onDone: () => void }) {
   const [showPassword, setShowPassword] = useState(false);
   const [name, setName] = useState("");
   const [shop, setShop] = useState("");
+  const [dial, setDial] = useState(DIAL_CODES[0].code);
+  const [phone, setPhone] = useState("");
+  const [whatsapp, setWhatsapp] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,7 +84,14 @@ export function Login({ onDone }: { onDone: () => void }) {
     setError(null);
     try {
       if (mode === "login") await login(email.trim(), password);
-      else await signup({ email: email.trim(), password, display_name: name.trim(), shop_name: shop.trim() });
+      else {
+        // the phone is optional: sent as "+" and the digits, with its country code
+        const number = phone ? dial + phone : "";
+        await signup({
+          email: email.trim(), password, display_name: name.trim(), shop_name: shop.trim(),
+          ...(number ? { phone: number, phone_is_whatsapp: whatsapp } : {}),
+        });
+      }
       onDone();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : (err as Error).message);
@@ -108,30 +136,32 @@ export function Login({ onDone }: { onDone: () => void }) {
           </p>
           {signingUp && (
             <>
-              <label>
-                <span>
-                  Your name <b aria-hidden="true">*</b>
-                </span>
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Enter your name"
-                  autoComplete="name"
-                  required
-                />
-              </label>
-              <label>
-                <span>
-                  Company name <b aria-hidden="true">*</b>
-                </span>
-                <input
-                  value={shop}
-                  onChange={(e) => setShop(e.target.value)}
-                  placeholder="Enter your company name"
-                  autoComplete="organization"
-                  required
-                />
-              </label>
+              <div className="auth-pair">
+                <label>
+                  <span>
+                    Your name <b aria-hidden="true">*</b>
+                  </span>
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Enter your name"
+                    autoComplete="name"
+                    required
+                  />
+                </label>
+                <label>
+                  <span>
+                    Company name <b aria-hidden="true">*</b>
+                  </span>
+                  <input
+                    value={shop}
+                    onChange={(e) => setShop(e.target.value)}
+                    placeholder="Enter your company name"
+                    autoComplete="organization"
+                    required
+                  />
+                </label>
+              </div>
             </>
           )}
           <label>
@@ -147,6 +177,36 @@ export function Login({ onDone }: { onDone: () => void }) {
               autoFocus={!touchScreen()}
             />
           </label>
+          {signingUp && (
+            <div className="auth-field auth-phone-field">
+              <label htmlFor="auth-phone">Phone (With Country Code)</label>
+              <div className="auth-phone">
+                <select aria-label="Country code" value={dial} onChange={(e) => setDial(e.target.value)}>
+                  {DIAL_CODES.map((c) => (
+                    <option key={c.name} value={c.code} title={c.name}>
+                      {c.code}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  id="auth-phone"
+                  type="tel"
+                  inputMode="numeric"
+                  autoComplete="tel-national"
+                  placeholder="Enter Your Phone Number"
+                  value={phone}
+                  // digits only, and no leading zero: the country code stands in for it
+                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").replace(/^0+/, ""))}
+                  pattern="[0-9]{6,14}"
+                  title="6 to 14 digits, without the country code"
+                />
+              </div>
+              <label className="auth-tick">
+                <input type="checkbox" checked={whatsapp} onChange={(e) => setWhatsapp(e.target.checked)} />
+                Is this your whatsapp no.?
+              </label>
+            </div>
+          )}
           <div className="auth-field">
             <label htmlFor="auth-password">
               <span>

@@ -72,7 +72,7 @@ function open(kind: "floor" | "wall", layers: { k: string; p: string; t: string 
   const room = roomWith(...found);
   render(
     <AuthProvider>
-      <RoomView products={[tile]} initial={{ product: tile, kind }} restore={{ room, layers: layers as never }} onFix={onFix} />
+      <RoomView onBack={() => undefined} onChangeRoom={() => undefined} products={[tile]} initial={{ product: tile, kind }} restore={{ room, layers: layers as never }} onFix={onFix} />
     </AuthProvider>,
   );
   return { onFix, room };
@@ -84,7 +84,7 @@ const chooser = () => screen.findByRole("group", { name: "Which wall is wrong?" 
 describe("Fix a surface: fix, add or remove", () => {
   it("offers a missing wall when the scan found only one", async () => {
     const { onFix, room } = open("wall", [], FLOOR, WALL_1);
-    await userEvent.click(screen.getByRole("button", { name: "Fix a surface" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(onFix).not.toHaveBeenCalled(); // not straight into replacing the only wall
     await userEvent.click(within(await chooser()).getByRole("button", { name: "Add a missing wall" }));
     expect(onFix).toHaveBeenCalledWith(room, undefined, "wall");
@@ -92,14 +92,14 @@ describe("Fix a surface: fix, add or remove", () => {
 
   it("still fixes the only wall", async () => {
     const { onFix, room } = open("wall", [], FLOOR, WALL_1);
-    await userEvent.click(screen.getByRole("button", { name: "Fix a surface" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await userEvent.click(within(await chooser()).getByRole("button", { name: "Wall 1" }));
     expect(onFix).toHaveBeenCalledWith(room, WALL_1, "wall");
   });
 
   it("removes a wall after asking, and the room then has none", async () => {
     const { onFix } = open("wall", [], FLOOR, WALL_1);
-    await userEvent.click(screen.getByRole("button", { name: "Fix a surface" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await userEvent.click(within(await chooser()).getByRole("button", { name: "Remove Wall 1" }));
     expect(window.confirm).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(removals().map((c) => c.url)).toEqual([`/api/rooms/${ROOM}/scan/surfaces/wall-1`]));
@@ -111,7 +111,7 @@ describe("Fix a surface: fix, add or remove", () => {
   it("removes nothing when the customer says no", async () => {
     open("wall", [], FLOOR, WALL_1);
     confirmAnswer = false;
-    await userEvent.click(screen.getByRole("button", { name: "Fix a surface" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await userEvent.click(within(await chooser()).getByRole("button", { name: "Remove Wall 1" }));
     expect(window.confirm).toHaveBeenCalledTimes(1);
     expect(removals()).toEqual([]);
@@ -125,7 +125,7 @@ describe("Fix a surface: fix, add or remove", () => {
     await waitFor(() => expect(composed().length).toBe(1));
     expect(ids(composed()[0])).toEqual([["wall-2"]]);
 
-    await userEvent.click(screen.getByRole("button", { name: "Fix a surface" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await userEvent.click(within(await chooser()).getByRole("button", { name: "Remove Wall 2" }));
     await waitFor(() => expect(composed().length).toBe(2));
     expect(ids(composed()[1])).toEqual([["wall-1"]]);
@@ -133,7 +133,7 @@ describe("Fix a surface: fix, add or remove", () => {
 
   it("goes straight to the floor: there is only ever one", async () => {
     const { onFix, room } = open("floor", [], FLOOR, WALL_1);
-    await userEvent.click(screen.getByRole("button", { name: "Fix a surface" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(onFix).toHaveBeenCalledWith(room, FLOOR, "floor");
   });
 });

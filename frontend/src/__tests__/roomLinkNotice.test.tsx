@@ -103,7 +103,7 @@ const composed = () => calls.some((c) => c.method === "POST" && c.url === `/api/
  *  catalogue (once the person is known), the link's own reads. */
 async function settled() {
   const bar = await screen.findByRole("banner");
-  await within(bar).findByRole("button", { name: "Sign out" });
+  await within(bar).findByRole("button", { name: "Account menu" });
   await waitFor(() => expect(count("/api/marbles")).toBeGreaterThanOrEqual(2));
   await new Promise((r) => setTimeout(r, 0));
 }

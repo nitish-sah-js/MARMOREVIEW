@@ -5,7 +5,7 @@ import { ErrorNote } from "./ErrorNote";
 
 /** The signed-in seller's own profile: the name, the shop's name, the password
  *  and the way out. */
-export function ProfilePanel() {
+export function ProfilePanel({ onSignOut }: { onSignOut?: () => void | Promise<void> } = {}) {
   const { user, logout } = useAuth();
   const profile = useProfile();
   const { busy, message, error } = profile;
@@ -63,7 +63,7 @@ export function ProfilePanel() {
 
       {message && <p className="hint">{message}</p>}
       <ErrorNote message={error} />
-      <button className="ghost small" type="button" onClick={() => void logout()}>
+      <button className="ghost small" type="button" onClick={() => void (onSignOut ? onSignOut() : logout())}>
         Sign out
       </button>
     </form>

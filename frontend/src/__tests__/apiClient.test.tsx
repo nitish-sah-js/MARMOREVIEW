@@ -17,6 +17,8 @@ const seller: User = {
   role: "seller",
   display_name: "Ana",
   shop_name: "Stone",
+  phone: "",
+  phone_is_whatsapp: false,
   is_active: true,
   created_at: "2026-11-01T10:00:00",
   last_login_at: null,

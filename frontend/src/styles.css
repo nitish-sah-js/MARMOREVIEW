@@ -22,10 +22,23 @@
   --slab-shadow: #0000003d;
   --base-face: #e4dccc;
   --base-line: #c7bba6;
+  /* glass: a translucent face over the page's soft colour (theme.css lays it on the cards and bars) */
+  --glass: rgba(255, 255, 255, 0.58);
+  --glass-strong: rgba(255, 255, 255, 0.82);
+  --glass-field: rgba(255, 255, 255, 0.5);
+  --glass-line: rgba(255, 255, 255, 0.7);
+  --glass-edge: rgba(107, 42, 10, 0.1);
+  --glass-border: rgba(107, 42, 10, 0.2); /* the thin line round a control or an inner card */
+  --glass-shadow: 0 8px 32px rgba(70, 36, 12, 0.1);
+  --glass-blur: blur(18px) saturate(160%);
+  --wash-a: rgba(200, 144, 106, 0.38);
+  --wash-b: rgba(160, 74, 15, 0.16);
+  --wash-c: rgba(107, 42, 10, 0.12);
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+/* the dark colours: `data-theme` is set on <html> before the first paint (index.html) and by the
+   toggle in the bar (`hooks/useTheme.ts`); with nothing stored it follows the system */
+:root[data-theme="dark"] {
     --bg: #161513;
     --panel: #201e1b;
     --text: #ece8e1;
@@ -43,8 +56,17 @@
     --slab-shadow: #0000007a;
     --base-face: #2b2620;
     --base-line: #453e34;
+    --glass: rgba(38, 33, 29, 0.55);
+    --glass-strong: rgba(30, 26, 23, 0.84);
+    --glass-field: rgba(255, 255, 255, 0.06);
+    --glass-line: rgba(255, 255, 255, 0.11);
+    --glass-edge: rgba(0, 0, 0, 0.4);
+    --glass-border: rgba(255, 255, 255, 0.16);
+    --glass-shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
+    --wash-a: rgba(200, 144, 106, 0.22);
+    --wash-b: rgba(160, 74, 15, 0.2);
+    --wash-c: rgba(107, 42, 10, 0.3);
     color-scheme: dark;
-  }
 }
 * { box-sizing: border-box; }
 body {
@@ -105,17 +127,48 @@ label small { display: block; margin-top: 4px; }
 .measure { display: grid; gap: 8px; margin-top: 4px; }
 .error { color: var(--danger); font-size: 14px; }
 
+/* The bar: frosted glass, kept at the top of the window; it slides away while the page is
+   scrolled down and comes back on the way up (`hooks/useHideOnScroll.ts`, `.is-hidden`). */
+:root { --bar-h: 62px; }
+/* The page's own scrollbar is not drawn (the page still scrolls, by wheel, touch, keys and
+   the scrolling bar's own hide-on-scroll); the scrollbars inside a panel or a list stay. */
+html { scrollbar-width: none; }
+html::-webkit-scrollbar { display: none; }
 .topbar {
-  display: flex; align-items: center; gap: 24px;
-  padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+  position: sticky; top: 0; z-index: 50;
+  display: flex; align-items: center; gap: 22px;
+  padding: 10px 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  transition: transform 0.3s ease;
 }
-.brand { font-weight: 650; letter-spacing: 0.01em; }
-/* Signed in: the way out, at the bar's right end on every page. */
-.topbar-signout {
-  margin-left: auto; padding: 6px 12px; font-size: 14px;
-  background: none; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); cursor: pointer;
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .topbar {
+    background: color-mix(in srgb, var(--panel) 55%, transparent);
+    border-bottom-color: color-mix(in srgb, var(--panel) 35%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(170%);
+    backdrop-filter: blur(18px) saturate(170%);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.06);
+  }
 }
-.topbar-signout:hover { color: var(--accent); border-color: var(--accent); }
+.topbar.is-hidden { transform: translateY(-100%); }
+@media (prefers-reduced-motion: reduce) { .topbar { transition: none; } }
+.topbar-logo { display: inline-flex; align-items: center; }
+/* the company's name */
+.brand { font-weight: 600; font-size: 17px; letter-spacing: 0.01em; color: var(--accent); }
+/* Signed in: the digital showroom and the way out, at the bar's right end on every page. */
+.topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.topbar-showroom, .topbar-signout {
+  padding: 8px 18px; font-size: 14px; font-weight: 600; border-radius: 999px; cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.topbar-showroom { background: var(--accent); color: var(--accent-text); border: 1px solid var(--accent); text-decoration: none; }
+.topbar .topbar-showroom { color: var(--accent-text); font-size: 14px; }
+.topbar-signout { background: none; color: var(--accent); border: 1px solid var(--accent); }
+@media (hover: hover) {
+  .topbar-showroom:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .topbar-signout:hover { background: var(--accent); color: var(--accent-text); }
+}
 .tabs { display: flex; gap: 6px; }
 main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
@@ -309,8 +362,6 @@ label.button.disabled { pointer-events: none; }
 .photo-buttons { display: grid; gap: 10px; margin-bottom: 6px; }
 @media (hover: hover) and (pointer: fine) { .only-touch { display: none !important; } }
 
-.room-view { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
-.room-stage, .room-panel { min-width: 0; }
 /* The photo (or the before / after frame) at its own aspect, centred on the dark frame. */
 .stage-frame { position: relative; display: flex; justify-content: center; align-items: flex-start; min-height: 120px; scroll-margin-top: 8px; border-radius: var(--radius); overflow: hidden; background: #0d0c0b; }
 .stage-frame .compare { border-radius: 0; }
@@ -325,20 +376,6 @@ label.button.disabled { pointer-events: none; }
 .updating { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; background: #000b; color: #fff; font-size: 13px; padding: 5px 12px; border-radius: 99px; pointer-events: none; }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--panel); }
 
-.room-panel { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 16px; }
-.room-panel .kind-tabs button { flex: 1; padding: 7px 4px; font-size: 13px; }
-.room-panel .hint { margin: 0; }
-.layers { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.layer { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.layer.current { border-color: var(--accent); }
-.layer-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 0; padding: 6px 8px; text-align: left; }
-.layer-pick img { width: 36px; height: 36px; object-fit: cover; border-radius: 4px; flex: none; }
-.layer-pick > span { display: flex; flex-direction: column; min-width: 0; font-size: 14px; }
-/* The name itself, up to two lines (an ellipsis on the flex box cut names mid-letter). */
-.layer-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.layer-pick small { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-.layer-remove { border: 0; border-left: 1px solid var(--line); border-radius: 0; width: 44px; font-size: 20px; line-height: 1; color: var(--muted); }
-
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { border-radius: 99px; font-size: 13px; padding: 5px 12px; }
 .chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); box-shadow: none; }
@@ -352,25 +389,9 @@ label.button.disabled { pointer-events: none; }
 .tray-size { color: var(--muted); font-size: 11px; }
 .tray-name, .tray-size { padding: 0 3px; }
 
-.adjust { border: 1px solid var(--line); border-radius: 8px; }
-.adjust summary { cursor: pointer; padding: 9px 12px; font-size: 14px; font-weight: 600; }
-.adjust-body { padding: 0 12px 4px; border-top: 1px solid var(--line); }
-.room-actions { display: grid; gap: 8px; }
-.room-actions .row > * { text-align: center; }
+.adjust { }
+.adjust-body { padding: 0; }
 .benchmark { display: grid; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--line); }
-
-@media (max-width: 900px) {
-  .room-view { grid-template-columns: minmax(0, 1fr); }
-  .room-panel { position: static; }
-  .stage-photo, .stage-frame .compare img:not(.compare-before) { max-height: 62vh; max-height: 62svh; }
-}
-@media (max-width: 600px) {
-  .room-start { padding: 16px; }
-  .stage-frame { margin: 0 -16px; border-radius: 0; }
-  .tray { display: flex; overflow-x: auto; overflow-y: hidden; max-height: none; scroll-snap-type: x proximity; margin: 0 -16px; padding: 2px 16px 6px; }
-  .tray-item { flex: 0 0 104px; scroll-snap-align: start; }
-  .layer-pick, .layer-remove { min-height: 48px; }
-}
 
 /* A finger, whatever the width (a phone on its side is 640-932 px wide): tap targets of
    40 px, round crosses kept round, and fields of 16 px (iOS Safari zooms the page into a
@@ -388,38 +409,8 @@ label.button.disabled { pointer-events: none; }
 /* Hover colours only where there is a hover: after a tap on a phone they stuck. */
 @media (hover: hover) {
   .cross:hover:not(:disabled) { color: #fff; background: var(--danger); border-color: var(--danger); }
-  .layer-remove:hover { color: var(--danger); }
 }
 
-/* A phone held upright: the photo stays at the top of the screen while the panel scrolls
-   under it, and the tiles come right after the product tabs, so a tile picked is seen
-   landing in the room. (`display: contents` makes the frame a child of the room's grid,
-   the box it sticks within.) */
-@media (max-width: 900px) and (orientation: portrait) {
-  .room-view { gap: 10px; }
-  .room-stage { display: contents; }
-  .stage-frame { position: sticky; top: 0; z-index: 5; box-shadow: 0 6px 12px -8px #0008; }
-  .stage-photo, .stage-frame .compare img:not(.compare-before), .stage-frame .split-canvas { max-height: 46vh; max-height: 46svh; }
-  .room-stage > p, .room-stage > .notice { margin: 0; }
-  .room-stage > .hint { order: 1; } /* the size note after the panel, not between the photo and the tiles */
-  .room-panel > .kind-tabs { order: -3; }
-  .room-panel > .tray-hint, .room-panel > .tray { order: -2; }
-  .room-panel > .layers { order: -1; }
-}
-/* A phone on its side (390-430 px tall): the photo on the left at the screen's height, the
-   panel on the right scrolling on its own, so the photo and the tiles are on screen together. */
-@media (orientation: landscape) and (max-height: 540px) {
-  .room-view { grid-template-columns: minmax(0, 1fr) minmax(250px, 40%); gap: 12px; }
-  .room-panel { position: sticky; top: 8px; max-height: calc(100vh - 16px); max-height: calc(100svh - 16px); overflow-y: auto; }
-  /* room under the photo for the size note: scrolled to its end, the page shows the whole stage */
-  .stage-photo, .stage-frame .compare img:not(.compare-before), .stage-frame .split-canvas { max-height: calc(100vh - 64px); max-height: calc(100svh - 64px); }
-  .room-panel > * { flex-shrink: 0; } /* a scroll box: its children keep their height */
-  .room-panel > .kind-tabs { order: -3; }
-  .room-panel > .tray-hint, .room-panel > .tray { order: -2; }
-  .room-panel > .layers { order: -1; }
-  .tray { max-height: none; }
-  .stage-frame { margin: 0; border-radius: var(--radius); }
-}
 /* The slab's two steppers one under the other where the panel is narrow (a 45 px field). */
 @media (max-width: 900px), (pointer: coarse) {
   .slab-edge-adjust > .slab-edge-steppers { flex-direction: column; align-items: stretch; gap: 10px; }
@@ -433,7 +424,7 @@ label.button.disabled { pointer-events: none; }
 .fixing-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* The tile scanner (components/TileScanner.tsx): full screen, the photo and four corners to drag. */
-.scanner { position: fixed; inset: 0; z-index: 50; background: rgba(20, 18, 16, 0.92); overflow-y: auto; }
+.scanner { position: fixed; inset: 0; z-index: 70; background: rgba(20, 18, 16, 0.92); overflow-y: auto; }
 .scanner-body { max-width: 900px; margin: 0 auto; padding: 16px; color: #f4f2ee; text-align: center; }
 .scanner-body h2 { margin: 4px 0 12px; }
 .scanner-body .hint { color: #d9d4ca; }
@@ -460,5 +451,6 @@ label.button.disabled { pointer-events: none; }
 .presets { display: grid; gap: 8px; margin-top: 14px; }
 .preset-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; max-height: 300px; overflow-y: auto; padding: 2px; }
 .preset-list .tray-item img { aspect-ratio: 4 / 3; }
-.room-actions .presets { margin-top: 0; }
 .preset { display: grid; gap: 6px; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

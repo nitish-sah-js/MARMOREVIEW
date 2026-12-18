@@ -55,6 +55,28 @@
   background: #fff; border: 1px solid #e3e3e3; border-radius: 999px; outline: none;
 }
 .auth-card input::placeholder { color: #7a7a7a; }
+
+/* the name and the company's name share a row, to keep the form on one screen */
+.auth-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.auth-pair label { min-width: 0; }
+@media (max-width: 520px) { .auth-pair { grid-template-columns: 1fr; } }
+
+/* the phone: the country code and the number in one pill, then the WhatsApp tick */
+.auth-card .auth-phone-field { margin-bottom: 10px; }
+.auth-card .auth-phone-field > label { margin-bottom: 6px; }
+.auth-phone {
+  display: flex; align-items: stretch; height: 46px;
+  background: #fff; border: 1px solid #e3e3e3; border-radius: 999px; overflow: hidden;
+}
+.auth-phone:focus-within { border-color: var(--brand-secondary); box-shadow: 0 0 0 3px rgba(200, 144, 106, 0.3); }
+.auth-card .auth-phone input { flex: 1; min-width: 0; height: auto; border: 0; border-radius: 0; box-shadow: none; padding: 0 18px 0 14px; }
+.auth-card .auth-phone input:focus { box-shadow: none; }
+.auth-phone select {
+  flex: none; width: auto; padding: 0 8px 0 16px; font: inherit; font-size: 15px; color: #141414;
+  background: #fff; border: 0; border-right: 1px solid #e3e3e3; outline: none; cursor: pointer;
+}
+.auth-card label.auth-tick { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 14px; cursor: pointer; }
+.auth-card .auth-tick input { width: 18px; height: 18px; padding: 0; margin: 0; flex: none; border-radius: 4px; accent-color: var(--brand-primary); cursor: pointer; }
 /* A browser fills a saved email or password with its own blue-grey and white text: keep the
    field white with black text. (Two rules: a browser drops a rule with a selector it does not know.) */
 .auth-card input:-webkit-autofill,
@@ -108,6 +130,9 @@
   .auth-sub { margin-bottom: 8px; }
   .auth-card label { margin-bottom: 6px; }
   .auth-card input { height: 40px; }
+  .auth-phone { height: 40px; }
+  .auth-card .auth-phone-field { margin-bottom: 6px; }
+  .auth-card label.auth-tick { margin-top: 5px; font-size: 13px; }
   .auth-foot { padding-top: 14px; }
   .auth-submit { height: 42px; }
   .auth-switch { margin-top: 10px; }
@@ -128,6 +153,10 @@
   .auth-card label { margin-bottom: 14px; font-size: 16px; }
   .auth-card label > input, .auth-password { margin-top: 8px; }
   .auth-card input { height: 54px; font-size: 16px; }
+  .auth-phone { height: 54px; }
+  .auth-phone select { font-size: 16px; }
+  .auth-card .auth-phone-field { margin-bottom: 14px; }
+  .auth-card label.auth-tick { font-size: 16px; }
   .auth-eye { width: 38px; height: 38px; }
   .auth-foot { padding-top: 36px; }
   .auth-submit { height: 54px; font-size: 18px; }

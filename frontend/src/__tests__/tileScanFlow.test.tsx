@@ -10,6 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SellerConsole } from "../pages/SellerConsole";
 
+/** The plus button opens the form for a tile in a drawer. */
+async function openForm() {
+  await userEvent.click(await screen.findByRole("button", { name: "Add a tile" }));
+}
+
 vi.mock("../lib/image", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/image")>()),
   downscaleImage: vi.fn(async (f: Blob) => f),
@@ -72,6 +77,7 @@ afterEach(() => {
 describe("SellerConsole: the tile scan", () => {
   it("a photo with a background is cut to its tile, and the corners go with the upload", async () => {
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await userEvent.click(await screen.findByRole("button", { name: "Use this tile" }));
     await userEvent.click(await screen.findByRole("button", { name: "Add to catalog" }));
@@ -84,6 +90,7 @@ describe("SellerConsole: the tile scan", () => {
   it("a photo with no background is uploaded as before", async () => {
     find = { ...FOUND, corners: [[0, 0], [1, 0], [1, 1], [0, 1]], found: false };
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await waitFor(() => expect(posted("/api/seller/tile-scan/detect")).toBeDefined());
     expect(screen.queryByRole("dialog", { name: "Scan a tile" })).toBeNull();
@@ -95,6 +102,7 @@ describe("SellerConsole: the tile scan", () => {
   it("a failed detection leaves the plain upload working", async () => {
     find = "fail";
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await waitFor(() => expect(posted("/api/seller/tile-scan/detect")).toBeDefined());
     await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
@@ -105,6 +113,7 @@ describe("SellerConsole: the tile scan", () => {
 
   it("'Use the photo as it is' sends no corners", async () => {
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await userEvent.click(await screen.findByRole("button", { name: "Use the photo as it is" }));
     await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
@@ -114,6 +123,7 @@ describe("SellerConsole: the tile scan", () => {
 
   it("says when the size typed is not the photo's shape", async () => {
     render(<SellerConsole onChange={() => {}} />); // the photo looks 2 : 1; the form's default is 1200 x 600
+    await openForm();
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await userEvent.click(await screen.findByRole("button", { name: "Use this tile" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Scan a tile" })).toBeNull());
@@ -128,6 +138,7 @@ describe("SellerConsole: the tile scan", () => {
 
   it("picking another photo forgets the last one's corners", async () => {
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await userEvent.click(await screen.findByRole("button", { name: "Use this tile" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Scan a tile" })).toBeNull());
@@ -141,6 +152,7 @@ describe("SellerConsole: the tile scan", () => {
 
   it("opens the camera from the form", async () => {
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await userEvent.click(screen.getByRole("button", { name: "Scan with the camera" }));
     expect(screen.getByRole("dialog", { name: "Scan a tile" })).toBeInTheDocument();
   });
@@ -160,6 +172,7 @@ describe("SellerConsole: a late answer", () => {
       }),
     );
     render(<SellerConsole onChange={() => {}} />);
+    await openForm();
     await userEvent.upload(screen.getByLabelText("Choose slab photo"), photo);
     await userEvent.click(screen.getByRole("button", { name: "Add to catalog" }));
     await waitFor(() => expect(posted("/api/marbles")).toBeDefined());

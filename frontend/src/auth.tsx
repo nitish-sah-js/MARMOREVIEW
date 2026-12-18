@@ -7,7 +7,7 @@ interface AuthValue {
   /** Whether the server has answered yet (the app waits before it routes). */
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  signup: (body: { email: string; password: string; display_name?: string; shop_name?: string }) => Promise<void>;
+  signup: (body: { email: string; password: string; display_name?: string; shop_name?: string; phone?: string; phone_is_whatsapp?: boolean }) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }

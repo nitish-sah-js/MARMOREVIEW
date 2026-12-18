@@ -82,14 +82,21 @@ describe("signing out", () => {
     await new Promise((r) => setTimeout(r, 0));
     render(<AuthProvider><App /></AuthProvider>);
     const bar = await screen.findByRole("banner");
-    const out = await within(bar).findByRole("button", { name: "Sign out" });
+    const menu = await within(bar).findByRole("button", { name: "Account menu" });
+    // the way out is in the account menu
+    const out = {
+      click: async () => {
+        await userEvent.click(menu);
+        await userEvent.click(await within(bar).findByRole("button", { name: "Sign out" }));
+      },
+    };
     // the seller's room is open with their private tile
     await waitFor(() => expect(calls.some((c) => c.url === `/api/rooms/${ROOM}/compose`)).toBe(true));
     expect(screen.getByRole("button", { name: /Back to products/ })).toBeInTheDocument();
     expect(screen.getAllByText("Private Aqua").length).toBeGreaterThan(0);
 
     calls = [];
-    await userEvent.click(out);
+    await out.click();
     await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ });
     await waitFor(() => expect(screen.queryByRole("button", { name: /Back to products/ })).toBeNull());
     await waitFor(() => expect(screen.queryByText("Private Aqua")).toBeNull());
@@ -105,7 +112,7 @@ describe("signing out", () => {
     window.location.hash = `#room=${ROOM}&kind=wall`;
     await new Promise((r) => setTimeout(r, 0));
     render(<AuthProvider><App /></AuthProvider>);
-    await within(await screen.findByRole("banner")).findByRole("button", { name: "Sign out" });
+    await within(await screen.findByRole("banner")).findByRole("button", { name: "Account menu" });
     await waitFor(() => expect(calls.some((c) => c.url === `/api/rooms/${ROOM}/compose`)).toBe(true));
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.getByRole("button", { name: /Back to products/ })).toBeInTheDocument();
