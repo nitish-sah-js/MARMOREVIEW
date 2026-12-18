@@ -4,7 +4,12 @@
   --text: #1d1b18;
   --muted: #6b665e;
   --line: #e2ddd4;
-  --accent: #8a5a2b;
+  /* the brand: primary, secondary, a third (the hover and the links), black and white */
+  --brand-primary: #6B2A0A;
+  --brand-secondary: #C8906A;
+  --brand-third: #A04A0F;
+  --accent: var(--brand-primary);
+  --accent-hover: var(--brand-third);
   --accent-text: #ffffff;
   --danger: #b42318;
   --radius: 10px;
@@ -26,7 +31,8 @@
     --text: #ece8e1;
     --muted: #a39d93;
     --line: #34312c;
-    --accent: #d39a5e;
+    --accent: var(--brand-secondary);
+    --accent-hover: #d9a47f;
     --accent-text: #1b1208;
     --danger: #f97066;
     --slab-top: #413a30;
@@ -61,7 +67,10 @@ button, .button {
 }
 button:disabled { opacity: 0.45; cursor: default; }
 button.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); width: 100%; padding: 10px; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); width: 100%; padding: 10px; transition: background-color 0.15s ease, border-color 0.15s ease; }
+@media (hover: hover) {
+  button.primary:hover:not(:disabled), .button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+}
 .ghost { background: transparent; }
 .small { font-size: 13px; padding: 5px 10px; }
 input, select {
@@ -71,6 +80,17 @@ input, select {
   border-radius: 8px;
   padding: 7px 9px;
 }
+/* an autofilled field keeps the page's own colours (the browser's are blue-grey with white text) */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  box-shadow: 0 0 0 1000px var(--bg) inset;
+  transition: background-color 9999s ease-in-out 0s;
+}
+input:autofill { background: var(--bg); color: var(--text); }
 input[type="color"] { padding: 2px; height: 36px; }
 /* a checkbox, a radio or a slider is not a text field: not the full width, not the field's box */
 input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; margin: 0 8px 0 0; vertical-align: middle; }

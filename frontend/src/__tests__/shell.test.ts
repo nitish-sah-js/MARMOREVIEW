@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Marble, Room, Scan } from "../api";
-import { initialShell, pageOf, shellReducer, type Shell } from "../lib/shell";
+import { initialShell, isHome, pageOf, shellReducer, type Shell } from "../lib/shell";
 
 const tile = { id: "m1", name: "Carrara", surfaces: ["floor", "wall"] } as unknown as Marble;
 const other = { id: "m2", name: "Nero", surfaces: ["countertop"] } as unknown as Marble;
@@ -20,6 +20,7 @@ describe("pageOf", () => {
     expect(pageOf("#admin")).toBe("admin");
     expect(pageOf("#seller")).toBe("seller");
     expect(pageOf("#login")).toBe("login");
+    expect(pageOf("#signup")).toBe("login");
     expect(pageOf("")).toBe("customer");
   });
 
@@ -126,5 +127,13 @@ describe("the app's state", () => {
   it("changes the page and the catalogue's tab", () => {
     expect(shellReducer(start, { type: "page", page: "admin" }).page).toBe("admin");
     expect(shellReducer(start, { type: "catalogueKind", kind: "wall" }).catalogueKind).toBe("wall");
+  });
+});
+
+describe("isHome", () => {
+  it("is the bare address only: a room link or a tile link is for the sign-in page", () => {
+    expect(isHome("")).toBe(true);
+    expect(isHome("#")).toBe(true);
+    for (const hash of ["#login", "#signup", "#seller", "#room=abc&kind=floor", "#tile=m1"]) expect(isHome(hash)).toBe(false);
   });
 });

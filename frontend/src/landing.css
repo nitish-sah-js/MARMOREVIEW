@@ -1,0 +1,97 @@
+@import "@fontsource-variable/outfit";
+
+/* The home page. Its own light palette: it does not follow the app's dark mode. */
+.landing {
+  --land-ink: #141414;
+  --land-text: #3a3a3a;
+  --land-heading: var(--brand-primary);
+  position: relative;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  color: var(--land-ink);
+  font-family: "Outfit Variable", "Outfit", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* the room photo, over a soft neutral that shows until it is there */
+  background: #ece9e4 url("/hero.jpg") center / cover no-repeat;
+  overflow: hidden;
+}
+.landing a { text-decoration: none; color: inherit; }
+
+/* the pill bar */
+.land-nav {
+  position: absolute; z-index: 2; top: 20px; left: 6%; right: 6%;
+  height: 66px; padding: 0 20px 0 26px;
+  display: flex; align-items: center; gap: 32px;
+  background: #fff; border-radius: 999px;
+  /* a soft glow round the pill, and a little depth under it */
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7), 0 0 46px 10px rgba(255, 255, 255, 0.95), 0 0 70px 18px rgba(200, 144, 106, 0.38), 0 12px 40px rgba(107, 42, 10, 0.16);
+}
+.land-logo { display: flex; align-items: center; }
+.brand-logo { display: inline-flex; align-items: center; gap: 8px; }
+/* each part is the logo file cropped to a box: the image is moved and the box clips it */
+.logo-part { position: relative; display: block; overflow: hidden; flex: none; }
+.logo-part img { position: absolute; max-width: none; display: block; user-select: none; }
+
+.land-links { margin-left: auto; display: flex; align-items: center; gap: 28px; }
+.land-link {
+  display: inline-flex; align-items: center; gap: 5px; padding: 0;
+  font: inherit; font-size: 17px; color: #333; background: none; border: 0; cursor: pointer;
+}
+.land-link, .land-login { transition: color 0.15s ease; }
+.land-link:hover, .land-login:hover { color: var(--brand-third); }
+.land-login { font-size: 17px; color: #333; }
+
+/* buttons: the bar's, and the hero's */
+.land-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; font-size: 15px; font-weight: 500; white-space: nowrap;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.land-btn:hover { transform: translateY(-2px); }
+.land-btn:active { transform: translateY(0); }
+/* the primary button; the hover is the third colour, with a glow in the secondary */
+.land-btn.dark { background: var(--brand-primary); color: #fff !important; }
+.land-btn.dark:hover { background: var(--brand-third); box-shadow: 0 8px 22px rgba(160, 74, 15, 0.35); }
+/* the light one is filled with the primary on hover */
+.land-btn.light { background: #fff; color: var(--brand-primary) !important; box-shadow: 0 0 0 1px rgba(200, 144, 106, 0.55); }
+.land-btn.light:hover { background: var(--brand-primary); color: #fff !important; box-shadow: 0 8px 22px rgba(107, 42, 10, 0.3); }
+.land-btn:focus-visible, .land-link:focus-visible, .land-login:focus-visible { outline: 3px solid var(--brand-secondary); outline-offset: 3px; }
+.land-nav .land-btn { height: 44px; padding: 0 22px; font-size: 17px; }
+.land-actions .land-btn { height: 42px; padding: 0 35px; }
+.land-actions .land-btn { gap: 10px; padding: 0 26px 0 32px; }
+/* the arrow in the button moves on when the button is hovered */
+.land-arrow { width: 18px; height: 18px; flex: none; transition: transform 0.2s ease; }
+.land-btn:hover .land-arrow { transform: translateX(4px); }
+
+.land-hero {
+  position: relative; z-index: 1; flex: 1;
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+  /* left-aligned, on the line of the bar's logo */
+  padding: 110px 24px 90px calc(6% + 26px); text-align: left;
+}
+.land-hero h1 {
+  margin: 0; max-width: 735px;
+  font-size: clamp(34px, 5.6vw, 56px); font-weight: 550; line-height: 0.94; letter-spacing: -0.02em;
+  color: var(--land-heading);
+  text-wrap: balance;
+}
+.land-hero p {
+  margin: 28px 0 0; max-width: 620px;
+  font-size: 18px; line-height: 1.55; color: var(--land-text);
+  text-wrap: balance;
+}
+.land-actions { margin-top: 44px; display: flex; gap: 20px; flex-wrap: wrap; justify-content: flex-start; }
+
+@media (max-width: 860px) {
+  .land-links { display: none; }
+  .land-login { margin-left: auto; }
+  .land-nav { left: 14px; right: 14px; top: 14px; gap: 20px; }
+  .land-hero { padding-left: 28px; }
+}
+@media (max-width: 480px) {
+  .land-nav { height: 58px; padding: 0 10px 0 16px; gap: 12px; }
+  .brand-logo { zoom: 0.8; }
+  .land-nav .land-btn { height: 40px; padding: 0 16px; font-size: 15px; }
+  .land-login { font-size: 15px; }
+}

@@ -1,6 +1,6 @@
 /**
  * Who gets which page. Only the admin and the sellers use the app, each with an account:
- * a visitor gets the sign-in page whatever the address says, and a signed-in person the
+ * a visitor gets the home page at the bare address and the sign-in page at any other, and a signed-in person the
  * page the address names, with the ways between the pages in the top bar.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -101,11 +101,77 @@ async function openAt(hash: string) {
 }
 
 describe("a visitor", () => {
-  it.each(["", "#login", "#seller", "#admin", `#room=${ROOM}&kind=wall`, "#tile=cccccccccccccccc"])(
+  it("gets the home page at the bare address, with the way in, and nothing is asked for them", async () => {
+    await openAt("");
+    expect(await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Login" })).toHaveAttribute("href", "#login");
+    expect(screen.getByRole("link", { name: "Try For Free" })).toHaveAttribute("href", "#signup");
+    expect(screen.getByRole("img", { name: "MARMORVIEW" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Login to continue" })).toBeNull();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(asked.filter((url) => url !== "/api/auth/me")).toEqual([]);
+  });
+
+  it("has Pricing, About Us and Contact Us in the bar, and the one button in the hero", async () => {
+    await openAt("");
+    const bar = await screen.findByRole("banner");
+    for (const gone of ["Products", "Solutions", "Blogs"]) expect(within(bar).queryByText(gone)).toBeNull();
+    expect(within(bar).getByRole("link", { name: "Pricing" })).toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "About Us" })).toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Contact Us" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Book demo" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Try our visualizer" })).toBeInTheDocument();
+  });
+
+  it("gets the same screen for signing in and signing up, switched by the line under the form", async () => {
+    await openAt("#login");
+    expect(await screen.findByRole("heading", { name: /Showcase your products in real rooms/ })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "MARMORVIEW" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Create Account" }));
+    expect(await screen.findByRole("heading", { name: "Create a seller account" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Showcase your products in real rooms/ })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Your name/)).toBeRequired();
+    expect(screen.getByLabelText(/^Company name/)).toBeRequired();
+    expect(screen.queryByLabelText(/Shop name/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Login" }));
+    expect(await screen.findByRole("heading", { name: "Login to continue" })).toBeInTheDocument();
+  });
+
+  it("will not create an account until the name and the company name are filled in", async () => {
+    await openAt("#signup");
+    await userEvent.type(await screen.findByLabelText(/Email Address/), "new@example.com");
+    await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
+    const create = screen.getByRole("button", { name: "Create the account" });
+    expect(create).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/^Your name/), "Ana");
+    expect(create).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/^Company name/), "Ana Tiles");
+    expect(create).toBeEnabled();
+  });
+
+  it("shows and hides the password", async () => {
+    await openAt("#login");
+    const field = await screen.findByLabelText(/^Password/);
+    expect(field).toHaveAttribute("type", "password");
+    await userEvent.click(screen.getByRole("button", { name: "Show the password" }));
+    expect(field).toHaveAttribute("type", "text");
+  });
+
+  it("goes from the home page to the sign-in page and to the account form", async () => {
+    await openAt("");
+    await userEvent.click(await screen.findByRole("link", { name: "Login" }));
+    expect(await screen.findByRole("heading", { name: "Login to continue" })).toBeInTheDocument();
+    window.location.hash = "";
+    await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ });
+    await userEvent.click(screen.getByRole("link", { name: "Try For Free" }));
+    expect(await screen.findByRole("heading", { name: "Create a seller account" })).toBeInTheDocument();
+  });
+
+  it.each(["#login", "#seller", "#admin", `#room=${ROOM}&kind=wall`, "#tile=cccccccccccccccc"])(
     "gets the sign-in page at the address %j, and nothing is asked for them",
     async (hash) => {
       await openAt(hash);
-      expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "Login to continue" })).toBeInTheDocument();
       await new Promise((r) => setTimeout(r, 20));
       expect(asked.filter((url) => url !== "/api/auth/me")).toEqual([]);
       expect(screen.queryByText(/room link/)).toBeNull();
@@ -115,11 +181,11 @@ describe("a visitor", () => {
   it("gets the room of the address once they have signed in", async () => {
     products = [tile];
     await openAt(`#room=${ROOM}&kind=wall`);
-    await screen.findByRole("heading", { name: "Sign in" });
+    await screen.findByRole("heading", { name: "Login to continue" });
 
-    await userEvent.type(screen.getByLabelText("Email"), "seller@example.com");
-    await userEvent.type(screen.getByLabelText("Password"), "a long enough password");
-    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await userEvent.type(screen.getByLabelText(/Email Address/), "seller@example.com");
+    await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
+    await userEvent.click(screen.getByRole("button", { name: "Login" }));
 
     await waitFor(() => expect(asked).toContain(`/api/rooms/${ROOM}/compose`));
     expect(screen.getByRole("button", { name: /Back to products/ })).toBeInTheDocument();
@@ -128,12 +194,12 @@ describe("a visitor", () => {
   it("lands on the products after signing in at the sign-in address", async () => {
     products = [tile];
     await openAt("#login");
-    await userEvent.type(await screen.findByLabelText("Email"), "seller@example.com");
-    await userEvent.type(screen.getByLabelText("Password"), "a long enough password");
-    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await userEvent.type(await screen.findByLabelText(/Email Address/), "seller@example.com");
+    await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
+    await userEvent.click(screen.getByRole("button", { name: "Login" }));
 
     expect(await screen.findByText("Aqua")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Login to continue" })).toBeNull();
     expect(window.location.hash).toBe("");
   });
 });
@@ -161,15 +227,15 @@ describe("a signed-in seller", () => {
     expect(within(line).getByRole("link", { name: "your catalogue" })).toHaveAttribute("href", "#seller");
   });
 
-  it("signs out from the top bar on every page, to the sign-in page", async () => {
+  it("signs out from the top bar on every page, to the home page", async () => {
     for (const hash of ["", "#seller"]) {
       signedIn = true;
       const { unmount } = await openAt(hash);
       const bar = await screen.findByRole("banner");
       const button = await within(bar).findByRole("button", { name: "Sign out" });
       await userEvent.click(button);
-      expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
-      expect(within(bar).queryByRole("button", { name: "Sign out" })).toBeNull();
+      expect(await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
       expect(asked).toContain("/api/auth/logout");
       unmount();
     }

@@ -125,14 +125,16 @@ describe("a view follows what it shows", () => {
     expect(await screen.findByText("Aqua")).toBeInTheDocument();
 
     await userEvent.click(out);
-    await screen.findByRole("heading", { name: "Sign in" });
+    await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ });
     expect(screen.queryByText("Aqua")).toBeNull();
 
     // the next person signs in on the same phone: their tiles, none of the last person's
     calls = [];
-    await userEvent.type(screen.getByLabelText("Email"), "next@example.com");
-    await userEvent.type(screen.getByLabelText("Password"), "a long enough password");
-    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await userEvent.click(screen.getByRole("link", { name: "Login" }));
+    await screen.findByRole("heading", { name: "Login to continue" });
+    await userEvent.type(screen.getByLabelText(/Email Address/), "next@example.com");
+    await userEvent.type(screen.getByLabelText(/^Password/), "a long enough password");
+    await userEvent.click(screen.getByRole("button", { name: "Login" }));
     expect(await screen.findByText("Basalt")).toBeInTheDocument();
     expect(screen.queryByText("Aqua")).toBeNull();
     expect(calls.some((c) => c.url === "/api/marbles")).toBe(true);

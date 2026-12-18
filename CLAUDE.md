@@ -795,9 +795,18 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   was no answer, and a 401 outside `/api/auth/*` signs the page out through `AuthProvider`).
   No page may pass 500 lines. Where this file says a page "keeps" a state (`RoomView` keeps
   its room), the state is in that page's hook: the page is still what stays mounted.
-- **Signed out, every address is the sign-in page** (`App.tsx`: `if (!user)`): nothing but
-  `/api/auth/me` is asked for a visitor, and `useLinks` follows a room or tile link only
-  once somebody is signed in (so a link opened signed out opens after the sign-in).
+- **Signed out, the bare address is the home page and every other address is the sign-in
+  page** (`App.tsx`: `if (!user)`, `lib/shell.ts` `isHome`): nothing but `/api/auth/me` is
+  asked for a visitor, and `useLinks` follows a room or tile link only once somebody is
+  signed in (so a link opened signed out opens after the sign-in). The home page
+  (`pages/Landing.tsx`, `landing.css`, Outfit via `@fontsource-variable/outfit`) has its own
+  bar (About Us, Contact Us, Login, Try For Free) and no API call, text left-aligned; its Login
+  is `#login`, its Try For Free / Try our visualizer `#signup`. `pages/Login.tsx` + `auth.css` is
+  the sign-in and the sign-up on one screen (a frosted panel about the product, the form beside
+  it; no top bar; the line under the form switches between the two, `useHash` follows the address). Its background is `frontend/public/hero.jpg` (a neutral
+  shows until the file exists). The logo is `public/marmorview-logo.svg`, shown cropped into
+  an icon + wordmark lockup by `components/BrandLogo.tsx` (the file itself is never redrawn).
+  About Us / Contact Us go nowhere yet (`#`). Signing out lands on the home page.
 - The room flow (the page id is still `"customer"` in `lib/shell.ts`): `Catalogue` (the
   signed-in person's own products; an empty tab links to `#seller`) → `RoomView` (upload,
   scan, compose, chips, `AdjustPanel`) → "Fix a surface" opens `Visualize` with a

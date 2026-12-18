@@ -77,7 +77,7 @@ afterEach(() => {
 });
 
 describe("signing out", () => {
-  it("returns to the sign-in page: no room, no tile, no notice", async () => {
+  it("returns to the home page: no room, no tile, no notice", async () => {
     window.location.hash = `#room=${ROOM}&kind=wall`;
     await new Promise((r) => setTimeout(r, 0));
     render(<AuthProvider><App /></AuthProvider>);
@@ -90,7 +90,7 @@ describe("signing out", () => {
 
     calls = [];
     await userEvent.click(out);
-    await screen.findByRole("heading", { name: "Sign in" });
+    await screen.findByRole("heading", { name: /Experience Every Tile Before You Buy/ });
     await waitFor(() => expect(screen.queryByRole("button", { name: /Back to products/ })).toBeNull());
     await waitFor(() => expect(screen.queryByText("Private Aqua")).toBeNull());
     // nothing is asked for the visitor, and nothing composes the seller's room

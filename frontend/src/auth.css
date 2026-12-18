@@ -1,0 +1,141 @@
+/* The sign-in and the sign-up screen: a frosted panel about the product, and the form.
+   Sized to fit one screen (the sign-up form is the tallest): compact by default, roomier
+   when the window is tall. The page still scrolls if a window is smaller than even that. */
+.auth-page {
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px 5vw;
+  color: #141414;
+  --auth-heading: var(--brand-primary);
+  font-family: "Outfit Variable", "Outfit", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* the room photo, over a soft neutral that shows until it is there */
+  background: #ece9e4 url("/hero.jpg") center / cover no-repeat;
+}
+.auth-shell {
+  width: 100%; max-width: 1670px;
+  display: grid; grid-template-columns: 803fr 758fr; gap: clamp(28px, 5vw, 100px);
+  align-items: stretch;
+}
+.auth-info, .auth-card { border-radius: 32px; padding: 28px 36px; }
+
+/* the left: frosted glass over the photo */
+.auth-info {
+  display: flex; flex-direction: column; justify-content: center;
+  background: rgba(255, 255, 255, 0.5);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  outline: 1px solid rgba(200, 144, 106, 0.35); outline-offset: -1px;
+  -webkit-backdrop-filter: blur(28px) saturate(1.1); backdrop-filter: blur(28px) saturate(1.1);
+  box-shadow: 0 28px 70px rgba(107, 42, 10, 0.3), 0 10px 26px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(200, 144, 106, 0.25);
+}
+.auth-logo { display: inline-flex; align-self: flex-start; text-decoration: none; margin-bottom: 24px; }
+.auth-kicker { margin: 0 0 14px; font-size: 20px; font-weight: 400; }
+.auth-info h1 { margin: 0; color: var(--auth-heading); font-size: clamp(28px, 2.7vw, 42px); font-weight: 450; line-height: 1.2; letter-spacing: -0.01em; }
+.auth-lead { margin: 16px 0 0; font-size: 16px; line-height: 1.5; max-width: 720px; }
+.auth-points { list-style: none; margin: 20px 0 0; padding: 0; display: grid; gap: 12px; }
+.auth-points li { display: flex; align-items: center; gap: 10px; font-size: 16px; }
+.auth-check { width: 22px; height: 22px; flex: none; color: var(--brand-third); }
+
+/* the right: the form */
+.auth-card {
+  display: flex; flex-direction: column;
+  background: #fff;
+  box-shadow: 0 28px 70px rgba(107, 42, 10, 0.3), 0 10px 26px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(200, 144, 106, 0.25);
+}
+.auth-card h2 { margin: 0; color: var(--auth-heading); font-size: 30px; font-weight: 450; line-height: 1.2; }
+.auth-sub { margin: 6px 0 14px; font-size: 15px; line-height: 1.4; }
+.auth-card label { display: block; margin: 0 0 10px; font-size: 14px; color: #141414; }
+.auth-card label b { color: var(--brand-third); font-weight: 400; }
+.auth-card label > input { margin-top: 6px; }
+.auth-card .auth-field { margin-bottom: 0; }
+.auth-card .auth-field > label { margin-bottom: 0; }
+.auth-card input {
+  width: 100%; height: 46px; padding: 0 18px;
+  font: inherit; font-size: 15px; color: #141414;
+  background: #fff; border: 1px solid #e3e3e3; border-radius: 999px; outline: none;
+}
+.auth-card input::placeholder { color: #7a7a7a; }
+/* A browser fills a saved email or password with its own blue-grey and white text: keep the
+   field white with black text. (Two rules: a browser drops a rule with a selector it does not know.) */
+.auth-card input:-webkit-autofill,
+.auth-card input:-webkit-autofill:hover,
+.auth-card input:-webkit-autofill:focus,
+.auth-card input:-webkit-autofill:active {
+  -webkit-text-fill-color: #141414;
+  caret-color: #141414;
+  box-shadow: 0 0 0 1000px #fff inset;
+  transition: background-color 9999s ease-in-out 0s;
+}
+.auth-card input:-webkit-autofill:focus { box-shadow: 0 0 0 1000px #fff inset, 0 0 0 3px rgba(200, 144, 106, 0.3); }
+.auth-card input:autofill { background: #fff; color: #141414; }
+.auth-card input:focus { border-color: var(--brand-secondary); box-shadow: 0 0 0 3px rgba(200, 144, 106, 0.3); }
+.auth-password { position: relative; margin-top: 6px; }
+.auth-password input { padding-right: 52px; }
+/* Edge draws its own reveal button in a password field: the page has its own */
+.auth-password input::-ms-reveal, .auth-password input::-ms-clear { display: none; }
+.auth-eye {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  width: 34px; height: 34px; padding: 0; display: grid; place-items: center;
+  background: none; border: 0; border-radius: 50%; color: #333; cursor: pointer;
+}
+.auth-eye { transition: background-color 0.15s ease, color 0.15s ease; }
+.auth-eye:hover { background: rgba(200, 144, 106, 0.2); color: var(--brand-primary); }
+.auth-hint { margin: 6px 0 0; font-size: 13px; color: #666; }
+.auth-card .error { margin: 10px 0 0; }
+/* the button and the line under it sit at the card's foot: the panel beside it may be taller */
+.auth-foot { margin-top: auto; padding-top: 22px; }
+.auth-submit {
+  width: 100%; height: 48px; padding: 0;
+  font: inherit; font-size: 17px; font-weight: 500; color: #fff;
+  background: var(--brand-primary); border: 0; border-radius: 999px; cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, background-color 0.15s ease;
+}
+.auth-submit:hover:not(:disabled) { background: var(--brand-third); transform: translateY(-2px); box-shadow: 0 8px 22px rgba(160, 74, 15, 0.35); }
+.auth-submit:active:not(:disabled) { transform: translateY(0); }
+.auth-submit:focus-visible, .auth-switch button:focus-visible { outline: 3px solid var(--brand-secondary); outline-offset: 3px; }
+.auth-submit:disabled { opacity: 0.45; cursor: default; }
+.auth-switch { margin: 14px 0 0; text-align: center; font-size: 16px; }
+.auth-switch button {
+  padding: 0; font: inherit; font-weight: 500; color: var(--brand-third); background: none; border: 0; cursor: pointer;
+  transition: color 0.15s ease;
+}
+.auth-switch button:hover { color: var(--brand-primary); text-decoration: underline; }
+
+/* a very short window: tighter still */
+@media (max-height: 660px) and (min-width: 981px) {
+  .auth-page { padding: 10px 5vw; }
+  .auth-info, .auth-card { padding: 20px 32px; }
+  .auth-sub { margin-bottom: 8px; }
+  .auth-card label { margin-bottom: 6px; }
+  .auth-card input { height: 40px; }
+  .auth-foot { padding-top: 14px; }
+  .auth-submit { height: 42px; }
+  .auth-switch { margin-top: 10px; }
+}
+
+/* a tall window: the roomier sizes of the design */
+@media (min-height: 900px) and (min-width: 981px) {
+  .auth-page { padding: 32px 5vw; }
+  .auth-info, .auth-card { border-radius: 40px; padding: 40px; }
+  .auth-logo { margin-bottom: 36px; }
+  .auth-kicker { margin-bottom: 22px; font-size: 26px; }
+  .auth-info h1 { font-size: clamp(32px, 3.2vw, 48px); line-height: 1.25; }
+  .auth-lead { margin-top: 26px; font-size: 18px; line-height: 1.55; }
+  .auth-points { margin-top: 30px; gap: 18px; }
+  .auth-points li { font-size: 18px; }
+  .auth-card h2 { font-size: 36px; }
+  .auth-sub { margin: 8px 0 22px; font-size: 18px; }
+  .auth-card label { margin-bottom: 14px; font-size: 16px; }
+  .auth-card label > input, .auth-password { margin-top: 8px; }
+  .auth-card input { height: 54px; font-size: 16px; }
+  .auth-eye { width: 38px; height: 38px; }
+  .auth-foot { padding-top: 36px; }
+  .auth-submit { height: 54px; font-size: 18px; }
+  .auth-switch { margin-top: 22px; font-size: 18px; }
+}
+
+@media (max-width: 980px) {
+  .auth-shell { grid-template-columns: 1fr; }
+  .auth-info, .auth-card { border-radius: 28px; padding: 24px 22px; }
+  .auth-card h2 { font-size: 28px; }
+}

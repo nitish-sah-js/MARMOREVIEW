@@ -74,8 +74,15 @@ export type ShellAction =
 export function pageOf(hash: string): Page {
   if (hash.startsWith("#admin")) return "admin";
   if (hash.startsWith("#seller")) return "seller";
-  if (hash.startsWith("#login")) return "login";
+  if (hash.startsWith("#login") || hash.startsWith("#signup")) return "login";
   return "customer";
+}
+
+/** The bare address: a signed-out visitor gets the home page here. Any other address (a
+ *  room link, a tile link, the seller's page) is the sign-in page, and is followed once
+ *  they have signed in. */
+export function isHome(hash: string): boolean {
+  return hash === "" || hash === "#";
 }
 
 export function initialShell(hash: string): Shell {

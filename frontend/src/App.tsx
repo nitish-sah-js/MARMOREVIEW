@@ -4,10 +4,12 @@ import type { Kind, Marble } from "./api";
 import { useAuth } from "./auth";
 import { TopBar } from "./components/TopBar";
 import { useCatalogue } from "./hooks/useCatalogue";
+import { useHash } from "./hooks/useHash";
 import { useLinks } from "./hooks/useLinks";
-import { initialShell, shellReducer } from "./lib/shell";
+import { initialShell, isHome, shellReducer } from "./lib/shell";
 import { Admin } from "./pages/Admin";
 import { Catalogue } from "./pages/Catalogue";
+import { Landing } from "./pages/Landing";
 import { Login } from "./pages/Login";
 import { RoomView } from "./pages/RoomView";
 import { SellerConsole } from "./pages/SellerConsole";
@@ -19,11 +21,13 @@ import { ErrorNote } from "./components/ErrorNote";
  * (`lib/shell.ts`), the catalogue is a hook that follows who is signed in
  * (`hooks/useCatalogue.ts`), and the address is followed by another (`hooks/useLinks.ts`).
  *
- * Everything needs an account (a seller's, or the admin's): without one, whatever the
- * address says, the page is the sign-in page.
+ * Everything needs an account (a seller's, or the admin's): without one, the bare
+ * address is the home page (`pages/Landing.tsx`) and every other address is the sign-in
+ * page.
  */
 export function App() {
   const { user, loading } = useAuth();
+  const hash = useHash();
   const [shell, dispatch] = useReducer(shellReducer, window.location.hash, initialShell);
   const { page, catalogueKind, picked, browsing, fixing, scanPatch, restore } = shell;
   const catalogue = useCatalogue(user?.id);
@@ -60,13 +64,11 @@ export function App() {
   };
 
   if (!user) {
-    return (
-      <>
-        <TopBar page={page} user={null} />
-        {/* signed in: the page that was asked for (the address still says which) */}
-        <main>{!loading && <Login onDone={page === "login" ? leaveLogin : () => undefined} />}</main>
-      </>
-    );
+    // the home page owns its whole screen (its own bar); while the first answer of who is
+    // signed in is awaited the page is blank, as the sign-in page is
+    if (isHome(hash)) return loading ? null : <Landing />;
+    // the sign-in page has its own screen (and its own logo), no top bar
+    return loading ? null : <Login onDone={page === "login" ? leaveLogin : () => undefined} />;
   }
 
   return (
