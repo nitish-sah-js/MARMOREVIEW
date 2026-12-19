@@ -350,6 +350,9 @@ weakest link. One measurement in the UI removes that error.
 
 ## Run (development)
 
+A new PC, step by step (Ubuntu, then Windows with Postgres): [docs/setup.md](docs/setup.md).
+What follows is the short version.
+
 Backend (Python 3.12):
 ```
 cd backend
