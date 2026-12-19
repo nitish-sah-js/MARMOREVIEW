@@ -120,6 +120,20 @@ uv pip install --python .venv --no-build-isolation "git+https://github.com/faceb
 uv pip install --python .venv "git+https://github.com/microsoft/MoGe.git@7ff472ddecc2f05fa2efc5396337b3e0de5f7247"
 ```
 
+**RTX 50 series (5060, 5070, 5080, 5090) and other new cards:** the `torch==2.6.0` line
+above does not run on them: its build stops at `sm_90`, and these cards are `sm_120`. The
+worker then says `no kernel image is available for execution on the device` and
+`This worker cannot start without the label model, SAM 2, the lighting model`. On such a
+PC install this PyTorch (CUDA 12.8) in place of the `torch` line, then do the rest of the
+step. It needs NVIDIA driver 570 or newer.
+
+```bash
+uv pip install --python .venv torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
+```
+
+If it is installed after the `sam2` line, install `sam2` again afterwards (the same line
+with `--reinstall` after `--python .venv`).
+
 **5. Check that Python sees the card.** It must print `True` and the card's name:
 
 ```powershell
@@ -130,6 +144,14 @@ Ubuntu:
 
 ```bash
 .venv/bin/python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+
+`True` is not enough on a new card: `torch` can see it and still have no kernels for it.
+This line also runs something on the card, and prints the architectures the build
+supports (the card's own, `sm_120` for a 50 series, must be in the list):
+
+```bash
+.venv/bin/python -c "import torch; print(torch.cuda.get_arch_list()); print((torch.ones(1).cuda() + 1).item())"
 ```
 
 **6. Write the settings.** Windows: open the file, say **Yes** to making a new file, put
@@ -275,6 +297,7 @@ Other commands: `systemctl status marble-worker`, `sudo systemctl restart marble
 | `the app does not answer` | Open the app's address in a browser on that PC. If it opens there, Cloudflare may be blocking the worker: look at the security events in its dashboard |
 | `This worker cannot start without ...` | A model did not load. The reason is a few lines above; usually a step of Part 2.4 was missed, or a download failed |
 | Step 2.5 prints `False` | Update the NVIDIA driver (Ubuntu: `sudo ubuntu-drivers install`), restart, and run the `torch` line of step 2.4 again |
+| `sm_120 is not compatible with the current PyTorch installation`, or `no kernel image is available for execution on the device` | The card is newer than the PyTorch of step 2.4 (an RTX 50 series). Install the CUDA 12.8 PyTorch from the note in step 2.4, then start the worker again |
 | Ubuntu: step 2.4 fails building `sam2` | `build-essential` is missing: run step 2.2 again, then the `sam2` line |
 | Ubuntu: the service stops at once | `journalctl -u marble-worker -n 50`; usually `.env.local` is missing, or the paths in the service file are not the ones of this PC |
 | The seller sees "The scanner is not connected" | No worker is connected: look at the log of both PCs (`worker.log`, or `journalctl -u marble-worker`) |
@@ -320,6 +343,10 @@ changed, run step 2.4 again before that.
 
 The worker was tested with the real models as a separate program on the main PC. It has
 not run on an RTX 4000 or through Cloudflare yet, so do Part 4 before sellers depend on it.
+
+The RTX 50 series fix (`torch==2.7.1`, CUDA 12.8) is what PyTorch's own release notes
+call for, but it has not been run on a 5060 Ti with this app yet: the first start on such a
+PC tells. The other PCs stay on `torch==2.6.0` until it is checked.
 
 The Ubuntu commands were written from the Windows ones and the worker's code, which has
 nothing Windows-only in it, but they have not been run on an Ubuntu PC yet. If a step
