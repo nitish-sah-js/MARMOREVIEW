@@ -668,7 +668,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - The scan errs towards objects: an unsure pixel is the object's (a small untiled strip
   is fine, tile on furniture is not).
 - **A seller's catalogue is the seller's.** Nobody else sees it: not another
-  seller, not a visitor. The admin sees every seller's. `Marble.owner_id` says whose
+  seller, not a visitor. The admin sees every seller's. `Marble.colour` / `.collection` (migration 0006; "" = not said) are what the seller says a product is, to find it by. `Marble.owner_id` says whose
   a product is, and it is never empty. The session is a cookie (`mv_auth`), so the
   browser never asserts who it is.
 - **Nobody but the sellers and the admin uses the app** (the owner's decision,
@@ -807,7 +807,20 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   shows until the file exists). The logo is `public/marmorview-logo.svg`, shown cropped into
   an icon + wordmark lockup by `components/BrandLogo.tsx` (the file itself is never redrawn).
   About Us / Contact Us go nowhere yet (`#`). Signing out lands on the home page.
-- The room flow (the page id is still `"customer"` in `lib/shell.ts`): `Catalogue` (the
+- **The first screen once signed in** (`pages/Home.tsx`, `home.css`, `components/HomePreview.tsx`,
+  `lib/demoRooms.ts`, `hooks/useDemoRoom.ts`; the design is `tile-visualizer-front-page.html`, in the brand
+  colours and Outfit): "Let's Transform Your Space", the two steps, *Upload your room photo*, and a live
+  before/after preview, then demo rooms by kind of room. A photo (the seller's, or a demo room's, which
+  `useDemoRoom` fetches from Pexels and hands on as a file) starts the room at once: `shell` action
+  `startRoom` -> `picked` is the first floor tile (else wall, else countertop; the room view's tray
+  changes it) and `start` is the photo, which `useRoomView` uploads once per `start.n` as if it had been
+  picked there. With no tile at all it says so and uploads nothing. The step *Try our products in your
+  room* opens the tiles (`browse`: `home` false); the logo goes back (`home`); a room link that could not
+  be opened says "pick a tile" and shows the tiles (`tiles`). **Placeholders, not features**: the QR row,
+  the "160 / 1,000+ / 10 sec" figures, the category counts, the "Floor detected 98%" chip and the
+  preview's "after" (the same photo, un-greyed) are the design's own; the demo photos are hotlinked from
+  Pexels. *Open Digital Showroom* (top bar) goes nowhere yet.
+- The room flow (the page id is still `"customer"` in `lib/shell.ts`): `Home` (above), or `Catalogue` (the
   signed-in person's own products; an empty tab links to `#seller`) → `RoomView` (upload,
   scan, compose, chips, `AdjustPanel`) → "Fix a surface" opens `Visualize` with a
   surface to replace; its result goes back through `/scan/surfaces`.
@@ -819,6 +832,42 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `training/{room}/removed/`). With one wall the button used to replace it without asking,
   so a second wall could not be added. Two walls the scan found as one: remove it, then
   add each on its own. A layer that named the removed surface goes back to "all".
+- **The room view's layout** (`pages/RoomView.tsx`, `room.css`; the logic stays in `hooks/useRoomView.ts`): the photo
+  with its tools on the left, the tiles on the right. Above the photo `RoomToolbar` (back to the products, *Edit* =
+  "Fix a surface", *Split*, and at the right *Download*, *Change room* = the first screen, *Menu*); the photo is
+  the before / after slider with a full-screen button (`hooks/useFullscreen.ts`: the browser's own, else the frame
+  stretched over the page, Esc to leave) and a round upload button; under it `RoomBar` (the section's tile, *Reset*
+  = every tile off, *Grout*). *Grout* opens `GroutMenu` (gap slider 0-20 mm + the 25 colours of `lib/grout.ts` + any
+  colour; a continuous slab has none). The *Menu* holds what is left: `AdjustPanel` (pattern, direction, skirting, a
+  countertop's slab edge: no joint fields any more), remove the tile, take a photo, save / start from a saved room,
+  the admin's benchmark. On the right `TilePanel`: the Wall / Floor / Countertop tabs (a dot where a tile is laid),
+  surface chips and the split controls (`SplitPanel`), a search (`lib/tileList.ts`: name, finish, size), a sort (new
+  first is the server's order) and a list / grid switch. The list / grid choice and the tiles used last (`Recently used` row, `lib/recentTiles.ts`) are kept
+  per signed-in person in `localStorage` (`hooks/useStored.ts`: `mv.tileView.<id>`, `mv.recentTiles.<id>`). *F* opens the
+  photo full screen and back (`lib/keys.ts` `fullscreenKey`: not while typing); *Menu* has *Copy room link*. No cart, company, applied products, layout or compare
+  buttons: the compare is the slider that was there.
+- **A tile per wall** (`lib/surfaceTiles.ts`, pure; `useRoomView` keeps `tiles`): each kind has `all` (the tile of every
+  surface with none of its own) and `own` (surface target -> its tile, or `null` = left bare). *All walls* selected: a pick
+  lays one tile on all of them and drops the walls' own; a wall selected by its chip: the pick, the grout, the pattern and
+  *Remove the tile* are that wall's only (a change made on *All walls* changes that one thing on each wall and keeps the
+  rest). Selecting a chip never draws again. `composeLayersOf` groups equal tiles into one layer (the server takes 20,
+  `ComposeIn.layers`); the room link keeps them per wall (`storeTiles` / `restoreTiles`, the old links still open); another
+  photo drops the walls' own tiles (`forNewRoom`), a removed wall takes its own with it (`forScan`), one fixed into a box
+  (or back) keeps it under its new id (`carryTile`, by `ScanPatch.replaced`). A tile picked on the products page goes where
+  the buttons say too. `AdjustPanel` / `GroutMenu` hand on only the setting that was touched, also when it is the value
+  shown: what the walls do not share (`differing`) reads "Varies". A bare surface cannot be split (the mode closes).
+- **Which wall is which** (`components/SurfaceHover.tsx`, `hooks/useSurfaceMap.ts`, `lib/surfaceMap.ts`): the mouse over the
+  photo, or over a surface's chip (`SurfaceChips` `onPoint`), tints that surface and shows its name; it changes nothing and
+  takes no press. The scan's masks, shrunk to 900 px, say what is under the mouse; a device without hover never asks for them.
+- **Light and dark, with glass** (`theme.css`, last in `main.tsx`; the colours are variables in `styles.css`): `data-theme`
+  on `<html>` is `light` or `dark`, set before the first paint by the script in `index.html` and after that by
+  `hooks/useTheme.ts` (the `ThemeToggle` in the top bar; kept in `localStorage` as `mv.theme` on the device, not per person;
+  nothing chosen = the system's look, followed live). Dark colours live only under `:root[data-theme="dark"]` (no
+  `prefers-color-scheme` rule: add a colour to both blocks). Cards and bars (`.panel`, `.card`, the room's toolbar / bar /
+  dialog, the top bar) are `--glass` over soft colour pools (`--wash-*`) on the `body`, with `backdrop-filter`; a pop-up
+  inside a glass bar (`.menu-pop`) is nearly opaque, because a blur inside a blur shows nothing. The first screen
+  (`pages/Home.tsx`), the home page and the sign-in page have palettes of their own and stay light; the toggle is hidden on
+  the first screen.
 - **A view follows what it shows** (the class of bug behind "the second room still shows the
   first"): `RoomView` keeps its room in its own state and stays mounted, so a link to another room
   starts a new one (`restore.n` of `lib/shell.ts` is its `key`; fed to the mounted one, the new room was
@@ -842,7 +891,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   dead after ticking "Snap to edges".
 - Fix a surface on a wall has the checkbox "This is a box or pillar: tile every side" (sends
   `clad: true`; ticked when the surface fixed is a box's face, `cladInitially`). In RoomView a box's
-  faces are one chip, "Box 1" (`surfaceGroups.ts`: `surfaceTargets` / `targetIds`, target id
+  faces are one chip, "Box 1" (`surfaceGroups.ts`: `surfaceTargets`, target id
   `group:box-1`, kept in the room link); "All walls" includes them. When a clad save came back as one
   surface, RoomView says why (`scan.clad.reason`).
 - `AdjustPanel` adds a countertop-only slab-edge preview: thickness and overhang
@@ -850,14 +899,18 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   clamped) plus the five profiles. `RoomView` sends them as optional `ComposeLayer`
   overrides and keeps them in the room link; the catalogue product remains the
   permanent default.
-- Seller flow (`SellerConsole`, at `#seller`): one list, the seller's products, and one
-  form for two jobs - a new tile (*Add to catalog*) and a product being changed (*Edit*
-  on its card, then *Save changes* / *Cancel*). The *Section* filter (All / Floor /
-  Wall / Countertop) filters the list; a tile in more than one section is listed
-  under each. The *Your account* panel holds the profile and the password.
-  *See it in a room* on a catalogue card links `#tile=<id>`, which the App opens in
-  the room view (`restore.ts`'s `tileLink` / `parseTileLink`) - it works for the
-  seller, who may see their own product.
+- Seller flow (`SellerConsole`, at `#seller`, `shop.css`): "Explore our Products". On the left `Filters` (section, finish and
+  the sizes the catalogue has, `lib/shopFilter.ts`; no brand / collection / colour lists: the data has none), above the
+  cards a search (name, finish, size); a tile in more than one section is listed under each. **The form for a tile is in a
+  drawer from the right**: the round plus button (bottom right, `aria-label="Add a tile"`) opens it empty, a card's *Edit*
+  opens it with the product; it closes by its cross, Esc, *Cancel* and after a save (what it saved is said on the page, with
+  *Show it*). Closing drops what was typed. The drawer (z 60) is under the tile scanner (z 70). *See it in a room* on a
+  catalogue card links `#tile=<id>`, which the App opens in the room view (`restore.ts`'s `tileLink` / `parseTileLink`).
+  *Your account* is the sandwich button in the top bar on **every** signed-in page (`components/AccountMenu.tsx`: the
+  profile, the password, *Sign out*; there is no separate *Sign out* button in the bar). A product also has a **colour**
+  (one of `lib/colours.ts` = the server's `products.COLOURS`, or none: round swatches in the form, tap again to take it off)
+  and a **collection** (free text, at most 60 characters, with the catalogue's own names offered); both are filters
+  (only the colours and collections the catalogue has are offered) and are searched with the typed words.
 - The admin's page (`Admin`, at `#admin`): every seller (with what they uploaded,
   and a button to deactivate them or make them an admin), every room (`/api/admin/rooms`:
   surfaces fixed by hand, fixes logged, in the benchmark or not; *Open* links `#room=<id>`,
@@ -865,8 +918,18 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   training corpus's summary. The rooms load on their own (a failure there does not empty the
   page). `BenchmarkButton` (RoomView, admin only) asks the status again whenever the
   room's scan changes.
-- The top bar (`components/TopBar.tsx`) has *Sign out* on every page while signed in;
-  signed out it is the app's name alone (the page under it is the sign-in page).
+- The top bar (`components/TopBar.tsx`) on every page while signed in: the logo's icon (to the first
+  screen), the company's name (`shop_name`, else the person's name, else the email), the page's links,
+  and at the right the theme toggle, *Open Digital Showroom* (a link to `#seller`: the seller's page, so there is no
+  "Your catalogue" link on the room page) and the account's sandwich button (its menu has *Sign out*), on every page;
+  **on the seller's page** *Go to Visualizer* (to the first screen, like the logo) takes the place of *Open Digital Showroom*
+  (and there is no *Customer view*); signed out it is the app's name alone (the
+  page under it is the sign-in page). **The bar is frosted glass** (`position: sticky`, `backdrop-filter`),
+  **hidden while the page is scrolled down and back on the way up** (`hooks/useHideOnScroll.ts`: 6 px of
+  jitter ignored, always shown near the top and while something in it has the focus; it also keeps
+  `--bar-h`, its height, on the page). On the first screen the bar is light glass whatever the colour
+  scheme, and `main.home-main` has no padding or max width: the hero fills the window (`min-height:
+  100svh`) and slides under the bar.
   The form shows the slab's edge (thickness, overhang, edge profile) only when
   the tile is offered for **countertop**; thickness and overhang are numeric
   steppers (direct entry preserves fractional millimetres) with common presets,
@@ -910,7 +973,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   the tray sets that part's tile. Adding a line copies each part's tile to both halves
   (`partsAfterAdd`); removing one merges halves, keeping a tile both had, else the main tile
   (`partsAfterRemove`). Lines snap to the surface's u / v direction within 6° (`snapLine`,
-  via the quad's homography). Lines are drawn with an end handle each and are draggable (an
+  via the quad's homography). In the Draw tool two faint dotted guides show the surface's middles, up-down and across
+  (`lib/halfLines.ts`: half-way on its plane, not in the picture, over what is seen of it, specks left out; fainter where
+  something stands in front); a line drawn or dropped along one within 12 px (a finger 20; never over a twelfth of the surface, so a third stays a third) goes onto it (`snapToHalf`,
+  before `snapLine`). They are never saved. Lines are drawn with an end handle each and are draggable (an
   end, or the whole line near it on the surface; a tap without moving still draws / picks):
   the moved line keeps its direction (`keepSense`), else its +/- part keys and their tiles
   would swap; the dropped line shows until the save ends (`dropped`, `busy`). Split Undo /
@@ -1014,6 +1080,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   the faces saved as one group, the grid origin on the box's corner and the floor line, the
   fallbacks, replace the whole box, the compose order, the closed hairline, `cladding.group_light`);
   `frontend/src/__tests__/surfaceGroups.test.ts` and `cladCheckbox.test.tsx`, `fixChooser.test.tsx` (one wall: fix / add / remove; the floor goes straight in);
+  `surfaceTiles.test.ts` / `wallTiles.test.tsx` (a tile per wall, the layers sent, the link), `surfaceMap.test.ts` /
+  `surfaceHover.test.tsx` (what is under the mouse, its name), `halfLines.test.ts` (the middles of a slanted wall, the snap);
   `staleViews.test.tsx` (a second room link opens the second room; the catalogue follows who is
   signed in), `adminDelete.test.tsx` (the crosses ask first), `keys.test.ts`; the delete endpoints
   in `test_benchmark.py` (a room: admin only, everything made from it goes).
@@ -1047,7 +1115,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `--run` that writes nothing of the room, the admin-only endpoints, the rooms list),
   `test_model_memory.py` (the GPU memory: Marigold's text encoder off the GPU, MoGe on
   it only while it runs, the startup preload).
-- The split editor's Undo / Redo / line dragging has no unit tests; check it in
+- The split editor's gestures are in `splitEditorGestures.test.tsx`; its Undo / Redo has no unit tests: check it in
   headless Edge (draw, drag an end past the other, Ctrl+Z / Ctrl+Y). The frontend
   has vitest (`frontend/src/__tests__/`) for the maths it reimplements and for the
   seller page's catalogue (`sellerConsole.test.tsx`: the requests it makes, nothing
@@ -1132,7 +1200,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   the first server start; later builds are served without a restart.
 - Limits: product thickness 12-100 mm (default 20), overhang 0-40 mm (default 20),
   profile one of `slab_edge.PROFILES` (migrated legacy rows keep `eased`). Compose takes
-  at most three layers, each surface once, only products offered for that surface kind;
+  at most 20 layers (one per different tile), each surface once, only products offered for that surface kind;
   edge surfaces cannot be split. A hand-drawn countertop gets a slab face only with
   MoGe geometry (`drawing.hand_faces` returns nothing without it).
 - **Worktops the labeller did not name** (`layout._worktop_planes`) come only from

@@ -10,10 +10,13 @@ interface Props {
   /** "floor tiles", "wall tiles", "countertop" – what the controls apply to */
   subject: string;
   look: Look;
-  onChange: (look: Look) => void;
+  /** the settings the surfaces do not share (`look` is the first one's) */
+  differs?: (keyof Look)[];
+  /** the setting that was touched, also when it is what `look` has already */
+  onChange: (change: Partial<Look>) => void;
   /** Countertop-only room preview of the product's slab edge. */
   edge?: EdgeSettings;
-  onEdgeChange?: (edge: EdgeSettings) => void;
+  onEdgeChange?: (change: Partial<EdgeSettings>) => void;
   /** The skirting's switch: given for a wall and a floor, once a compose has said it can do something. */
   skirting?: { on: boolean; onChange: (on: boolean) => void };
 }
@@ -93,16 +96,16 @@ function MmStepper({ label, noun, value, min, max, presets, onCommit }: MmSteppe
 
 /** Laying options, kept in the room's menu: pattern, direction, the skirting and (a countertop) the
  *  slab's edge. The joints' width and colour are in the Grout dialog. */
-export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirting }: Props) {
-  const set = (patch: Partial<Look>) => onChange({ ...look, ...patch });
-  const setEdge = (patch: Partial<EdgeSettings>) => edge && onEdgeChange?.({ ...edge, ...patch });
+export function AdjustPanel({ subject, look, differs = [], onChange, edge, onEdgeChange, skirting }: Props) {
+  const varies = <option value="" disabled>Varies</option>;
   return (
     <section className="adjust">
       <h3>Adjust {subject}</h3>
       <div className="adjust-body">
         <label>
           Pattern
-          <select value={look.layout} onChange={(e) => set({ layout: e.target.value as Layout })}>
+          <select value={differs.includes("layout") ? "" : look.layout} onChange={(e) => onChange({ layout: e.target.value as Layout })}>
+            {differs.includes("layout") && varies}
             <option value="straight">Straight grid</option>
             <option value="staggered">Staggered (brick)</option>
             <option value="continuous">Continuous slab (no joints)</option>
@@ -110,7 +113,8 @@ export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirt
         </label>
         <label>
           Direction
-          <select value={look.rotation_deg} onChange={(e) => set({ rotation_deg: Number(e.target.value) })}>
+          <select value={differs.includes("rotation_deg") ? "" : look.rotation_deg} onChange={(e) => onChange({ rotation_deg: Number(e.target.value) })}>
+            {differs.includes("rotation_deg") && varies}
             <option value={0}>Straight</option>
             <option value={90}>Rotated 90°</option>
             <option value={45}>Diagonal 45°</option>
@@ -132,15 +136,15 @@ export function AdjustPanel({ subject, look, onChange, edge, onEdgeChange, skirt
             <strong>Slab edge</strong>
             <div className="row slab-edge-steppers">
               <MmStepper label="Thickness (mm)" noun="thickness" value={edge.thickness_mm} min={12} max={100}
-                presets={THICKNESS_PRESETS} onCommit={(v) => setEdge({ thickness_mm: v })} />
+                presets={THICKNESS_PRESETS} onCommit={(v) => onEdgeChange({ thickness_mm: v })} />
               <MmStepper label="Overhang (mm)" noun="overhang" value={edge.overhang_mm} min={0} max={40}
-                presets={OVERHANG_PRESETS} onCommit={(v) => setEdge({ overhang_mm: v })} />
+                presets={OVERHANG_PRESETS} onCommit={(v) => onEdgeChange({ overhang_mm: v })} />
             </div>
             <label>
               Corner
               <select
                 value={edge.edge_profile}
-                onChange={(e) => setEdge({ edge_profile: e.target.value as EdgeProfile })}
+                onChange={(e) => onEdgeChange({ edge_profile: e.target.value as EdgeProfile })}
               >
                 {EDGE_PROFILES.map((p) => (
                   <option key={p.value} value={p.value}>{p.label}</option>

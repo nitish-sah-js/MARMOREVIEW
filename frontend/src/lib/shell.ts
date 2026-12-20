@@ -30,6 +30,8 @@ export interface ScanPatch {
   scan: Scan;
   kind: Kind;
   n: number;
+  /** the surface that was fixed; none when one was added */
+  replaced?: string;
 }
 
 /**
@@ -75,7 +77,7 @@ export type ShellAction =
   | { type: "startRoom"; file: File; product: Marble; kind: Kind }
   | { type: "fix"; room: Room; surface?: ScanSurface; kind: Kind }
   | { type: "fixCancel" }
-  | { type: "fixDone"; scan: Scan; roomId: string; kind: Kind }
+  | { type: "fixDone"; scan: Scan; roomId: string; kind: Kind; replaced?: string }
   | { type: "restore"; room: Room; layers: StoredLayer[]; skirting?: boolean; product: Marble; kind: Kind }
   | { type: "openTile"; product: Marble; kind: Kind }
   | { type: "roomDeleted"; id: string }
@@ -151,6 +153,7 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
           scan: action.scan,
           kind: action.kind,
           n: (state.scanPatch?.n ?? 0) + 1,
+          replaced: action.replaced,
         },
       };
     case "restore":

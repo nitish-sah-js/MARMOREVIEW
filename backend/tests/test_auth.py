@@ -62,6 +62,32 @@ def test_the_session_token_is_only_stored_hashed(client):
     assert token not in " ".join(r.token_hash for r in rows)
 
 
+def test_the_phone_is_kept_with_its_country_code(client):
+    r = client.post("/api/auth/signup",
+                    json={"email": "a@example.com", "password": PASSWORD,
+                          "phone": "+91 98123-45678", "phone_is_whatsapp": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["phone"] == "+919812345678"  # spaces and dashes dropped
+    assert r.json()["phone_is_whatsapp"] is True
+    assert client.get("/api/auth/me").json()["phone"] == "+919812345678"
+
+
+def test_the_phone_is_optional_and_whatsapp_needs_one(client):
+    r = client.post("/api/auth/signup",
+                    json={"email": "b@example.com", "password": PASSWORD, "phone_is_whatsapp": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["phone"] == ""
+    assert r.json()["phone_is_whatsapp"] is False  # a flag about no number is nothing
+
+
+@pytest.mark.parametrize("phone", ["9812345678", "+91", "+0123456789", "+91abc12345", "+" + "1" * 16])
+def test_a_phone_without_its_country_code_is_refused(client, phone):
+    r = client.post("/api/auth/signup",
+                    json={"email": "c@example.com", "password": PASSWORD, "phone": phone})
+    assert r.status_code == 422, r.text
+    assert "country code" in r.json()["detail"]
+
+
 def test_a_signup_is_checked(client):
     assert client.post("/api/auth/signup",
                         json={"email": "not an email", "password": PASSWORD}).status_code == 400

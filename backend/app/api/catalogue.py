@@ -21,7 +21,7 @@ from . import tilescan
 from .. import auth, seller_training, storage
 from ..models import Marble, User, session
 from ..pipeline import tilequad
-from ..products import (clear_textures, DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
+from ..products import (clear_textures, COLOURS, MAX_COLLECTION_CHARS, DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM,
                        EDGE_PROFILES, EdgeProfile, Finish, MIN_SOURCE_PX_PER_MM, OVERHANG_MM,
                        THICKNESS_MM)
 
@@ -42,6 +42,22 @@ def _parse_surfaces(raw: str) -> list[str]:
     if not parts or not parts <= set(_SURFACES):
         raise HTTPException(400, "surfaces must be a non-empty comma list of floor, wall, countertop")
     return [s for s in _SURFACES if s in parts]
+
+
+def _colour(raw: str | None) -> str:
+    """A colour from the list ("" and nothing are no colour); 400 for another."""
+    value = (raw or "").strip().lower()
+    if value and value not in COLOURS:
+        raise HTTPException(400, f"colour must be one of {', '.join(COLOURS)}")
+    return value
+
+
+def _collection(raw: str | None) -> str:
+    """The collection's name, trimmed ("" for none); 400 when it is too long."""
+    value = " ".join((raw or "").split())
+    if len(value) > MAX_COLLECTION_CHARS:
+        raise HTTPException(400, f"the collection's name may have at most {MAX_COLLECTION_CHARS} characters")
+    return value
 
 
 def _edge_details(thickness_mm: float | None, overhang_mm: float | None,
@@ -89,7 +105,8 @@ def marble_out(m: Marble) -> dict:
     return {
         "surfaces": [s for s in m.surfaces.split(",") if s], "owner_id": m.owner_id,
         "id": m.id, "name": m.name, "width_mm": m.width_mm, "height_mm": m.height_mm,
-        "finish": m.finish, "image_url": storage.url("marbles", m.image),
+        "finish": m.finish, "colour": m.colour, "collection": m.collection,
+        "image_url": storage.url("marbles", m.image),
         "thickness_mm": m.thickness_mm, "overhang_mm": m.overhang_mm,
         "edge_profile": m.edge_profile, "source_px_per_mm": m.source_px_per_mm,
     }
@@ -98,7 +115,8 @@ def marble_out(m: Marble) -> dict:
 def _attributes(m: Marble) -> dict:
     """What the seller declared about a product - the corpus's labels."""
     return {"name": m.name, "width_mm": m.width_mm, "height_mm": m.height_mm,
-            "finish": m.finish, "surfaces": m.surfaces, "thickness_mm": m.thickness_mm,
+            "finish": m.finish, "colour": m.colour, "collection": m.collection,
+            "surfaces": m.surfaces, "thickness_mm": m.thickness_mm,
             "overhang_mm": m.overhang_mm, "edge_profile": m.edge_profile,
             "source_px_per_mm": m.source_px_per_mm}
 
@@ -127,6 +145,8 @@ async def create_marble(
     width_mm: float = Form(..., gt=0, le=5000),
     height_mm: float = Form(..., gt=0, le=5000),
     finish: Finish = Form("polished"),
+    colour: str | None = Form(None),
+    collection: str | None = Form(None),
     surfaces: str = Form("floor,wall,countertop"),
     thickness_mm: float | None = Form(None),
     overhang_mm: float | None = Form(None),
@@ -136,13 +156,14 @@ async def create_marble(
 ):
     """Add a product to the caller's own catalogue."""
     surface_list = _parse_surfaces(surfaces)
+    colour, collection = _colour(colour), _collection(collection)
     thickness, overhang, profile = _edge_details(thickness_mm, overhang_mm, edge_profile)
     img = _photo(await image.read(), corners, width_mm / height_mm)
     mid = storage.new_id()
     fname = f"{mid}.jpg"
     storage.save_image("marbles", fname, img, quality=95)
     marble = Marble(id=mid, name=name.strip() or "Marble", width_mm=width_mm,
-                    height_mm=height_mm, finish=finish, image=fname,
+                    height_mm=height_mm, finish=finish, colour=colour, collection=collection, image=fname,
                     surfaces=",".join(surface_list), owner_id=user.id,
                     thickness_mm=thickness, overhang_mm=overhang, edge_profile=profile,
                     source_px_per_mm=_source_px_per_mm(img, width_mm, height_mm))
@@ -171,6 +192,8 @@ class MarbleIn(BaseModel):
     width_mm: float | None = Field(default=None, gt=0, le=5000)
     height_mm: float | None = Field(default=None, gt=0, le=5000)
     finish: Finish | None = None
+    colour: str | None = None  # "" takes it off
+    collection: str | None = None  # "" takes it off
     surfaces: str | None = None
     thickness_mm: float | None = None
     overhang_mm: float | None = None
@@ -197,6 +220,12 @@ def update_marble(marble_id: str, body: MarbleIn,
         if body.finish is not None and body.finish != m.finish:
             m.finish = body.finish
             changed.append("finish")
+        if body.colour is not None and _colour(body.colour) != m.colour:
+            m.colour = _colour(body.colour)
+            changed.append("colour")
+        if body.collection is not None and _collection(body.collection) != m.collection:
+            m.collection = _collection(body.collection)
+            changed.append("collection")
         if body.surfaces is not None:
             surfaces = ",".join(_parse_surfaces(body.surfaces))
             if surfaces != m.surfaces:

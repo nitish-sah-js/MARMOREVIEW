@@ -24,6 +24,7 @@ from ..models import User, session
 router = APIRouter()
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PHONE_RE = re.compile(r"^\+[1-9]\d{6,14}$")  # "+", the country code, the number: 7 to 15 digits
 
 # The rate limit buckets: key -> the times of the tries still in the window.
 _buckets: dict[str, list[float]] = {}
@@ -70,6 +71,8 @@ class SignupIn(BaseModel):
     password: str = Field(min_length=1, max_length=300)
     display_name: str = Field(default="", max_length=120)
     shop_name: str = Field(default="", max_length=120)
+    phone: str = Field(default="", max_length=30)  # "+" and the digits, country code first
+    phone_is_whatsapp: bool = False
 
 
 class LoginIn(BaseModel):
@@ -91,6 +94,7 @@ def _user_out(u: User) -> dict:
     return {
         "id": u.id, "email": u.email, "role": u.role,
         "display_name": u.display_name, "shop_name": u.shop_name,
+        "phone": u.phone, "phone_is_whatsapp": u.phone_is_whatsapp,
         "is_active": u.is_active,
         "created_at": u.created_at.isoformat(),
         "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
@@ -111,6 +115,9 @@ def signup(request: Request, response: Response, body: SignupIn):
     problem = auth.password_problem(body.password)
     if problem:
         raise HTTPException(422, problem)
+    phone = re.sub(r"[\s\-().]", "", body.phone)
+    if phone and not _PHONE_RE.match(phone):
+        raise HTTPException(422, "the phone number needs its country code, like +91 9812345678")
     if not _rate_limit(f"signup:{_client(request)}",
                        _limit("MARBLE_SIGNUP_LIMIT", 10),
                        _window("MARBLE_SIGNUP_WINDOW", 3600)):
@@ -122,7 +129,8 @@ def signup(request: Request, response: Response, body: SignupIn):
             id=storage.new_id(), email=email,
             password_hash=auth.hash_password(body.password),
             role="seller", display_name=body.display_name.strip(),
-            shop_name=body.shop_name.strip(), is_active=True)
+            shop_name=body.shop_name.strip(), phone=phone,
+            phone_is_whatsapp=bool(phone) and body.phone_is_whatsapp, is_active=True)
         s.add(user)
         s.commit()
         s.refresh(user)

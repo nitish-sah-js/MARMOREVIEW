@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { Pt } from "../api";
+import { guideDots, halfLines, snapToHalf } from "../lib/halfLines";
 import { keepSense, keyAt, MAX_LINES, partMap, type PartInfo, type SplitLine } from "../lib/partition";
 import { fitScale } from "../lib/scale";
 import { useZoom, ZoomBox } from "./CanvasEditor";
@@ -20,6 +22,8 @@ interface Props {
   busy?: boolean;
   /** straightens a drawn line (to the surface's own directions) */
   snap?: (line: SplitLine) => SplitLine;
+  /** the surface's own plane: while drawing, its two middles are shown as guides */
+  plane?: { quad: Pt[]; width_mm: number; height_mm: number };
   onPick: (key: string) => void;
   /** the parts the surface has with the current lines */
   onParts?: (parts: PartInfo[]) => void;
@@ -42,6 +46,9 @@ const HANDLE_GRAB = 18;
 const LINE_GRAB = 12;
 const TOUCH_HANDLE_GRAB = 28;
 const TOUCH_LINE_GRAB = 24;
+// this near a half guide (screen px), a line drawn or dropped along it goes onto it
+const HALF_SNAP = 12;
+const TOUCH_HALF_SNAP = 20;
 const DRAG_START = 4;
 const TOUCH_DRAG_START = 10;
 
@@ -70,7 +77,7 @@ interface Press {
  * two ends); it cuts the whole surface. Pick: tap a part. In both, drag a handle to move that
  * end or a line to move it whole. Two fingers zoom and pan (and drop what one was doing). */
 export function SplitEditor(props: Props) {
-  const { imageUrl, maskUrl, width, height, selected, tool, busy = false } = props;
+  const { imageUrl, maskUrl, width, height, selected, tool, plane, busy = false } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [mask, setMask] = useState<Uint8ClampedArray | null>(null);
@@ -78,6 +85,7 @@ export function SplitEditor(props: Props) {
   const [hover, setHover] = useState<[number, number] | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const press = useRef<Press | null>(null);
+  const byTouch = useRef(false); // what drew last: a finger is less exact than a mouse
   const zoom = useZoom();
   // A dropped line, shown until the save is done (then the stored lines take over,
   // or, if it failed, the old ones come back).
@@ -91,6 +99,10 @@ export function SplitEditor(props: Props) {
   );
 
   useEffect(() => load(imageUrl, setImg), [imageUrl]);
+  // Another surface: nothing is known of it until its own mask is there (the same one saved again
+  // keeps the old mask meanwhile, so the parts do not blink).
+  const surface = maskUrl.split("?")[0];
+  useEffect(() => setMask(null), [surface]);
   useEffect(
     () =>
       load(maskUrl, (m) => {
@@ -112,6 +124,14 @@ export function SplitEditor(props: Props) {
     setDrag(null);
     press.current = null;
   }, [tool]);
+
+  // The middles of the whole surface, whatever lines it has already: a help for the hand while
+  // drawing, never saved and never in the result.
+  const halves = useMemo(
+    () => (mask && plane && tool === "draw" ? halfLines(mask, width, height, plane.quad, plane.width_mm, plane.height_mm) : []),
+    [mask, plane, tool, width, height],
+  );
+  const guides = useMemo(() => (mask ? halves.flatMap((l) => guideDots(l, mask, width, height)) : []), [halves, mask, width, height]);
 
   const map = useMemo(() => (mask ? partMap(mask, width, height, lines) : null), [mask, width, height, lines]);
   const onParts = props.onParts;
@@ -173,6 +193,23 @@ export function SplitEditor(props: Props) {
         ctx.fillText(String(p.number), p.cx, p.cy + scale);
       }
     }
+    // The half guides, under everything else: white dots, dark around them for a light tile, from
+    // one end of the surface to the other (fainter where something stands in front of it).
+    ctx.lineCap = "round";
+    ctx.setLineDash([0.1, 7 * scale]);
+    for (const { from, to, hidden } of guides) {
+      const strength = hidden ? 0.5 : 1;
+      for (const [style, w] of [[`rgba(0,0,0,${0.45 * strength})`, 3.6], [`rgba(255,255,255,${0.9 * strength})`, 2]] as const) {
+        ctx.strokeStyle = style;
+        ctx.lineWidth = w * scale;
+        ctx.beginPath();
+        ctx.moveTo(...from);
+        ctx.lineTo(...to);
+        ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.lineCap = "butt";
     // The lines themselves, each with a handle at both ends (the one dragged: where it is now).
     lines.forEach((stored, i) => {
       const moving = drag && drag.index === i && drag.moved;
@@ -216,8 +253,8 @@ export function SplitEditor(props: Props) {
     if (start && tool === "draw") {
       let end = hover ?? start;
       let from = start;
-      if (props.snap && Math.hypot(end[0] - start[0], end[1] - start[1]) >= MIN_LINE_PX) {
-        const s = props.snap([start[0], start[1], end[0], end[1]]);
+      if (Math.hypot(end[0] - start[0], end[1] - start[1]) >= MIN_LINE_PX) {
+        const s = straighten([start[0], start[1], end[0], end[1]]);
         from = [s[0], s[1]];
         end = [s[2], s[3]];
       }
@@ -249,11 +286,18 @@ export function SplitEditor(props: Props) {
       }
     }
     // zoom.frame: the canvas's size on screen changed (zoom, resize, rotation): new line widths
-  }, [img, overlay, map, lines, selected, start, hover, tool, width, height, props.snap, drag, zoom.frame]);
+  }, [img, overlay, map, lines, selected, start, hover, tool, width, height, props.snap, drag, guides, zoom.frame]);
 
   /** image px per screen px */
   function scale(): number {
     return fitScale(width, canvasRef.current!.getBoundingClientRect().width);
+  }
+
+  /** A line as the hand meant it: on a half guide it nearly follows, else along the surface's own
+   * directions when it is close to one. */
+  function straighten(line: SplitLine): SplitLine {
+    const onHalf = snapToHalf(line, halves, (byTouch.current ? TOUCH_HALF_SNAP : HALF_SNAP) * scale());
+    return onHalf !== line || !props.snap ? onHalf : props.snap(line);
   }
 
   function toImage(e: React.PointerEvent): [number, number] {
@@ -334,7 +378,7 @@ export function SplitEditor(props: Props) {
   function addLine(a: [number, number], b: [number, number]) {
     if (Math.hypot(b[0] - a[0], b[1] - a[1]) < MIN_LINE_PX) return;
     const raw = [a[0], a[1], b[0], b[1]].map((v) => Math.round(v * 10) / 10) as SplitLine;
-    props.onAddLine(props.snap ? props.snap(raw) : raw);
+    props.onAddLine(straighten(raw));
   }
 
   /** Drop what the pointer was doing (a second finger, or the browser took the pointer):
@@ -359,6 +403,7 @@ export function SplitEditor(props: Props) {
     if (e.button !== 0 || busy || zoom.held() || press.current || drag) return;
     const p = toImage(e);
     const touch = e.pointerType !== "mouse";
+    byTouch.current = touch;
     const slop = (touch ? TOUCH_DRAG_START : DRAG_START) * scale();
     // Halfway through drawing a line, a press ends it (even on another line).
     const hit = start ? null : hitTest(p, touch);
@@ -447,7 +492,7 @@ export function SplitEditor(props: Props) {
     if (!current || current.some((v, k) => v !== d.orig[k])) return;
     let line = dragged(d, toImage(e));
     if (Math.hypot(line[2] - line[0], line[3] - line[1]) < MIN_LINE_PX) return; // both ends on one point
-    if (props.snap) line = props.snap(line);
+    line = straighten(line);
     line = keepSense(d.orig, line.map((v) => Math.round(v * 10) / 10) as SplitLine);
     if (line.every((v, k) => v === d.orig[k])) return;
     setDropped({ index: d.index, line });

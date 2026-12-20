@@ -2,10 +2,12 @@ import type { Marble } from "../api";
 import { GroutIcon, ResetIcon } from "./icons";
 
 interface Props {
-  /** the section's name, "Wall" / "Floor" / "Countertop" */
+  /** the section's name, "Wall" / "Floor" / "Countertop", or the surface selected in it, "Wall 2" */
   section: string;
   /** the tile laid in it */
   tile: Marble | undefined;
+  /** said instead of one tile when the surfaces of the section have different ones */
+  differs?: string;
   onReset: () => void;
   onGrout: () => void;
   /** nothing laid, nothing to reset */
@@ -13,11 +15,16 @@ interface Props {
 }
 
 /** Under the photo: the tile laid in this section, Reset, and Grout. */
-export function RoomBar({ section, tile, onReset, onGrout, canReset }: Props) {
+export function RoomBar({ section, tile, differs, onReset, onGrout, canReset }: Props) {
   return (
     <div className="room-bar">
       <div className="room-bar-tile">
-        {tile ? (
+        {tile && differs ? (
+          <span>
+            <small>{section}</small>
+            <strong>{differs}</strong>
+          </span>
+        ) : tile ? (
           <>
             <img src={tile.image_url} alt="" />
             <span>

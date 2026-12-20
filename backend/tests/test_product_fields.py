@@ -225,3 +225,53 @@ def test_an_old_scan_keeps_its_band(client, monkeypatch):
     edge2 = next(x for x in again.surfaces if x.kind == "counter_edge")
     assert edge2.edge is None
     assert (edge2.alpha >= 0.5).sum() > 0, "the band is still there"
+
+
+# ------------------------------------------------ the colour and the collection
+
+
+def _add(client, **extra):
+    return client.post("/api/marbles", files={"image": ("m.png", _png(), "image/png")},
+                       data={"name": "Slab", "width_mm": "600", "height_mm": "300", **extra})
+
+
+def test_a_product_has_no_colour_or_collection_until_one_is_said(client):
+    body = _add(client).json()
+    assert body["colour"] == ""
+    assert body["collection"] == ""
+
+
+def test_the_colour_and_the_collection_are_kept_and_given_back(client):
+    r = _add(client, colour="Grey", collection="  Marble   Collection ")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["colour"] == "grey"  # any case in, the list's form out
+    assert body["collection"] == "Marble Collection"  # trimmed, one space between words
+    listed = client.get("/api/marbles").json()[0]
+    assert (listed["colour"], listed["collection"]) == ("grey", "Marble Collection")
+
+
+def test_a_colour_off_the_list_and_a_long_collection_are_refused(client):
+    assert _add(client, colour="chartreuse").status_code == 400
+    assert _add(client, collection="x" * 61).status_code == 400
+    assert client.get("/api/marbles").json() == []  # nothing half made
+
+
+def test_the_colour_and_the_collection_can_be_changed_and_taken_off(client):
+    mid = _add(client, colour="white", collection="Stone").json()["id"]
+    r = client.put(f"/api/marbles/{mid}", json={"colour": "beige", "collection": "Terrazzo"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["colour"], r.json()["collection"]) == ("beige", "Terrazzo")
+    # what is not sent stays
+    assert client.put(f"/api/marbles/{mid}", json={"name": "Other"}).json()["colour"] == "beige"
+    # "" takes them off
+    r = client.put(f"/api/marbles/{mid}", json={"colour": "", "collection": ""})
+    assert (r.json()["colour"], r.json()["collection"]) == ("", "")
+    assert client.put(f"/api/marbles/{mid}", json={"colour": "plaid"}).status_code == 400
+
+
+def test_the_colour_and_the_collection_are_in_the_sellers_corpus(client, tmp_path):
+    _add(client, colour="black", collection="Nero")
+    meta = list(tmp_path.rglob("meta.json"))
+    assert meta, "the upload's labels are written"
+    assert any('"colour": "black"' in p.read_text(encoding="utf-8") for p in meta)

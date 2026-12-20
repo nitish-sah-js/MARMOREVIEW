@@ -16,13 +16,16 @@ import { RoomToolbar } from "../components/RoomToolbar";
 import { SplitEditor } from "../components/SplitEditor";
 import { SplitPanel } from "../components/SplitPanel";
 import { SurfaceChips } from "../components/SurfaceChips";
+import { SurfaceHover } from "../components/SurfaceHover";
 import { SECTIONS, TilePanel } from "../components/TilePanel";
 import { useFullscreen } from "../hooks/useFullscreen";
 import { useStored } from "../hooks/useStored";
-import { useRoomView, type Props as ViewProps, TEXT, ORDER, productEdge } from "../hooks/useRoomView";
+import { useSurfaceMap } from "../hooks/useSurfaceMap";
+import { useRoomView, type Props as ViewProps, TEXT } from "../hooks/useRoomView";
 import { fullscreenKey } from "../lib/keys";
 import { partsAfterAdd } from "../lib/partition";
 import { isStringArray, isTileView, pushRecent } from "../lib/recentTiles";
+import { productEdge } from "../lib/surfaceTiles";
 
 interface Props extends ViewProps {
   /** the way back to the products */
@@ -36,8 +39,11 @@ interface Props extends ViewProps {
 export function RoomView(props: Props) {
   const { initial, onFix, onBack, onChangeRoom } = props;
   const v = useRoomView(props);
-  const { active, kind, layers, room, result, scanOk, splitting, splitTarget, photoBusy, composing, composeError, status } = v;
+  const { active, kind, room, result, scanOk, splitting, splitTarget, photoBusy, composing, composeError, status } = v;
   const [grouting, setGrouting] = useState(false);
+  // which wall is which: the surface under the mouse, or the one whose button is, lit on the photo
+  const surfaceMap = useSurfaceMap(room, v.maskVersion, scanOk && !splitting);
+  const [pointed, setPointed] = useState<string | null>(null);
   const { full, toggle: toggleFull } = useFullscreen(v.stageRef);
   // what each person likes kept between visits: list or grid, and the tiles used last
   const who = v.user?.id ?? "";
@@ -107,6 +113,7 @@ export function RoomView(props: Props) {
 
   const section = SECTIONS.find((s) => s.kind === kind)!.label;
   const noun = TEXT[kind].noun;
+  const selected = v.targets.find((t) => t.id === v.at); // the wall the buttons say, if one
   const splitLabel = splitTarget && splitTarget.splits.length ? "Edit parts" : "Split into parts";
   const splitTitle = !active
     ? "Pick a tile first"
@@ -124,16 +131,17 @@ export function RoomView(props: Props) {
           key={kind}
           subject={TEXT[kind].subject}
           look={active.look}
-          onChange={(look) => v.updateLayer(kind, { look })}
+          differs={v.differs}
+          onChange={(look) => v.changeActive({ look })}
           edge={kind === "countertop" ? active.edge ?? productEdge(active.product) : undefined}
-          onEdgeChange={(edge) => v.updateLayer(kind, { edge })}
+          onEdgeChange={(edge) => v.changeActive({ edge })}
           skirting={kind !== "countertop" && v.skirtingAnswer !== "none" ? { on: v.skirting, onChange: v.setSkirting } : undefined}
         />
       )}
       <div className="menu-group">
         {active && (
-          <button type="button" className="ghost small" onClick={() => v.removeLayer(kind)}>
-            Remove the {noun} tile
+          <button type="button" className="ghost small" onClick={v.removeTile}>
+            {selected ? `Remove the tile on ${selected.label}` : `Remove the ${noun} tile`}
           </button>
         )}
         <label className={"button ghost small only-touch" + busyLook} aria-disabled={photoBusy || undefined}>
@@ -216,6 +224,7 @@ export function RoomView(props: Props) {
               selected={v.selectedPart}
               tool={v.splitTool}
               snap={v.snapSplit}
+              plane={splitTarget}
               onAddLine={(line) => {
                 v.setSelectedPart(null);
                 v.saveSplit([...splitTarget.splits, line], partsAfterAdd(splitTarget.parts));
@@ -228,10 +237,14 @@ export function RoomView(props: Props) {
               onPick={(key) => v.setSelectedPart(key)}
               onParts={v.onParts}
             />
-          ) : room && result ? (
-            <BeforeAfter before={v.stagePhoto ?? room.image_url} after={result} />
           ) : (
-            <img className="stage-photo" src={v.stagePhoto ?? undefined} alt="Your room" />
+            <SurfaceHover map={surfaceMap} pointed={pointed === "all" ? v.targets.map((t) => t.id) : pointed ? [pointed] : null}>
+              {room && result ? (
+                <BeforeAfter before={v.stagePhoto ?? room.image_url} after={result} />
+              ) : (
+                <img className="stage-photo" src={v.stagePhoto ?? undefined} alt="Your room" />
+              )}
+            </SurfaceHover>
           )}
           {status && (
             <div className="scan-overlay" role="status">
@@ -264,9 +277,10 @@ export function RoomView(props: Props) {
         </div>
 
         <RoomBar
-          section={section}
+          section={selected?.label ?? section}
           tile={active?.product}
-          canReset={ORDER.some((k) => layers[k])}
+          differs={v.mixed ? `Differs by ${noun}` : undefined}
+          canReset={v.laidKinds.length > 0}
           onReset={v.resetRoom}
           onGrout={() => setGrouting(true)}
         />
@@ -311,10 +325,11 @@ export function RoomView(props: Props) {
         <TilePanel
           kind={kind}
           onKind={v.setKind}
-          laid={ORDER.filter((k) => layers[k])}
+          laid={v.laidKinds}
           tiles={v.tray}
           isActive={v.trayActive}
-          current={active?.product}
+          current={v.mixed ? undefined : active?.product}
+          mixed={v.mixed}
           disabled={v.savingSplit}
           view={view}
           onView={setView}
@@ -326,13 +341,8 @@ export function RoomView(props: Props) {
           }}
         >
           {v.cladNote && <p className="hint">{v.cladNote}</p>}
-          {active && kind !== "floor" && v.targets.length > 1 && (
-            <SurfaceChips
-              allLabel={TEXT[kind].all}
-              surfaces={v.targets}
-              value={v.targets.some((t) => t.id === active.target) ? active.target : "all"}
-              onChange={(target) => v.updateLayer(kind, { target })}
-            />
+          {scanOk && kind !== "floor" && v.targets.length > 1 && (
+            <SurfaceChips allLabel={TEXT[kind].all} surfaces={v.targets} value={v.at} onChange={v.selectTarget} onPoint={setPointed} />
           )}
           {active && !splitTarget && !v.pickedBox && v.targets.length > 1 && !splitting && (
             <p className="hint">To split a {noun} into parts, pick it above.</p>
@@ -367,7 +377,7 @@ export function RoomView(props: Props) {
       </aside>
 
       {grouting && active && (
-        <GroutMenu look={active.look} onChange={(look) => v.updateLayer(kind, { look })} onClose={() => setGrouting(false)} />
+        <GroutMenu look={active.look} differs={v.differs} onChange={(look) => v.changeActive({ look })} onClose={() => setGrouting(false)} />
       )}
     </div>
   );

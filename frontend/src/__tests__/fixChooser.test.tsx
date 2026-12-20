@@ -20,6 +20,8 @@ const tile = {
   edge_profile: "square",
 } as unknown as Marble;
 
+const OTHER = { ...tile, id: "eeeeeeeeeeeeeeee", name: "Onyx" } as Marble;
+
 const surface = (id: string, kind: string, label: string) => ({
   id, kind, label, group: null, quad: [[0, 0], [10, 0], [10, 10], [0, 10]],
   width_mm: 1000, height_mm: 1000, offset_mm: [0, 0], splits: [], parts: {},
@@ -72,7 +74,7 @@ function open(kind: "floor" | "wall", layers: { k: string; p: string; t: string 
   const room = roomWith(...found);
   render(
     <AuthProvider>
-      <RoomView onBack={() => undefined} onChangeRoom={() => undefined} products={[tile]} initial={{ product: tile, kind }} restore={{ room, layers: layers as never }} onFix={onFix} />
+      <RoomView onBack={() => undefined} onChangeRoom={() => undefined} products={[tile, OTHER]} initial={{ product: tile, kind }} restore={{ room, layers: layers as never }} onFix={onFix} />
     </AuthProvider>,
   );
   return { onFix, room };
@@ -118,17 +120,19 @@ describe("Fix a surface: fix, add or remove", () => {
     expect(within(await chooser()).getByRole("button", { name: "Wall 1" })).toBeInTheDocument();
   });
 
-  it("puts the tile on the walls that are left when the picked one is removed", async () => {
-    open("wall", [{ k: "wall", p: tile.id, t: "wall-2" }], FLOOR, WALL_1, WALL_2);
+  it("takes a removed wall's own tile with it, and leaves the others theirs", async () => {
+    open("wall", [{ k: "wall", p: tile.id, t: "all" }, { k: "wall", p: OTHER.id, t: "wall-2" }], FLOOR, WALL_1, WALL_2);
     const composed = () => calls.filter((c) => c.url.endsWith("/compose"));
-    const ids = (c: Call) => (c.body as { layers: { surface_ids: string[] }[] }).layers.map((l) => l.surface_ids);
+    const drawn = (c: Call) =>
+      (c.body as { layers: { marble_id: string; surface_ids: string[] }[] }).layers.map((l) => [l.marble_id, l.surface_ids]);
     await waitFor(() => expect(composed().length).toBe(1));
-    expect(ids(composed()[0])).toEqual([["wall-2"]]);
+    expect(drawn(composed()[0])).toEqual([[tile.id, ["wall-1"]], [OTHER.id, ["wall-2"]]]);
 
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await userEvent.click(within(await chooser()).getByRole("button", { name: "Remove Wall 2" }));
     await waitFor(() => expect(composed().length).toBe(2));
-    expect(ids(composed()[1])).toEqual([["wall-1"]]);
+    expect(drawn(composed()[1])).toEqual([[tile.id, ["wall-1"]]]);
+    expect(window.location.hash).not.toContain("wall-2");
   });
 
   it("goes straight to the floor: there is only ever one", async () => {

@@ -476,6 +476,23 @@ def test_compose_two_layers(client, monkeypatch):
     assert (diff[objects] != 0).sum() < 0.05 * objects.sum()
 
 
+def test_compose_takes_a_tile_per_wall(client, monkeypatch):
+    """Every wall may have a tile of its own, so a room can need more than a layer per kind."""
+    s, room = _scene_room(client, monkeypatch)
+    one, two = (_post_marble(client, surfaces="wall").json()["id"] for _ in range(2))
+    walls = [x["id"] for x in room["scan"]["surfaces"] if x["kind"] == "wall"]
+    url = f"/api/rooms/{room['id']}/compose"
+    assert client.post(url, json={"layers": [_layer(one, walls[:1]), _layer(two, walls[1:])]}).status_code == 200
+
+    # five tiles are asked of the scan (it has no wall-7), not refused as too many
+    five = [_layer(one, [w]) for w in (*walls[:2], "wall-7", "wall-8", "wall-9")]
+    r = client.post(url, json={"layers": five})
+    assert r.status_code == 400 and "wall-7" in r.text, r.text
+    # a surface still has one tile, and the list an end
+    assert client.post(url, json={"layers": [_layer(one, walls[:1]), _layer(two, walls[:1])]}).status_code == 400
+    assert client.post(url, json={"layers": [_layer(one, [f"w-{k}"]) for k in range(21)]}).status_code == 422
+
+
 def test_compose_unknown_surface_400(client, monkeypatch):
     _, room = _scene_room(client, monkeypatch)
     marble = _post_marble(client).json()

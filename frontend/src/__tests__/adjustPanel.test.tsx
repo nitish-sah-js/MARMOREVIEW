@@ -26,13 +26,13 @@ describe("AdjustPanel slab edge", () => {
 
     // a step is one the room can show (a millimetre is a third of a pixel there)
     await user.click(screen.getByRole("button", { name: "Increase slab thickness" }));
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 25, overhang_mm: 20, edge_profile: "square" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 25 });
 
     await user.click(screen.getByRole("button", { name: "Increase slab overhang" }));
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 20, overhang_mm: 25, edge_profile: "square" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ overhang_mm: 25 });
 
     await user.selectOptions(screen.getByLabelText("Corner"), "eased");
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 20, overhang_mm: 20, edge_profile: "eased" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ edge_profile: "eased" });
   });
 
   it("offers every profile the render draws", async () => {
@@ -42,7 +42,7 @@ describe("AdjustPanel slab edge", () => {
     const options = Array.from((screen.getByLabelText("Corner") as HTMLSelectElement).options).map((o) => o.value);
     expect(options).toEqual(["square", "eased", "bevel", "half_bullnose", "full_bullnose"]);
     await user.selectOptions(screen.getByLabelText("Corner"), "half_bullnose");
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 20, overhang_mm: 20, edge_profile: "half_bullnose" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ edge_profile: "half_bullnose" });
     // the cross-section follows the selected profile
     expect(screen.getByRole("img", { name: /square corner/ })).toBeInTheDocument();
   });
@@ -52,7 +52,7 @@ describe("AdjustPanel slab edge", () => {
     const onEdgeChange = panel();
     await user.click(screen.getByText("Adjust countertop"));
     await user.click(screen.getByRole("button", { name: "60" }));
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 60, overhang_mm: 20, edge_profile: "square" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 60 });
   });
 
   it("never steps past a limit", async () => {
@@ -64,9 +64,9 @@ describe("AdjustPanel slab edge", () => {
     );
     await user.click(screen.getByText("Adjust countertop"));
     await user.click(screen.getByRole("button", { name: "Decrease slab overhang" }));
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 98, overhang_mm: 0, edge_profile: "square" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ overhang_mm: 0 });
     await user.click(screen.getByRole("button", { name: "Increase slab thickness" }));
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 100, overhang_mm: 3, edge_profile: "square" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 100 });
   });
 
   it("does not send a cleared or out-of-range field", async () => {
@@ -85,7 +85,7 @@ describe("AdjustPanel slab edge", () => {
     // a value past the limit is clamped when it is committed
     await user.clear(thickness);
     await user.type(thickness, "250{Enter}");
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 100, overhang_mm: 20, edge_profile: "square" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 100 });
   });
 });
 

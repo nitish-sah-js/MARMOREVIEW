@@ -12,11 +12,13 @@ import {
   parseRoomLink,
   parseTileLink,
   pickRestore,
-  restoreLayers,
+  restoreTiles,
   roomLink,
+  storeTiles,
   tileLink,
   type StoredLayer,
 } from "../lib/restore";
+import type { RoomTiles } from "../lib/surfaceTiles";
 
 const marble = (id: string, surfaces: Marble["surfaces"], name = id): Marble => ({
   id,
@@ -81,27 +83,48 @@ describe("pickRestore", () => {
   });
 });
 
-describe("restoreLayers", () => {
+describe("restoreTiles", () => {
   it("skips a layer whose tile is not offered for its kind", () => {
     const layers: StoredLayer[] = [
       { k: "wall", p: "f1", t: "all", l: look }, // a floor tile on a wall
       { k: "floor", p: "f1", t: "all", l: look },
     ];
-    const out = restoreLayers([floor, wall], layers);
+    const out = restoreTiles([floor, wall], layers);
     expect(out.wall).toBeUndefined();
-    expect(out.floor?.product.id).toBe("f1");
+    expect(out.floor?.all?.product.id).toBe("f1");
   });
 
   it("skips a layer whose tile is not in this browser", () => {
     const layers: StoredLayer[] = [{ k: "wall", p: "gone", t: "all", l: look }];
-    expect(restoreLayers([wall], layers).wall).toBeUndefined();
+    expect(restoreTiles([wall], layers).wall).toBeUndefined();
   });
 
   it("keeps a layer that fits", () => {
     const layers: StoredLayer[] = [{ k: "wall", p: "b1", t: "wall-1", l: look }];
-    const out = restoreLayers([both], layers);
-    expect(out.wall?.product.id).toBe("b1");
-    expect(out.wall?.target).toBe("wall-1");
+    const out = restoreTiles([both], layers);
+    expect(out.wall?.own["wall-1"]?.product.id).toBe("b1");
+    expect(out.wall?.all).toBeNull(); // the other walls are bare, as they were
+  });
+
+  it("keeps a tile per wall, and the walls left bare, through the link and back", () => {
+    const tiles: RoomTiles = {
+      floor: { all: { product: floor, look }, own: {} },
+      wall: { all: { product: wall, look }, own: { "wall-2": { product: both, look: { ...look, grout_mm: 6 } }, "wall-3": null } },
+    };
+    const link = roomLink("0123456789abcdef", "wall", storeTiles(tiles));
+    expect(restoreTiles([floor, wall, both], parseRoomLink(link)!.layers)).toEqual(tiles);
+  });
+
+  it("writes one tile for all walls as the links always did", () => {
+    const stored = storeTiles({ wall: { all: { product: wall, look }, own: {} } });
+    expect(JSON.stringify(stored)).toBe(JSON.stringify([{ k: "wall", p: "w1", t: "all", l: look }]));
+  });
+
+  it("gives a layer without a look the kind's own", () => {
+    const out = restoreTiles([wall, counter], [{ k: "wall", p: "w1", t: "all" }, { k: "countertop", p: "c1", t: "all" }]);
+    expect(out.wall?.all?.look.layout).toBe("straight");
+    expect(out.countertop?.all?.look.layout).toBe("continuous");
+    expect(out.countertop?.all?.edge).toEqual({ thickness_mm: 20, overhang_mm: 20, edge_profile: "eased" });
   });
 });
 
@@ -205,20 +228,20 @@ describe("the tile link", () => {
   });
 });
 
-describe("restoreLayers: the slab preview a link carries", () => {
+describe("restoreTiles: the slab preview a link carries", () => {
   const counterLayer = (e: unknown): StoredLayer =>
     ({ k: "countertop", p: "c1", l: look, t: "all", e } as unknown as StoredLayer);
 
   it("keeps a valid preview", () => {
-    const out = restoreLayers([counter], [counterLayer({ thickness_mm: 40, overhang_mm: 30, edge_profile: "full_bullnose" })]);
-    expect(out.countertop?.edge).toEqual({ thickness_mm: 40, overhang_mm: 30, edge_profile: "full_bullnose" });
+    const out = restoreTiles([counter], [counterLayer({ thickness_mm: 40, overhang_mm: 30, edge_profile: "full_bullnose" })]);
+    expect(out.countertop?.all?.edge).toEqual({ thickness_mm: 40, overhang_mm: 30, edge_profile: "full_bullnose" });
   });
 
   it("clamps what the server would refuse, so an old link still opens the room", () => {
-    const out = restoreLayers([counter], [counterLayer({ thickness_mm: 500, overhang_mm: -3, edge_profile: "round" })]);
+    const out = restoreTiles([counter], [counterLayer({ thickness_mm: 500, overhang_mm: -3, edge_profile: "round" })]);
     // within the limits, and the product's own profile for an unknown one
-    expect(out.countertop?.edge).toEqual({ thickness_mm: 100, overhang_mm: 0, edge_profile: "eased" });
-    const broken = restoreLayers([counter], [counterLayer({ thickness_mm: "x", overhang_mm: null, edge_profile: 3 })]);
-    expect(broken.countertop?.edge).toEqual({ thickness_mm: 20, overhang_mm: 20, edge_profile: "eased" });
+    expect(out.countertop?.all?.edge).toEqual({ thickness_mm: 100, overhang_mm: 0, edge_profile: "eased" });
+    const broken = restoreTiles([counter], [counterLayer({ thickness_mm: "x", overhang_mm: null, edge_profile: 3 })]);
+    expect(broken.countertop?.all?.edge).toEqual({ thickness_mm: 20, overhang_mm: 20, edge_profile: "eased" });
   });
 });

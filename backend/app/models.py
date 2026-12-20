@@ -24,6 +24,10 @@ class Marble(SQLModel, table=True):
     width_mm: float
     height_mm: float
     finish: str = "polished"  # polished | honed | matte
+    # What the seller says it is, to find it by: its colour (products.COLOURS, or "" for none) and the
+    # collection it belongs to (free text, "" for none).
+    colour: str = ""
+    collection: str = ""
     image: str  # file name under storage/marbles
     surfaces: str = "floor,wall,countertop"  # comma list of allowed surfaces
     # The seller the product belongs to (or the admin).
@@ -101,6 +105,8 @@ class User(SQLModel, table=True):
     role: str = "seller"  # seller | admin
     display_name: str = ""
     shop_name: str = ""
+    phone: str = ""  # "+" and the digits, country code first; "" when not given
+    phone_is_whatsapp: bool = False
     is_active: bool = True
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_login_at: datetime | None = None

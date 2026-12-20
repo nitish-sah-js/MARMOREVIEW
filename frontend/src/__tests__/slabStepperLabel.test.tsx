@@ -45,6 +45,6 @@ describe("AdjustPanel slab steppers", () => {
   it("still steps with its buttons", async () => {
     const onEdgeChange = await openPanel();
     await userEvent.click(screen.getByRole("button", { name: "Decrease slab thickness" }));
-    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 25, overhang_mm: 20, edge_profile: "square" });
+    expect(onEdgeChange).toHaveBeenLastCalledWith({ thickness_mm: 25 });
   });
 });

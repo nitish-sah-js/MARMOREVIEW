@@ -53,7 +53,7 @@ export function SplitPanel(p: Props) {
         {p.tool === "draw"
           ? lines.length >= MAX_LINES
             ? `That's the most lines a ${noun} can have (${MAX_LINES}); remove one to draw another.`
-            : `Tap two points on the photo: the line through them splits the whole ${noun}.`
+            : `Tap two points on the photo: the line through them splits the whole ${noun}. The dotted lines are its halves: draw near one and your line goes onto it.`
           : "Tap a part on the photo (or below), then pick its tile from the list."}
         {lines.length > 0 && " Drag a line's dot to turn it, or the line to move it."}
       </p>

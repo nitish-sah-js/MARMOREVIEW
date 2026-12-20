@@ -8,13 +8,14 @@
  */
 import type { EdgeSettings, Kind, Look, Marble } from "../api";
 import { isEdgeProfile } from "./edgeProfiles";
+import { defaultLook, ORDER, productEdge, type Laid, type RoomTiles } from "./surfaceTiles";
 
-/** A layer as kept in the room's link. */
+/** A tile as kept in the room's link: the one for all surfaces of a kind, or one surface's own. */
 export interface StoredLayer {
   k: Kind;
-  p: string; // product id
+  p: string; // product id; "": this surface was left bare
   t: "all" | string;
-  l: Look;
+  l?: Look;
   e?: EdgeSettings; // countertop edge preview override
 }
 
@@ -92,19 +93,42 @@ export function pickRestore(mine: Marble[], link: RoomLink): RestoreChoice {
 }
 
 /**
- * The layers a link reopens with, skipping the ones whose tile is not offered
- * for their kind (the server would refuse them) or is not in this browser.
+ * The tiles a link reopens with, skipping the ones that are not offered for their kind
+ * (the server would refuse them) or are not in this browser.
  */
-export function restoreLayers(products: Marble[], layers: StoredLayer[]): Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string; edge?: EdgeSettings }>> {
-  const out: Partial<Record<Kind, { product: Marble; look: Look; target: "all" | string; edge?: EdgeSettings }>> = {};
+export function restoreTiles(products: Marble[], layers: StoredLayer[]): RoomTiles {
+  const out: RoomTiles = {};
   for (const s of layers) {
+    const at = s.t ?? "all";
     const product = products.find((p) => p.id === s.p);
-    if (!product) continue;
-    if (!product.surfaces.includes(s.k)) continue; // not offered for that surface
-    if (out[s.k]) continue; // one layer per kind
-    out[s.k] = { product, look: s.l, target: s.t ?? "all", edge: edgeOf(s.e, product) };
+    if (s.p === "" ? at === "all" : !product?.surfaces.includes(s.k)) continue;
+    const kind = (out[s.k] ??= { all: null, own: {} });
+    if (at === "all" ? kind.all : at in kind.own) continue; // one tile each
+    const laid: Laid | null = product
+      ? { product, look: s.l ?? defaultLook(s.k), ...edgeFor(s, product) }
+      : null;
+    if (at === "all") kind.all = laid;
+    else kind.own[at] = laid;
   }
   return out;
+}
+
+/** The tiles as the link keeps them: per kind the one for all, then each surface's own. */
+export function storeTiles(tiles: RoomTiles): StoredLayer[] {
+  return ORDER.flatMap((k) => {
+    const t = tiles[k];
+    if (!t) return [];
+    const entry = (at: string, l: Laid): StoredLayer => ({ k, p: l.product.id, t: at, l: l.look, e: l.edge });
+    return [
+      ...(t.all ? [entry("all", t.all)] : []),
+      ...Object.entries(t.own).flatMap(([id, l]) => (l ? [entry(id, l)] : t.all ? [{ k, p: "", t: id }] : [])),
+    ];
+  });
+}
+
+function edgeFor(s: StoredLayer, product: Marble): { edge?: EdgeSettings } {
+  const edge = edgeOf(s.e, product) ?? (s.k === "countertop" ? productEdge(product) : undefined);
+  return edge ? { edge } : {};
 }
 
 /** A link's slab preview, within what the server accepts (thickness 12-100 mm,

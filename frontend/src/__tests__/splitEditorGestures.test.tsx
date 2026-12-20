@@ -5,7 +5,7 @@
  *
  * jsdom gives every element a zero rect, so a pointer's clientX / clientY are image px here.
  */
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SplitEditor } from "../components/SplitEditor";
@@ -59,7 +59,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function editor(lines: SplitLine[] = []) {
+function editor(lines: SplitLine[] = [], extra: Partial<Parameters<typeof SplitEditor>[0]> = {}) {
   const onAddLine = vi.fn();
   const onMoveLine = vi.fn();
   const { container } = render(
@@ -74,6 +74,7 @@ function editor(lines: SplitLine[] = []) {
       onAddLine={onAddLine}
       onMoveLine={onMoveLine}
       onPick={() => {}}
+      {...extra}
     />,
   );
   return { canvas: container.querySelector("canvas") as HTMLCanvasElement, onAddLine, onMoveLine };
@@ -144,5 +145,72 @@ describe("a split line drawn with a finger", () => {
     fireEvent.pointerUp(canvas, at(1, 50, 70));
     fireEvent.pointerUp(canvas, at(2, 80, 20));
     expect(onMoveLine).not.toHaveBeenCalled();
+  });
+});
+
+describe("the half guides", () => {
+  it("are never those of the surface before, while the next one's mask is on its way", async () => {
+    const plane = { quad: [[0, 0], [W, 0], [W, H], [0, H]] as [number, number][], width_mm: 1000, height_mm: 800 };
+    const onAddLine = vi.fn();
+    const at2 = (maskUrl: string) => (
+      <SplitEditor imageUrl="/files/rooms/x.jpg" maskUrl={maskUrl} width={W} height={H} lines={[]} selected={null}
+        tool="draw" plane={plane} onAddLine={onAddLine} onMoveLine={() => {}} onPick={() => {}} />
+    );
+    const { container, rerender } = render(at2("/files/scans/r/wall-1.png?v=1"));
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    vi.stubGlobal("Image", class { src = ""; }); // the next mask never comes
+    const draw = () => {
+      const canvas = container.querySelector("canvas")!;
+      fireEvent.pointerDown(canvas, { ...at(1, 10, 45), pointerType: "mouse" });
+      fireEvent.pointerMove(canvas, { ...at(1, 60, 45), pointerType: "mouse" });
+      fireEvent.pointerUp(canvas, { ...at(1, 90, 45), pointerType: "mouse" });
+    };
+    rerender(at2("/files/scans/r/wall-1.png?v=2")); // the same wall, saved again: its guides stay
+    draw();
+    expect(onAddLine).toHaveBeenLastCalledWith([10, 40, 90, 40]);
+    rerender(at2("/files/scans/r/wall-2.png?v=2"));
+    draw();
+    expect(onAddLine).toHaveBeenLastCalledWith([10, 45, 90, 45]);
+  });
+
+  /** A wall that fills the photo: its middles are x = 50 and y = 40. */
+  const plane = { quad: [[0, 0], [W, 0], [W, H], [0, H]] as [number, number][], width_mm: 1000, height_mm: 800 };
+  const loaded = () => new Promise((r) => setTimeout(r, 20)); // the mask, which the guides come from
+  const mouse = (x: number, y: number) => ({ ...at(1, x, y), pointerType: "mouse" });
+
+  it("take a line drawn near one of them", async () => {
+    const { canvas, onAddLine } = editor([], { plane });
+    await act(loaded);
+    fireEvent.pointerDown(canvas, mouse(10, 45));
+    fireEvent.pointerMove(canvas, mouse(60, 46));
+    fireEvent.pointerUp(canvas, mouse(90, 46));
+    expect(onAddLine).toHaveBeenCalledWith([10, 40, 90, 40]);
+  });
+
+  it("leave a line further away where it was drawn", async () => {
+    const { canvas, onAddLine } = editor([], { plane });
+    await act(loaded);
+    fireEvent.pointerDown(canvas, mouse(10, 60));
+    fireEvent.pointerMove(canvas, mouse(60, 60));
+    fireEvent.pointerUp(canvas, mouse(90, 60));
+    expect(onAddLine).toHaveBeenCalledWith([10, 60, 90, 60]);
+  });
+
+  it("take a line dragged near one of them", async () => {
+    const { canvas, onMoveLine } = editor([[20, 10, 80, 10]], { plane });
+    await act(loaded);
+    fireEvent.pointerDown(canvas, mouse(50, 10));
+    fireEvent.pointerMove(canvas, mouse(50, 30));
+    fireEvent.pointerUp(canvas, mouse(50, 36));
+    expect(onMoveLine).toHaveBeenCalledWith(0, [20, 40, 80, 40]);
+  });
+
+  it("are there only while drawing: a line moved with Pick part stays where it is dropped", async () => {
+    const { canvas, onMoveLine } = editor([[20, 10, 80, 10]], { plane, tool: "pick" });
+    await act(loaded);
+    fireEvent.pointerDown(canvas, mouse(50, 10));
+    fireEvent.pointerMove(canvas, mouse(50, 30));
+    fireEvent.pointerUp(canvas, mouse(50, 36));
+    expect(onMoveLine).toHaveBeenCalledWith(0, [20, 36, 80, 36]);
   });
 });

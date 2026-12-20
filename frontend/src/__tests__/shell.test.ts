@@ -77,9 +77,9 @@ describe("the app's state", () => {
 
   it("hands the editor's result to the room view, numbered, and closes the editor", () => {
     const fixing = shellReducer(start, { type: "fix", room: room("r1"), kind: "wall" });
-    const once = shellReducer(fixing, { type: "fixDone", scan, roomId: "r1", kind: "wall" });
+    const once = shellReducer(fixing, { type: "fixDone", scan, roomId: "r1", kind: "wall", replaced: "wall-2" });
     expect(once.fixing).toBeNull();
-    expect(once.scanPatch).toEqual({ roomId: "r1", scan, kind: "wall", n: 1 });
+    expect(once.scanPatch).toEqual({ roomId: "r1", scan, kind: "wall", n: 1, replaced: "wall-2" });
     const again = shellReducer(shellReducer(once, { type: "fix", room: room("r1"), kind: "floor" }), {
       type: "fixDone",
       scan,

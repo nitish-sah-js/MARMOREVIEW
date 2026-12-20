@@ -91,7 +91,10 @@ shows the sign-in page)
    shrinks it to 1600 px on the long side; *Scanning your room…* finds the floor,
    walls, ceiling, countertops and everything standing in front of them.
 3. **Result**: a before/after slider. Chips choose *All walls* (default) or one
-   wall (*Wall 1*, *Wall 2*, … numbered left to right) / one countertop. The
+   wall (*Wall 1*, *Wall 2*, … numbered left to right) / one countertop; the mouse
+   over the photo or over a chip lights that surface and shows its name. With one wall
+   chosen, the tile picked (and its grout and pattern) is that wall's alone, so every
+   wall can have its own; with *All walls*, one tile goes on all of them. The
    product tray and the category tabs switch tile or category without uploading
    again; a floor tile and a wall tile (and a countertop slab) can be shown
    together, each removable. *Adjust* holds pattern, direction and joint width /
@@ -104,7 +107,8 @@ shows the sign-in page)
    several): tap two points on the photo and the straight line through them splits the
    whole surface; draw as many lines as needed (2, 4, 6… parts). *Pick part* (or tap a part
    in the list), then pick its tile from the tray, *No tile here* (the photo stays) or
-   *Main tile*. The lines and part tiles are saved with the room's scan; parts share the
+   *Main tile*. While drawing, two faint dotted lines show the surface's halves, up-down
+   and across: a line drawn close to one goes exactly onto it. The lines and part tiles are saved with the room's scan; parts share the
    surface's perspective and tile grid. A line within a few degrees of the surface's own
    vertical / horizontal (a wall's; a floor's tile rows) snaps onto it. *Line n ×* removes a
    line (merged parts keep their tile if both halves had the same one, else go back to the

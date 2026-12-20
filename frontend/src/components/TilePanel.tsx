@@ -22,6 +22,8 @@ interface Props {
   isActive: (id: string) => boolean;
   /** the tile laid now in this section, for the card under the list */
   current: Marble | undefined;
+  /** the section's surfaces have different tiles: none is the current one, and none is missing */
+  mixed?: boolean;
   disabled?: boolean;
   onPick: (tile: Marble) => void;
   /** list or grid, kept by the page between visits */
@@ -35,7 +37,7 @@ interface Props {
 
 /** The right-hand side of the room view: the section tabs, a search, the sort and the list /
  *  grid switch, and the section's tiles. */
-export function TilePanel({ kind, onKind, laid, tiles, isActive, current, disabled, onPick, view, onView, recent = [], children }: Props) {
+export function TilePanel({ kind, onKind, laid, tiles, isActive, current, mixed, disabled, onPick, view, onView, recent = [], children }: Props) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<TileSort>("new");
   const shown = useMemo(() => sortTiles(searchTiles(tiles, query), sort), [tiles, query, sort]);
@@ -92,7 +94,7 @@ export function TilePanel({ kind, onKind, laid, tiles, isActive, current, disabl
       )}
       {tiles.length === 0 && <p className="hint tray-hint">No products in this category yet.</p>}
       {tiles.length > 0 && shown.length === 0 && <p className="hint tray-hint">No tile matches "{query}".</p>}
-      {shown.length > 0 && !current && <p className="hint tray-hint">Pick one to add it to your room.</p>}
+      {shown.length > 0 && !current && !mixed && <p className="hint tray-hint">Pick one to add it to your room.</p>}
       <div className={"tray" + (view === "list" ? " as-list" : "")}>
         {shown.map((p) => (
           <button

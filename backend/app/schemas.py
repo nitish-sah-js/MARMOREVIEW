@@ -75,7 +75,8 @@ class ComposeLayer(BaseModel):
 
 
 class ComposeIn(BaseModel):
-    layers: list[ComposeLayer] = Field(min_length=1, max_length=3)
+    # One per tile and its look: every wall may have its own. A surface is in one layer only.
+    layers: list[ComposeLayer] = Field(min_length=1, max_length=20)
     # A strip of the floor's tile along the foot of the walls (`pipeline/skirting.py`);
     # off: a laid wall's tile runs down to the floor line. Only with `MARBLE_SKIRTING` on.
     skirting: bool = True

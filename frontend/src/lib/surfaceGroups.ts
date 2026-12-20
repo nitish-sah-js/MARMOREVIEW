@@ -38,13 +38,6 @@ export function surfaceTargets(surfaces: ScanSurface[]): SurfaceTarget[] {
   return out;
 }
 
-/** The surface ids a chip's target stands for: "all", a surface id or a group target;
- *  [] when it names nothing that is still there. */
-export function targetIds(surfaces: ScanSurface[], target: string): string[] {
-  if (target === "all") return surfaces.map((s) => s.id);
-  return surfaceTargets(surfaces).find((t) => t.id === target)?.surfaceIds ?? [];
-}
-
 /** Whether a target is a clad object (several faces under one chip). */
 export function isGroupTarget(target: string): boolean {
   return target.startsWith(GROUP);

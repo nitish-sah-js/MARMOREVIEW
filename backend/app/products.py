@@ -17,6 +17,10 @@ from .pipeline.texture import build_texture
 
 Finish = Literal["polished", "honed", "matte"]
 Surface = Literal["floor", "wall", "countertop"]
+# The colour a seller gives a product, to filter by ("" = not said). A fixed list so that a filter has few, clean choices.
+COLOURS = ("white", "grey", "black", "beige", "brown", "blue", "green", "red", "yellow", "multi")
+Colour = Literal["white", "grey", "black", "beige", "brown", "blue", "green", "red", "yellow", "multi"]
+MAX_COLLECTION_CHARS = 60
 EdgeProfile = Literal["square", "eased", "bevel", "half_bullnose", "full_bullnose"]
 # (the same profiles as `slab_edge.PROFILES`, which draws them)
 EDGE_PROFILES = get_args(EdgeProfile)

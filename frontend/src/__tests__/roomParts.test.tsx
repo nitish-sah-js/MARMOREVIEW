@@ -24,10 +24,10 @@ describe("the grout dialog", () => {
     expect(within(screen.getByRole("group", { name: "Grout colour" })).getAllByRole("button")).toHaveLength(25);
 
     await userEvent.click(screen.getByRole("button", { name: /Terracotta/ }));
-    expect(onChange).toHaveBeenLastCalledWith({ ...look, grout_color: "#c09489" });
+    expect(onChange).toHaveBeenLastCalledWith({ grout_color: "#c09489" });
 
     fireEvent.change(screen.getByRole("slider"), { target: { value: "7.5" } });
-    expect(onChange).toHaveBeenLastCalledWith({ ...look, grout_mm: 7.5 });
+    expect(onChange).toHaveBeenLastCalledWith({ grout_mm: 7.5 });
   });
 
   it("marks the colour in use, whatever its case", () => {

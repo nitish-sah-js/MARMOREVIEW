@@ -4,28 +4,22 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  api, type ComposeLayer, type EdgeSettings, type Kind, type Look, type Marble, type Room, type ScanSurface, type SkirtingState,
+  api, type EdgeSettings, type Kind, type Look, type Marble, type Room, type ScanSurface, type SkirtingState,
 } from "../api";
 import { useAuth } from "../auth";
 import { type SplitTool } from "../components/SplitEditor";
 import { undoRedoKey } from "../lib/keys";
-import { isGroupTarget, surfaceTargets, targetIds, type SurfaceTarget } from "../lib/surfaceGroups";
+import { isGroupTarget, surfaceTargets, type SurfaceTarget } from "../lib/surfaceGroups";
 import { snapLine, type PartInfo, type SplitLine } from "../lib/partition";
 import { preloadImage } from "../lib/image";
-import { restoreLayers, roomLink, type StoredLayer } from "../lib/restore";
+import { restoreTiles, roomLink, storeTiles, type StoredLayer } from "../lib/restore";
 import type { ScanPatch } from "../lib/shell";
+import {
+  carryTile, changeTile, composeLayersOf, defaultLook, differing, forNewRoom, forScan, freshProducts, layTile, ORDER, overview,
+  productEdge, takeOff, targetsOf, tileOn, type Laid, type RoomTiles,
+} from "../lib/surfaceTiles";
 import { aheadWords, prepareRoomUpload } from "../lib/roomUpload";
 import { useQueuePlace } from "./useQueuePlace";
-
-interface Layer {
-  product: Marble;
-  look: Look;
-  /** "all" surfaces of the kind, or one surface id */
-  target: "all" | string;
-  /** Countertop-only room preview override; the product keeps its own defaults. */
-  edge?: EdgeSettings;
-}
-type Layers = Partial<Record<Kind, Layer>>;
 
 /** A surface's split as saved: its lines and part tiles. */
 interface SplitState {
@@ -51,25 +45,27 @@ export const TEXT: Record<Kind, { noun: string; all: string; subject: string; pi
   wall: { noun: "wall", all: "All walls", subject: "wall tiles", pick: "Walls" },
   countertop: { noun: "countertop", all: "All countertops", subject: "countertop", pick: "Countertop" },
 };
-export const ORDER: Kind[] = ["floor", "wall", "countertop"];
 const COMPOSE_DELAY_MS = 250;
 
-function defaultLook(kind: Kind): Look {
-  return {
-    layout: kind === "countertop" ? "continuous" : "straight",
-    grout_mm: 2,
-    grout_color: "#d8d4cc",
-    rotation_deg: 0,
-  };
+/** A product as it is laid when it is picked: with the look that is there already, if any. */
+function laidAs(product: Marble, kind: Kind, look: Look | undefined): Laid {
+  return { product, look: look ?? defaultLook(kind), ...(kind === "countertop" ? { edge: productEdge(product) } : {}) };
 }
 
-/** A countertop layer starts with the product's physical edge values. */
-export function productEdge(product: Marble): EdgeSettings {
-  return {
-    thickness_mm: product.thickness_mm,
-    overhang_mm: product.overhang_mm,
-    edge_profile: product.edge_profile,
-  };
+/** The surface each kind starts with selected: the one a link laid its only tile on, else all. */
+function startAt(tiles: RoomTiles): Partial<Record<Kind, string>> {
+  const out: Partial<Record<Kind, string>> = {};
+  for (const k of ORDER) {
+    const own = Object.keys(tiles[k]?.own ?? {});
+    if (!tiles[k]?.all && own.length === 1) out[k] = own[0];
+  }
+  return out;
+}
+
+/** Where the buttons say the next tile goes: one surface, or all (also when the picked one is gone,
+ *  and when there is only one: no buttons are shown, and a wall added later takes its tile). */
+function pickedOf(targets: string[], picked: string | undefined): string {
+  return targets.length > 1 && picked && targets.includes(picked) ? picked : "all";
 }
 
 export function useRoomView(props: Props) {
@@ -90,31 +86,13 @@ export function useRoomView(props: Props) {
   const [serverPhotoLoaded, setServerPhotoLoaded] = useState<string | null>(null);
   // The photo on screen; brought back into view when the editor hands a fixed surface back.
   const stageRef = useRef<HTMLDivElement>(null);
-  const [layers, setLayers] = useState<Layers>(() => {
-    if (restore) {
-      // A layer whose tile is not offered for its kind (or not in this browser)
-      // is left out: the server refuses it, so the room would show an error.
-      const out: Layers = {};
-      for (const [k, l] of Object.entries(restoreLayers(products, restore.layers))) {
-        const kind = k as Kind;
-        out[kind] = {
-          product: l.product,
-          look: l.look ?? defaultLook(kind),
-          target: l.target,
-          edge: l.edge ?? (kind === "countertop" ? productEdge(l.product) : undefined),
-        };
-      }
-      if (Object.keys(out).length) return out;
-    }
-    return {
-      [initial.kind]: {
-        product: initial.product,
-        look: defaultLook(initial.kind),
-        target: "all",
-        edge: initial.kind === "countertop" ? productEdge(initial.product) : undefined,
-      },
-    };
+  // Which tile is on which surface (`lib/surfaceTiles.ts`).
+  const [tiles, setTiles] = useState<RoomTiles>(() => {
+    const kept = restore ? restoreTiles(products, restore.layers) : {};
+    return Object.keys(kept).length ? kept : { [initial.kind]: { all: laidAs(initial.product, initial.kind, undefined), own: {} } };
   });
+  // The surface picked in the buttons, per kind: where the next tile goes ("all" unless said).
+  const [picked, setPicked] = useState(() => startAt(tiles));
   const [kind, setKind] = useState<Kind>(initial.kind);
   const [result, setResult] = useState<string | null>(null);
   // The skirting: on for every new room, sent with every compose, kept in the room's link. What the
@@ -142,40 +120,26 @@ export function useRoomView(props: Props) {
   const requestSeq = useRef(0);
   const photoSeq = useRef(0);
 
-  // A different product picked in the catalogue (room kept): add or replace that kind's layer.
+  // A different product picked in the catalogue (room kept): laid where the buttons say.
   const firstInitial = useRef(true);
   useEffect(() => {
     if (firstInitial.current) {
       firstInitial.current = false;
       return;
     }
-    setLayers((ls) => ({
-      ...ls,
-      [initial.kind]: {
-        product: initial.product,
-        look: ls[initial.kind]?.look ?? defaultLook(initial.kind),
-        target: "all",
-        edge: initial.kind === "countertop" ? productEdge(initial.product) : undefined,
-      },
-    }));
+    const there = targetsOf(room?.scan.surfaces ?? [], initial.kind);
+    const where = pickedOf(there, picked[initial.kind]);
+    setTiles((ts) => {
+      const t = ts[initial.kind];
+      const now = where === "all" ? overview(t, there).laid : tileOn(t, where);
+      return { ...ts, [initial.kind]: layTile(t, where, laidAs(initial.product, initial.kind, now?.look)) };
+    });
     setKind(initial.kind);
   }, [initial]);
 
   // The catalogue was read again (a product edited on the seller's page, somebody
-  // signed in): the layers keep a copy of their product, so give them the fresh one.
-  useEffect(() => {
-    setLayers((ls) => {
-      let changed = false;
-      const out: Layers = {};
-      for (const k of Object.keys(ls) as Kind[]) {
-        const l = ls[k]!;
-        const fresh = products.find((p) => p.id === l.product.id);
-        out[k] = fresh && fresh !== l.product ? { ...l, product: fresh } : l;
-        changed = changed || out[k] !== l;
-      }
-      return changed ? out : ls;
-    });
-  }, [products]);
+  // signed in): the tiles laid keep a copy of their product, so give them the fresh one.
+  useEffect(() => setTiles((ts) => freshProducts(ts, products)), [products]);
 
   // The manual editor saved a surface into the scan.
   useEffect(() => {
@@ -189,6 +153,15 @@ export function useRoomView(props: Props) {
       const top = stage.getBoundingClientRect().top;
       if (top < 0 || top > window.innerHeight / 2) stage.scrollIntoView?.({ block: "start" });
     });
+    if (room?.id === scanPatch.roomId) {
+      // a wall fixed into a box (or back) is another surface now: its tile and its button go with it
+      const carry = (ts: RoomTiles) => carryTile(ts, room.scan.surfaces, scanPatch.scan.surfaces, scanPatch.replaced);
+      const { to } = carry({});
+      if (to) {
+        setTiles((ts) => carry(ts).tiles);
+        setPicked((p) => (p[scanPatch.kind] === to.from ? { ...p, [scanPatch.kind]: to.to } : p));
+      }
+    }
     setRoom((r) => (r && r.id === scanPatch.roomId ? { ...r, scan: scanPatch.scan } : r));
     setKind(scanPatch.kind);
     // Asked to tile every side of an object, but it was saved as one surface: say why.
@@ -221,11 +194,7 @@ export function useRoomView(props: Props) {
   useEffect(() => {
     const here = window.location.hash;
     if (room) {
-      const stored: StoredLayer[] = ORDER.flatMap((k) => {
-        const l = layers[k];
-        return l ? [{ k, p: l.product.id, t: l.target, l: l.look, e: l.edge }] : [];
-      });
-      const link = roomLink(room.id, kind, stored, skirting);
+      const link = roomLink(room.id, kind, storeTiles(tiles), skirting);
       // The seller's own page and the admin's are separate: do not steal their hash.
       if (here !== link && !here.startsWith("#seller") && !here.startsWith("#admin")) {
         window.history.replaceState(null, "", link);
@@ -233,32 +202,19 @@ export function useRoomView(props: Props) {
     } else if (here.startsWith("#room=")) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
-  }, [room, layers, kind, skirting]);
+  }, [room, tiles, kind, skirting]);
 
   const scanOk = room?.scan.status === "ok";
   const surfacesOf = (k: Kind): ScanSurface[] => (room ? room.scan.surfaces.filter((s) => s.kind === k) : []);
 
-  // What to render: one compose layer per kind that has surfaces in this photo.
-  const composeLayers = useMemo<ComposeLayer[]>(() => {
-    if (!room || room.scan.status !== "ok") return [];
-    const out: ComposeLayer[] = [];
-    for (const k of ORDER) {
-      const layer = layers[k];
-      const found = room.scan.surfaces.filter((s) => s.kind === k);
-      if (!layer || found.length === 0) continue;
-      // A layer that named one surface (or one clad object) must not quietly become all
-      // of them: what it named is gone, so the layer is left out.
-      const ids = targetIds(found, layer.target);
-      if (ids.length === 0) continue;
-      out.push({
-        surface_ids: ids,
-        marble_id: layer.product.id,
-        ...layer.look,
-        ...(k === "countertop" && layer.edge ? layer.edge : {}),
-      });
-    }
-    return out;
-  }, [room, layers]);
+  const surfaces = useMemo(() => (room?.scan.status === "ok" ? room.scan.surfaces : null), [room?.scan]);
+  // A surface that is gone (removed, or fixed into something else) takes its own tile with it.
+  useEffect(() => {
+    if (surfaces) setTiles((ts) => forScan(ts, surfaces));
+  }, [surfaces]);
+
+  // What to render: per kind that has surfaces in this photo, a layer for each tile on them.
+  const composeLayers = useMemo(() => composeLayersOf(surfaces ?? [], tiles), [surfaces, tiles]);
   const composeKey = JSON.stringify(composeLayers);
 
   // Compose shortly after the last change; responses to older requests are dropped.
@@ -291,6 +247,12 @@ export function useRoomView(props: Props) {
     return () => clearTimeout(timer);
   }, [room, composeKey, skirting]); // composeKey stands for composeLayers
 
+  /** Another room: its walls are not this one's, so each kind goes on with one tile for all. */
+  const newRoomTiles = useCallback(() => {
+    setTiles((ts) => forNewRoom(ts, surfaces ?? []));
+    setPicked({});
+  }, [surfaces]);
+
   async function onPhoto(file: File | undefined) {
     if (!file || scanning || preparing) return;
     const seq = ++photoSeq.current;
@@ -308,6 +270,7 @@ export function useRoomView(props: Props) {
       if (seq !== photoSeq.current) return;
       setPhoto(URL.createObjectURL(blob));
       setRoom(null);
+      newRoomTiles();
       setResult(null);
       setSkirting(true); // a new room starts with the skirting on
       setScanning(true);
@@ -339,12 +302,13 @@ export function useRoomView(props: Props) {
     setComposeError(null);
     setPhoto(opened.image_url);
     setRoom(opened);
+    newRoomTiles();
     setResult(null);
     setSkirting(true);
     setScanning(false);
     setPreparing(false);
     setTicket(null);
-  }, []);
+  }, [newRoomTiles]);
 
   /** The open room was saved as a preset, renamed, or taken off the presets. */
   const setRoomPreset = useCallback((preset: Room["preset"]) => setRoom((r) => (r ? { ...r, preset } : r)), []);
@@ -353,6 +317,7 @@ export function useRoomView(props: Props) {
     photoSeq.current++;
     setPhoto(null);
     setRoom(null);
+    newRoomTiles();
     setResult(null);
     setSkirting(true);
     setError(null);
@@ -362,40 +327,43 @@ export function useRoomView(props: Props) {
     setTicket(null);
   }
 
+  const targets = surfaceTargets(surfacesOf(kind));
+  const at = pickedOf(targets.map((t) => t.id), picked[kind]);
+  const all = overview(tiles[kind], targets.map((t) => t.id));
+  const active = at === "all" ? all.laid : tileOn(tiles[kind], at);
+  /** the surfaces the buttons stand for now do not all have the same tile */
+  const mixed = at === "all" && all.mixed;
+  /** the settings they do not all have the same */
+  const differs = at === "all" ? differing(tiles[kind], targets.map((t) => t.id)) : [];
+  /** the kinds that have a tile on some surface */
+  const laidKinds = ORDER.filter((k) => overview(tiles[k], targetsOf(room?.scan.surfaces ?? [], k)).laid);
+
+  function selectTarget(target: string) {
+    setPicked((p) => ({ ...p, [kind]: target }));
+  }
+
   function pickProduct(p: Marble) {
-    setLayers((ls) => ({
-      ...ls,
-      [kind]: {
-        product: p,
-        look: ls[kind]?.look ?? defaultLook(kind),
-        target: ls[kind]?.target ?? "all",
-        edge: kind === "countertop" ? productEdge(p) : undefined,
-      },
-    }));
+    setTiles((ts) => ({ ...ts, [kind]: layTile(ts[kind], at, laidAs(p, kind, active?.look)) }));
   }
 
-  function updateLayer(k: Kind, patch: Partial<Layer>) {
-    setLayers((ls) => {
-      const layer = ls[k];
-      return layer ? { ...ls, [k]: { ...layer, ...patch } } : ls;
-    });
+  /** Another look or slab edge where the buttons say: only the setting that was touched, so with
+   *  all walls selected each keeps its tile and the rest of its own look. */
+  function changeActive(change: { look?: Partial<Look>; edge?: Partial<EdgeSettings> }) {
+    setTiles((ts) => ({ ...ts, [kind]: changeTile(ts[kind], at, change) }));
   }
 
-  function removeLayer(k: Kind) {
-    setLayers((ls) => {
-      const next = { ...ls };
-      delete next[k];
-      return next;
-    });
+  /** The tile taken off where the buttons say. */
+  function removeTile() {
+    const ids = targets.map((t) => t.id);
+    setTiles((ts) => ({ ...ts, [kind]: takeOff(ts[kind], at, ids) }));
   }
 
   /** Back to the room as it was photographed: every tile taken off (the splits and the fixes stay). */
   function resetRoom() {
-    setLayers({});
+    setTiles({});
     setSkirting(true);
   }
 
-  const active = layers[kind];
   const kindSurfaces = surfacesOf(kind);
   // The tray shows the category's products; the picked one even if the list is stale.
   const tray = products.filter((p) => p.surfaces.includes(kind));
@@ -406,9 +374,8 @@ export function useRoomView(props: Props) {
   // countertops it always asks: fix one, add a missing one, or remove one. With a single
   // wall it used to replace that wall without asking, so a second wall could never be
   // added, and a wall found wrongly (two walls as one) could not be taken out.
-  const targets = surfaceTargets(kindSurfaces);
   const firstOf = (ids: string[] | undefined) => kindSurfaces.find((s) => s.id === ids?.[0]);
-  const pickedTarget = active ? targets.find((t) => t.id === active.target) : undefined;
+  const pickedTarget = targets.find((t) => t.id === at);
   const fixTarget = targets.length === 1 ? firstOf(targets[0].surfaceIds) : firstOf(pickedTarget?.surfaceIds);
   const mustChooseFix = kind !== "floor" && targets.length > 0;
   useEffect(() => {
@@ -418,10 +385,11 @@ export function useRoomView(props: Props) {
   // The surface being split: the only one of its kind, or the picked one; never a clad
   // object (one chip, several surfaces).
   const splitTarget = fixTarget && !fixTarget.group ? fixTarget : undefined;
-  const pickedBox = !!fixTarget?.group || (!!active && isGroupTarget(active.target));
+  const pickedBox = !!fixTarget?.group || isGroupTarget(at);
   useEffect(() => {
-    if (splitting && !splitTarget) setSplitting(false);
-  }, [splitting, splitTarget]);
+    // a bare surface is not drawn, its parts' tiles neither: the Split button refuses it too
+    if (splitting && !(splitTarget && active)) setSplitting(false);
+  }, [splitting, splitTarget, active]);
   useEffect(() => setSelectedPart(null), [kind, splitTarget?.id]);
   // The surface's alpha as stored; a new version whenever the scan changes (a fix).
   const [maskVersion, setMaskVersion] = useState(0);
@@ -480,11 +448,6 @@ export function useRoomView(props: Props) {
     try {
       const scan = await api.removeSurface(room.id, target.surfaceIds[0]);
       setRoom((r) => (r && r.id === room.id ? { ...r, scan } : r));
-      // A tile placed on just that surface goes to the ones that are left.
-      setLayers((ls) => {
-        const layer = ls[kind];
-        return layer && layer.target === target.id ? { ...ls, [kind]: { ...layer, target: "all" } } : ls;
-      });
     } catch (e) {
       setRemoveError((e as Error).message);
     } finally {
@@ -553,11 +516,13 @@ export function useRoomView(props: Props) {
       const parts = splitTarget.parts;
       return selectedPart in parts ? parts[selectedPart] === id : active?.product.id === id;
     }
-    return active?.product.id === id;
+    return !mixed && active?.product.id === id;
   }
 
   return {
     active,
+    at,
+    changeActive,
     choosingFix,
     cladNote,
     composeError,
@@ -567,8 +532,10 @@ export function useRoomView(props: Props) {
     fixTarget,
     kind,
     kindSurfaces,
-    layers,
+    laidKinds,
     maskVersion,
+    differs,
+    mixed,
     mustChooseFix,
     onParts,
     onPhoto,
@@ -582,8 +549,8 @@ export function useRoomView(props: Props) {
     preparing,
     redoSplit,
     removeError,
-    removeLayer,
     removeTarget,
+    removeTile,
     removing,
     resetRoom,
     result,
@@ -593,6 +560,7 @@ export function useRoomView(props: Props) {
     scanning,
     scanOk,
     selectedPart,
+    selectTarget,
     skirting,
     skirtingAnswer,
     setChoosingFix,
@@ -618,7 +586,6 @@ export function useRoomView(props: Props) {
     tray,
     trayActive,
     undoSplit,
-    updateLayer,
     user,
   };
 }
