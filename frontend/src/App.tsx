@@ -6,12 +6,14 @@ import { TopBar } from "./components/TopBar";
 import { useCatalogue } from "./hooks/useCatalogue";
 import { useHash } from "./hooks/useHash";
 import { useLinks } from "./hooks/useLinks";
+import { parsePhoneLink } from "./lib/phoneUpload";
 import { initialShell, isHome, shellReducer } from "./lib/shell";
 import { Admin } from "./pages/Admin";
 import { Catalogue } from "./pages/Catalogue";
 import { Home } from "./pages/Home";
 import { Landing } from "./pages/Landing";
 import { Login } from "./pages/Login";
+import { PhoneUpload } from "./pages/PhoneUpload";
 import { RoomView } from "./pages/RoomView";
 import { SellerConsole } from "./pages/SellerConsole";
 import { Visualize } from "./pages/Visualize";
@@ -24,7 +26,7 @@ import { ErrorNote } from "./components/ErrorNote";
  *
  * Everything needs an account (a seller's, or the admin's): without one, the bare
  * address is the home page (`pages/Landing.tsx`) and every other address is the sign-in
- * page.
+ * page. The one exception is the phone that scanned a computer's QR (`pages/PhoneUpload.tsx`).
  */
 export function App() {
   const { user, loading } = useAuth();
@@ -63,6 +65,10 @@ export function App() {
     window.location.hash = "";
     dispatch({ type: "page", page: "customer" });
   };
+
+  // what the QR opens on a phone: its code is all it needs, signed in or not
+  const phoneCode = parsePhoneLink(hash);
+  if (phoneCode !== null) return <PhoneUpload key={phoneCode} code={phoneCode} />;
 
   if (!user) {
     // the home page owns its whole screen (its own bar); while the first answer of who is
@@ -121,6 +127,7 @@ export function App() {
           {browsing && !fixing && home && (
             <Home
               products={products}
+              visible={page === "customer"}
               onStart={(file, product, kind) => {
                 setNotice(null);
                 dispatch({ type: "startRoom", file, product, kind });

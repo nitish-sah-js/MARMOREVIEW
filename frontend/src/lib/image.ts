@@ -221,7 +221,7 @@ export async function downscaleImage(file: Blob, maxSide = 1600, quality = 0.9):
 }
 
 /** The photo types the server reads as they are. */
-const SERVER_READS = new Set(["image/jpeg", "image/png", "image/webp"]);
+export const SERVER_READS = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 /**
  * A tile's photo as it is uploaded: the original when it is a JPEG within `UPLOAD_SIDE` (nothing

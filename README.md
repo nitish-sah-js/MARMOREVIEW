@@ -405,6 +405,13 @@ that must be reachable and up to date: start the app once first).
   sign-in rate limits are per address: without it every seller is one caller)
   and the https scheme.
 
+**A room photo from the phone.** The first screen on a computer shows a QR: scan it with
+the phone, take or choose a photo there, and the room opens on the computer. The phone
+needs no sign-in; the code works once and ends after ten minutes. The phone must reach the
+app: open the page on the computer at the app's public (or Wi-Fi) address, or, where the
+computer opens it as `localhost`, put that address in `.env.local`
+(`MARBLE_PUBLIC_URL=https://<the app's address>`) and restart the server.
+
 **Keeping it online from this PC** (a fixed address, up again after a restart):
 1. *The address.* Buy a domain and add it to a (free) Cloudflare account. In the
    dashboard create a tunnel, run the install command it shows in a PowerShell opened
@@ -591,6 +598,8 @@ Env vars:
   frontend served from somewhere else lists its origin here. A wildcard is not
   possible: the browser refuses credentials with one, and the session travels
   in a cookie;
+- `MARBLE_PUBLIC_URL` - the address a phone reaches the app at (`https://...`), used in the
+  first screen's QR when the computer opened the app as `localhost`;
 - `MARBLE_SECURE_COOKIES` - `1` marks the session cookies `Secure` (production
   behind TLS), `0` never does, `auto` (the default) only over https;
 - `MARBLE_GPU` - `here` (the default: the models run in the app) or `workers` (they run on
@@ -802,7 +811,8 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 [`docs/PROJECT.md`](docs/PROJECT.md): one page, kept true by `backend/tests/test_project_doc.py`.
 
 ## API
-Every route but signup, login, logout and health needs a session (401 without one).
+Every route but signup, login, logout and health needs a session (401 without one); the
+two a phone calls after scanning a QR need that QR's code instead.
 A product and a room belong to whoever added them: somebody else's answers 404, on
 every route that takes its id, and only the admin has every seller's.
 
@@ -835,6 +845,12 @@ every route that takes its id, and only the admin has every seller's.
 | DELETE | `/api/admin/benchmark/{room_id}` | take the room out of the benchmark (admin only) |
 | POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `preset` (null), `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default; one room at a time: `ticket`, optional, 8-64 letters, digits, `-` or `_`, is what `/api/scan-queue/{ticket}` is asked with while the upload waits); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
 | GET | `/api/rooms/{id}` | the room (photo, size, `preset`: `{name, shared}` or null, `mine`: whether it is the caller's own - the admin opens every room, only its owner keeps it as a preset) with its current scan: reopening a room from its link |
+| POST | `/api/phone-upload` | a new code for the QR -> `id`, `code`, `public_url` (null unless `MARBLE_PUBLIC_URL` is set) |
+| GET | `/api/phone-upload/{id}` | `{state}`: `waiting`, `opened` (the phone has the page), `arrived`; 404 once it has ended |
+| GET | `/api/phone-upload/{id}/photo` | the phone's photo, until the link is deleted |
+| DELETE | `/api/phone-upload/{id}` | end the code; its photo goes with it |
+| POST | `/api/phone-upload/opened` | the phone (header `X-Phone-Code`): its page is open |
+| POST | `/api/phone-upload/photo` | the phone (header `X-Phone-Code`): the photo as the request's body (JPEG, PNG or WebP, 25 MB at most); once per code |
 | GET | `/api/scan-queue/{ticket}` | `{ahead}`: how many rooms are before the upload that carries this ticket (0: it is being scanned now; null: not in the line) |
 | POST | `/api/workers/next` | a GPU worker asks for work (`Authorization: Bearer <MARBLE_WORKER_KEY>`, not a session; `lane` `scan` / `clicks`, `worker`, `version`) -> a zip with the job, or 204 after about 15 s without one |
 | POST | `/api/workers/jobs/{job_id}/alive` | the worker is still at it -> `{wanted}` |

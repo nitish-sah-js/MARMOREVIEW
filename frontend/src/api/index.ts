@@ -8,9 +8,10 @@
 import { accounts } from "./accounts";
 import { admin } from "./admin";
 import { catalogue } from "./catalogue";
+import { phoneUpload } from "./phoneUpload";
 import { rooms } from "./rooms";
 
 export * from "./types";
 export { ApiError, detailMessage, setUnauthorizedHandler } from "./client";
 
-export const api = { ...accounts, ...catalogue, ...admin, ...rooms };
+export const api = { ...accounts, ...catalogue, ...admin, ...rooms, ...phoneUpload };

@@ -1,0 +1,51 @@
+import { useMemo } from "react";
+
+import { usePhoneUpload } from "../hooks/usePhoneUpload";
+import { qrPath } from "../lib/qr";
+
+interface Props {
+  /** On screen: a code is kept only while it can be seen. */
+  active: boolean;
+  onPhoto: (file: File) => void;
+}
+
+function Qr({ text }: { text: string }) {
+  const { side, d } = useMemo(() => qrPath(text), [text]);
+  return (
+    <svg className="qr" viewBox={`0 0 ${side} ${side}`} role="img" aria-label="QR code for your phone" shapeRendering="crispEdges">
+      <path d={d} fill="#000" />
+    </svg>
+  );
+}
+
+/** The QR on the first screen: scanned with the phone, the photo taken there opens here. */
+export function PhoneQr({ active, onPhoto }: Props) {
+  const phone = usePhoneUpload(active, onPhoto);
+
+  let title = "On desktop? Scan QR to upload from phone";
+  let text = "Your photo opens here instantly — no app needed";
+  if (phone.at === "ready" && phone.opened) {
+    title = "Phone connected";
+    text = "Take or choose a photo on your phone. It opens here by itself.";
+  } else if (phone.at === "arrived") {
+    title = "Photo received";
+    text = "Opening your room…";
+  } else if (phone.at === "no-address") {
+    title = "Uploading from a phone is not set up here";
+    text = "Open this page at its public address, or set MARBLE_PUBLIC_URL on the server.";
+  } else if (phone.at === "failed") {
+    title = "The phone upload is not available right now";
+    text = "Trying again… You can upload a photo from this computer.";
+  }
+
+  return (
+    <div className="home-qr">
+      {phone.at === "ready" && <Qr text={phone.link} />}
+      {phone.at === "starting" && <div className="qr" aria-hidden="true" />}
+      <div role="status">
+        <b>{title}</b>
+        <span>{text}</span>
+      </div>
+    </div>
+  );
+}

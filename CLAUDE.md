@@ -118,7 +118,8 @@ Three layers, each using only the ones below it (`tests/test_layers.py` holds th
   faces), `cladding.py` (a clad object's faces and light), `room_files.py` (a room's files in
   the bucket; an old room made slim), `presets.py` (who may start from a preset, and the copy
   they get), `room_record.py` (the tiles laid on a room, its last finished picture),
-  `scan_queue.py` (the line for the GPU). A service never imports `app/api`.
+  `scan_queue.py` (the line for the GPU), `phone_upload.py` (the QR's codes and the photo on its
+  way from the phone; `api/phone_upload.py`). A service never imports `app/api`.
 - `app/pipeline/` the vision and the render: arrays in, arrays out, no request.
 `main.py` is the app only (middleware, the error handler of `errors.py`, the models'
 warm-up, the routers, the static mount last). `schemas.py` holds the request bodies and
@@ -675,7 +676,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `docs/superpowers/specs/2026-12-15-database-design.md`): there is no anonymous
   customer, no customer's own tile, no share link, no saved-tile library and no
   history log. Do not build for a visitor without an account: every route but
-  signup, login, logout and health needs a session.
+  signup, login, logout and health needs a session. **One exception**: the phone that scanned
+  the QR on a seller's first screen has no account; its code (header `X-Phone-Code`, 401 without
+  a live one) can send one photo to that seller's computer and nothing else.
+- **The phone's photo** (`services/phone_upload.py`): `#phone=<code>` is the link in the QR (the hash, and
+  the header, keep the code out of the logs; the id the computer asks by is not the code). A code works
+  once, ends after `LIFETIME_S` (once more when the phone opens it), and lives with its photo in this process's
+  memory (one web process; a restart forgets it). The phone's photo is the request's body, not a form:
+  FastAPI reads a form whole before the code is checked. The computer polls every 2 s
+  (`hooks/usePhoneUpload.ts`), takes the photo, then DELETEs the link, and uploads the photo itself as if it had
+  been picked there. The QR's address is the page's own, or `MARBLE_PUBLIC_URL` when that is `localhost`.
 - **A room is its uploader's** (`Room.owner_id`, never empty): every route that takes
   a room's id looks it up with `scanning.own_room(room_id, user)`, which answers 404
   for somebody else's room (`auth.can_see_room`: the owner, or the admin).
@@ -816,7 +826,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   changes it) and `start` is the photo, which `useRoomView` uploads once per `start.n` as if it had been
   picked there. With no tile at all it says so and uploads nothing. The step *Try our products in your
   room* opens the tiles (`browse`: `home` false); the logo goes back (`home`); a room link that could not
-  be opened says "pick a tile" and shows the tiles (`tiles`). **Placeholders, not features**: the QR row,
+  be opened says "pick a tile" and shows the tiles (`tiles`). **The QR** (`components/PhoneQr.tsx`, `lib/qr.ts`,
+  `lib/phoneUpload.ts`) opens `pages/PhoneUpload.tsx` on the phone (no sign-in) and is shown only while the first
+  screen is visible and there is a tile; a touch screen (`lib/touch.ts`) has *Take a photo* in its place.
+  **Placeholders, not features**:
   the "160 / 1,000+ / 10 sec" figures, the category counts, the "Floor detected 98%" chip and the
   preview's "after" (the same photo, un-greyed) are the design's own; the demo photos are hotlinked from
   Pexels. *Open Digital Showroom* (top bar) goes nowhere yet.
@@ -1012,7 +1025,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `test_room_files.py` (a room pushed, pulled, forgotten; through the app) use the `bucket`
   fixture: S3's protocol answered in memory (`moto`); `conftest.py` takes every `MARBLE_S3_*`
   of the developer away. `test_presets.py` (a seller's and a shared preset, the copy, the
-  tiles recorded once, the last picture, the admin's rows), `test_scan_queue.py` (the line,
+  tiles recorded once, the last picture, the admin's rows), `test_phone_upload.py` (the QR's code: one photo, one
+  seller, its end), `test_scan_queue.py` (the line,
   with threads) and `test_many_rooms.py` (an upload that waits and is told how many are
   ahead, the paged list, a slim room and the clean-up command).
 - **Do not change the revisions under a running test suite**: Alembic reads

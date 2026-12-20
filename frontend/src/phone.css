@@ -1,0 +1,17 @@
+/* What the QR opens on the phone (pages/PhoneUpload.tsx). Light whatever the app's colour
+   scheme, like the first screen. */
+main.phone-page {
+  box-sizing: border-box; max-width: none; margin: 0; min-height: 100vh; min-height: 100svh; padding: 28px 20px;
+  display: flex; flex-direction: column; align-items: center; gap: 28px;
+  background: linear-gradient(180deg, #faf7f2, #fff); color: #141414;
+  font-family: "Outfit Variable", "Outfit", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.phone-card { width: 100%; max-width: 420px; margin: auto 0; text-align: center; }
+.phone-card h1 { margin: 0; font-size: 30px; font-weight: 550; line-height: 1.15; color: var(--brand-primary); }
+.phone-card p { margin: 10px 0 0; font-size: 17px; line-height: 1.45; color: #57534e; }
+.phone-card .phone-error { color: #b42318; }
+.phone-button {
+  display: flex; align-items: center; justify-content: center; min-height: 56px; margin-top: 24px;
+  font-size: 18px; font-weight: 600; color: #fff; background: var(--brand-primary); border-radius: 14px; cursor: pointer;
+}
+.phone-button.second { margin-top: 12px; color: var(--brand-primary); background: #fff; border: 1px solid #e8e2d9; }

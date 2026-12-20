@@ -17,7 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import errors, models
-from .api import accounts, admin_rooms, catalogue, compose, editor, files, presets, rooms, tilescan, workers
+from .api import (accounts, admin_rooms, catalogue, compose, editor, files, phone_upload, presets, rooms,
+                  tilescan, workers)
 from .pipeline import config, depth, intrinsic, labels
 from .pipeline.segment import get_segmenter
 
@@ -108,6 +109,8 @@ app.include_router(catalogue.router)
 app.include_router(tilescan.router)
 # A room (its upload, its scan, its surfaces), the manual editor, the room view.
 app.include_router(rooms.router)
+# A room photo from the phone to the computer (the QR on the first screen).
+app.include_router(phone_upload.router)
 app.include_router(editor.router)
 app.include_router(compose.router)
 # The preset rooms: a seller's own, and the ones the admin shares.

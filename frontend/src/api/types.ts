@@ -269,6 +269,17 @@ export interface TileUse {
   last_at: string;
 }
 
+/** The computer's side of a QR: what it asks by, and the code the phone gets. */
+export interface PhoneLink {
+  id: string;
+  code: string;
+  /** The app's address for a phone, when the server was told it. */
+  public_url: string | null;
+}
+
+/** `opened`: the phone has the page; `arrived`: its photo is there. */
+export type PhoneState = "waiting" | "opened" | "arrived";
+
 /** A seller, as the admin sees them. */
 export interface Seller extends User {
   products: number;

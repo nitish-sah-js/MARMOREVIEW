@@ -11,6 +11,7 @@ import "./shop.css";
 import "./landing.css";
 import "./home.css";
 import "./auth.css";
+import "./phone.css";
 import "./theme.css";
 
 createRoot(document.getElementById("root")!).render(

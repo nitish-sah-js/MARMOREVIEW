@@ -34,9 +34,11 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
  * themselves, where a 401 is an ordinary answer: nobody is signed in (`GET /api/auth/me`
  * at the start), the email or the password is wrong, the *current* password is wrong.
  * Saving the profile (`PATCH /api/auth/me`) is under `/api/auth/` too, but it needs an
- * account like any other call.
+ * account like any other call. The phone's calls carry a QR's code, not a session: a 401
+ * there says the code has ended, and a phone that is signed in stays signed in.
  */
 function sessionEnded(url: string, method: string): boolean {
+  if (url === "/api/phone-upload/opened" || url === "/api/phone-upload/photo") return false;
   if (!url.startsWith("/api/auth/")) return true;
   return url === "/api/auth/me" && method === "PATCH";
 }
@@ -58,9 +60,12 @@ export interface CallInit extends RequestInit {
   timeoutMs?: number;
 }
 
-/** An upload (a form with a file in it) gets the long wait; everything else the ordinary one. */
+/** Whether a request sends a file: in a form, or as the body itself. */
+const isUpload = (init: RequestInit | undefined) => init?.body instanceof FormData || init?.body instanceof Blob;
+
+/** An upload gets the long wait; everything else the ordinary one. */
 function timeoutFor(init: RequestInit | undefined): number {
-  return init?.body instanceof FormData ? UPLOAD_TIMEOUT_MS : CALL_TIMEOUT_MS;
+  return isUpload(init) ? UPLOAD_TIMEOUT_MS : CALL_TIMEOUT_MS;
 }
 
 /**
@@ -84,7 +89,7 @@ export async function callBlob(url: string, init?: CallInit): Promise<Blob> {
 async function request<T>(url: string, init: CallInit | undefined, read: (r: Response) => Promise<T>): Promise<T> {
   const { timeoutMs, ...rest } = init ?? {};
   const limit = timeoutMs ?? timeoutFor(rest);
-  const slow = rest.body instanceof FormData ? SLOW_UPLOAD : SLOW_ANSWER;
+  const slow = isUpload(rest) ? SLOW_UPLOAD : SLOW_ANSWER;
   const controller = new AbortController();
   const outer = rest.signal;
   // the caller's own signal still cancels the request

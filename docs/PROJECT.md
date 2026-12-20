@@ -72,6 +72,7 @@ backend/app/services/room_files.py      a room's files in the bucket: copied the
 backend/app/services/presets.py         a preset: who may start from it, and the copy they get
 backend/app/services/room_record.py     what is kept of a room for the admin: the tiles laid, the last picture
 backend/app/services/scan_queue.py      the line for the GPU: one room scanned at a time
+backend/app/services/phone_upload.py    the QR's codes, and the photo on its way from the phone
 backend/app/services/gpu.py             where the models run: here or on the workers; checks what a worker sends
 backend/app/services/job_board.py       the jobs waiting for a worker, and who is at which
 backend/app/services/wire.py            how a job and its answer travel: one zip
@@ -225,7 +226,7 @@ The GPU work can go to any number of workers (`MARBLE_GPU=workers`, `backend/app
 The app itself is one server process. Four things stop a second one:
 
 - The jobs of the workers and the line for the GPU are in this process's memory
-  (`job_board.board`, `services/scan_queue.py`).
+  (`job_board.board`, `services/scan_queue.py`, `services/phone_upload.py`).
 - The signup and login rate limits count in a module-level dict (`api/accounts.py`), so
   each process would have its own count.
 - A room's scan files are guarded by thread locks (`scan.room_lock`); two processes can

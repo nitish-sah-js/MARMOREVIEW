@@ -56,6 +56,9 @@ main.home-main > .error { margin: calc(var(--bar-h) + 12px) var(--h-pad) 0; }
   transition: background-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 .home-upload:hover { background: var(--brand-third); transform: translateY(-1px); box-shadow: 0 10px 22px rgba(160, 74, 15, 0.3); }
+.home-upload.second {
+  margin-top: 12px; color: var(--brand-primary); background: #fff; border: 1px solid var(--h-line); box-shadow: none;
+}
 .home-note { margin: 10px 0 0; font-size: 14px; color: var(--brand-third); }
 .home-note a { color: inherit; text-decoration: underline; }
 
@@ -64,11 +67,12 @@ main.home-main > .error { margin: calc(var(--bar-h) + 12px) var(--h-pad) 0; }
   background: #fff; border: 1px solid var(--h-line); border-radius: 14px;
 }
 .home-qr .qr {
-  width: 44px; height: 44px; flex: none; border-radius: 8px; border: 3px solid var(--h-ink);
-  background: conic-gradient(from 90deg, var(--h-ink) 25%, #fff 0 50%, var(--h-ink) 0 75%, #fff 0) 0 0 / 11px 11px;
+  /* large enough for a phone held at arm's length; white, as a scanner needs */
+  width: 136px; height: 136px; flex: none; border-radius: 8px; background: #fff;
 }
 .home-qr b { display: block; font-size: 14.5px; font-weight: 600; }
 .home-qr span { font-size: 13px; color: var(--h-soft); }
+.home-qr a { color: var(--brand-third); }
 .home-trust { display: flex; gap: 24px; margin-top: 20px; }
 .home-trust b { display: block; font-size: 19px; font-weight: 600; color: var(--brand-primary); }
 .home-trust span { font-size: 12.5px; color: var(--h-soft); }

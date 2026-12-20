@@ -2,12 +2,16 @@ import { useState } from "react";
 
 import type { Kind, Marble } from "../api";
 import { HomePreview } from "../components/HomePreview";
+import { PhoneQr } from "../components/PhoneQr";
 import { PhotoInput } from "../components/PhotoInput";
 import { useDemoRoom } from "../hooks/useDemoRoom";
 import { CATEGORIES, demoPhotoUrl, STYLES } from "../lib/demoRooms";
+import { touchScreen } from "../lib/touch";
 
 interface Props {
   products: Marble[];
+  /** On screen (it stays mounted behind the seller's page). */
+  visible: boolean;
   /** A room photo to start from (the seller's own, or a demo room's), with the tile the room starts with. */
   onStart: (file: File, product: Marble, kind: Kind) => void;
   /** To the tiles (the catalogue). */
@@ -25,7 +29,7 @@ function startingTile(products: Marble[]): { product: Marble; kind: Kind } | nul
 }
 
 /** The first screen once signed in: start a room from a photo or from a demo room. */
-export function Home({ products, onStart, onBrowse }: Props) {
+export function Home({ products, visible, onStart, onBrowse }: Props) {
   const [category, setCategory] = useState(CATEGORIES[0].id);
   const [noTile, setNoTile] = useState(false);
 
@@ -37,6 +41,8 @@ export function Home({ products, onStart, onBrowse }: Props) {
     if (tile) onStart(file, tile.product, tile.kind);
   };
   const demo = useDemoRoom(begin);
+  const [onPhone] = useState(touchScreen); // it has a camera of its own: no QR there
+  const hasTile = startingTile(products) !== null;
   const shown = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0];
 
   return (
@@ -79,13 +85,24 @@ export function Home({ products, onStart, onBrowse }: Props) {
               Add a tile to <a href="#seller">your catalogue</a> first, then upload your room.
             </p>
           )}
-          <div className="home-qr">
-            <div className="qr" aria-hidden="true" />
-            <div>
-              <b>On desktop? Scan QR to upload from phone</b>
-              <span>Your photo opens here instantly — no app needed</span>
+          {onPhone && (
+            <label className="home-upload second">
+              <PhotoInput hidden capture="environment" onFile={begin} />
+              Take a photo
+            </label>
+          )}
+          {/* without a tile a photo could not be laid: the QR waits for one */}
+          {!onPhone && hasTile && <PhoneQr active={visible} onPhoto={begin} />}
+          {!onPhone && !hasTile && (
+            <div className="home-qr">
+              <div>
+                <b>Uploading from your phone needs a tile first</b>
+                <span>
+                  Add one to <a href="#seller">your products</a>, then scan the QR here.
+                </span>
+              </div>
             </div>
-          </div>
+          )}
           <div className="home-trust">
             <div>
               <b>160</b>

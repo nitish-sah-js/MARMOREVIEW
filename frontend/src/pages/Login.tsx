@@ -4,12 +4,7 @@ import { useAuth } from "../auth";
 import { BrandLogo } from "../components/BrandLogo";
 import { ErrorNote } from "../components/ErrorNote";
 import { useHash } from "../hooks/useHash";
-
-/** A finger, not a mouse: focusing a field there opens the keyboard over half the page
- *  before the visitor has read it, so nothing is focused on load. */
-function touchScreen(): boolean {
-  return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-}
+import { touchScreen } from "../lib/touch";
 
 /** The country codes offered with the phone number (the first is the default). */
 const DIAL_CODES = [
