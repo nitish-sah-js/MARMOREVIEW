@@ -1,8 +1,11 @@
 /** Which surface of the room is under a point of the picture, and what its highlight looks like. */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import type { ScanSurface } from "../api";
-import { buildSurfaceMap, highlightPixels, pieceAt, piecesOf, type Piece } from "../lib/surfaceMap";
+import { buildSurfaceMap, highlightPixels, MAP_STEP, masksOfSeen, pieceAt, piecesOf, type Piece } from "../lib/surfaceMap";
 
 const surface = (id: string, kind: ScanSurface["kind"], label: string, group: string | null = null): ScanSurface => ({
   id, kind, label, group, quad: [[0, 0], [1, 0], [1, 1], [0, 1]], width_mm: 1000, height_mm: 1000,
@@ -103,5 +106,29 @@ describe("the highlight", () => {
 
   it("is nothing for a surface that is not there", () => {
     expect(highlightPixels(map, ["wall-9"]).every((v) => v === 0)).toBe(true);
+  });
+});
+
+describe("the server's map of the room as it is drawn", () => {
+  it("is one mask per surface, by the surface's place in the scan", () => {
+    const seen = Uint8Array.from([0, MAP_STEP, 2 * MAP_STEP, 2 * MAP_STEP, 3 * MAP_STEP, 0]);
+    const masks = masksOfSeen(seen, ["floor", "wall-1", "wall-2"]);
+    expect([...masks.keys()]).toEqual(["floor", "wall-1", "wall-2"]);
+    expect([...masks.get("floor")!]).toEqual([0, 255, 0, 0, 0, 0]);
+    expect([...masks.get("wall-1")!]).toEqual([0, 0, 255, 255, 0, 0]);
+    expect([...masks.get("wall-2")!]).toEqual([0, 0, 0, 0, 255, 0]);
+  });
+
+  it("reads a value a count or two off as the surface it is nearest, and no surface past the list", () => {
+    const masks = masksOfSeen(Uint8Array.from([MAP_STEP + 2, 2 * MAP_STEP - 3, 3, 9 * MAP_STEP]), ["floor", "wall-1"]);
+    expect([...masks.get("floor")!]).toEqual([255, 0, 0, 0]);
+    expect([...masks.get("wall-1")!]).toEqual([0, 255, 0, 0]);
+  });
+
+  it("is asked of a route the server has", () => {
+    const routes: string[] = JSON.parse(readFileSync(resolve(process.cwd(), "src/__fixtures__/routes.json"), "utf-8"));
+    const hook = readFileSync(resolve(process.cwd(), "src/hooks/useSurfaceMap.ts"), "utf-8");
+    expect(routes).toContain("GET /api/rooms/{X}/surface-map");
+    expect(hook).toContain("`/api/rooms/${room.id}/surface-map?v=${version}`");
   });
 });

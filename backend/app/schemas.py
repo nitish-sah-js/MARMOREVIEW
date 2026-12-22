@@ -108,3 +108,16 @@ class PresetIn(BaseModel):
     """A room kept as a preset: the name it is picked by (`app/api/presets.py`)."""
 
     name: str = Field(min_length=1, max_length=80)
+
+
+class DemoRoomIn(PresetIn):
+    """One of the admin's demo rooms."""
+
+    category: str = Field(default="", max_length=40)  # the kind of room: its tab on the first screen
+    everyone: bool = False  # every seller has it; else the sellers it is given to
+
+
+class DemoRoomsOfIn(BaseModel):
+    """The demo rooms a seller has, besides the ones every seller has."""
+
+    room_ids: list[str] = Field(max_length=1000)

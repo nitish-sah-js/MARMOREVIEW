@@ -8,6 +8,8 @@ interface Props {
   kind: Kind;
   onKind: (k: Kind) => void;
   onPick: (p: Marble, kind: Kind) => void;
+  /** a guest's phone: the catalogue is not theirs to add to */
+  guest?: boolean;
 }
 
 export const KINDS: { kind: Kind; label: string }[] = [
@@ -20,7 +22,7 @@ export const KINDS: { kind: Kind; label: string }[] = [
  *
  *  There is no public catalogue: a product belongs to its seller, and it is added on the
  *  seller's own page. */
-export function Catalogue({ products, kind, onKind, onPick }: Props) {
+export function Catalogue({ products, kind, onKind, onPick, guest }: Props) {
   const shown = products.filter((p) => p.surfaces.includes(kind));
 
   return (
@@ -36,7 +38,13 @@ export function Catalogue({ products, kind, onKind, onPick }: Props) {
       </div>
       {shown.length === 0 && (
         <p className="hint">
-          No tiles here yet. Add one in <a href="#seller">your catalogue</a>.
+          No tiles here yet.
+          {!guest && (
+            <>
+              {" "}
+              Add one in <a href="#seller">your catalogue</a>.
+            </>
+          )}
         </p>
       )}
       <div className="product-grid">

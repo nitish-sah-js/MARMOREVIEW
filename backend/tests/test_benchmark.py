@@ -186,6 +186,22 @@ def test_switches_never_hold_a_secret(monkeypatch):
     assert "MARBLE_ADMIN_PASSWORD" not in sw and sw["MARBLE_LABEL_FOLDING"] == "top1"
 
 
+def test_switches_leave_out_the_database_address(monkeypatch):
+    monkeypatch.setenv("MARBLE_DATABASE_URL", "postgresql://marble:hunter2@db.example/marble")
+    monkeypatch.setenv("MARBLE_SENTRY_DSN", "https://abc@o1.example/2")
+    monkeypatch.setenv("MARBLE_LABEL_FOLDING", "top1")
+    sw = bench.switches()
+    assert "MARBLE_DATABASE_URL" not in sw and "MARBLE_SENTRY_DSN" not in sw and sw["MARBLE_LABEL_FOLDING"] == "top1"
+
+
+def test_a_credential_in_a_switchs_address_is_masked(monkeypatch):
+    monkeypatch.setenv("MARBLE_PUBLIC_URL", "https://user:secret@host.example/x")
+    monkeypatch.setenv("MARBLE_PLAIN_URL", "https://host.example/x@y")
+    sw = bench.switches()
+    assert sw["MARBLE_PUBLIC_URL"] == "https://***@host.example/x" and "secret" not in json.dumps(sw)
+    assert sw["MARBLE_PLAIN_URL"] == "https://host.example/x@y"  # no credentials: as it is
+
+
 # ------------------------------------------------------------------ the admin's button
 
 @pytest.fixture()
@@ -627,3 +643,229 @@ def test_compare_counts_the_rooms_that_moved():
 
     rows = bench.moved(rep({"a": 1000, "b": 1000, "c": 1000}), rep({"a": 500, "b": 1001, "c": 2000}))
     assert rows["drawn halo"] == {"a": 1000.0, "b": 1001.0, "rooms": 3, "better": 1, "worse": 1, "same": 1}
+
+
+# ---------------------------------------------------------------- the bare wall in the benchmark and the census
+
+def _scored_room():
+    """One room's `score_room` dict: a floor and a wall, both right."""
+    truth = _masks()
+    truth["wall"][:50] = True
+    truth["floor"][50:] = True
+    codes = np.full((100, 80), WALL, np.uint8)
+    codes[50:] = FLOOR
+    return bench.score_room(truth, {k: m.copy() for k, m in truth.items()}, codes)
+
+
+def test_compare_counts_a_room_whose_wall_went_bare_as_worse():
+    a = {"rooms": {"r": {"kinds": {"wall": {"missed": 0.02, "extra": 0.001}}, "tile_on_object": 0.0, "wall_bare": 0.03}}}
+    b = {"rooms": {"r": {"kinds": {"wall": {"missed": 0.02, "extra": 0.001}}, "tile_on_object": 0.0, "wall_bare": 0.12}}}
+    m = bench.moved(a, b)
+    assert m["wall bare"]["worse"] == 1 and m["wall missed"]["same"] == 1 and m["tile on object"]["same"] == 1
+    assert m["wall extra"]["same"] == 1
+
+
+def test_a_room_with_less_wall_bare_is_better_and_tile_on_an_object_is_worse():
+    def room(bare, on_object):
+        return {"rooms": {"r": {"kinds": {}, "tile_on_object": on_object, "wall_bare": bare}}}
+
+    m = bench.moved(room(0.2, 0.0), room(0.05, 0.01))
+    assert m["wall bare"]["better"] == 1 and m["tile on object"]["worse"] == 1
+
+
+def test_a_result_from_before_the_bare_wall_is_still_read():
+    """A result file written before `wall_bare` has none of the four names that need it."""
+    old = {"kinds": {}, "tile_on_object": 0.0}
+    assert bench.room_values(old) == {"tile on object": 0.0}
+    rep = {"time": "t", "switches": {}, "rooms": {"r": old}, "summary": bench.summarise({"r": _scored_room()})}
+    assert "wall bare" not in bench.moved(rep, rep) and "wall left bare" not in bench.table(rep["summary"])
+    assert "wall_bare" not in rep["summary"] and "leftovers" not in rep["summary"]
+
+
+def test_the_summary_counts_the_reasons():
+    rooms = {"r1": {**_scored_room(), "wall_bare": 0.1, "leftovers": [{"reason": "low", "px": 9}, {"reason": "clad", "px": 5}]},
+             "r2": {**_scored_room(), "wall_bare": 0.0, "leftovers": [{"reason": "low", "px": 4}]}}
+    s = bench.summarise(rooms)
+    assert s["wall_bare"] == pytest.approx(0.05) and s["leftovers"] == {"low": 2, "clad": 1}
+
+
+def test_the_table_has_one_line_for_the_bare_wall():
+    summary = {"rooms": 2, "kinds": {}, "tile_on_object": 0.0, "wall_bare": 0.042,
+               "leftovers": {"low": 11, "clad": 3, "beyond": 6}}
+    line = next(x for x in bench.table(summary).splitlines() if x.startswith("wall left bare"))
+    assert line == "wall left bare: median 4.2 % of the wall-labelled pixels; low 11, beyond 6, clad 3"
+    summary["leftovers"] = {}
+    line = next(x for x in bench.table(summary).splitlines() if x.startswith("wall left bare"))
+    assert line == "wall left bare: median 4.2 % of the wall-labelled pixels"
+
+
+def test_a_run_reports_the_bare_wall_and_its_reasons_without_their_boxes(tmp_path, kitchen):
+    s, _, result = kitchen
+    root = _frozen(tmp_path, kitchen)
+    leftovers = [{"reason": "low", "px": 90, "box": [1, 2, 3, 4], "group": None},
+                 {"reason": "clad", "px": 40, "box": [5, 6, 7, 8], "group": "box-1"}]
+    scanned = dataclasses.replace(result, leftovers=leftovers)
+    report = bench.run(root, scan_fn=lambda rid, photo, geo: (scanned, s.labels), log=lambda m: None)
+    room = report["rooms"]["room1"]
+    assert 0.0 <= room["wall_bare"] <= 1.0
+    assert room["leftovers"] == [{"reason": "low", "px": 90, "group": None},
+                                 {"reason": "clad", "px": 40, "group": "box-1"}]
+    assert report["summary"]["leftovers"] == {"low": 1, "clad": 1}
+    assert json.loads(Path(report["path"]).read_text(encoding="utf-8"))["rooms"]["room1"]["leftovers"] == room["leftovers"]
+
+
+# the walls in pieces (`pieces.scattered`, per room as `wall_pieces`)
+
+def test_a_run_counts_the_walls_pieces_as_drawn(tmp_path, kitchen):
+    s, _, result = kitchen
+    root = _frozen(tmp_path, kitchen)
+    report = bench.run(root, scan_fn=lambda rid, photo, geo: (result, s.labels), log=lambda m: None)
+    got = report["rooms"]["room1"]["wall_pieces"]
+    assert set(got) == {"walls", "pieces", "apart", "px", "share"} and got["walls"] >= 1 and 0.0 <= got["share"] < 1.0
+    assert report["summary"]["wall_pieces"]["of"] == 1
+
+
+def test_wall_pieces_reads_the_drawn_alphas_in_drawing_order():
+    h, w = 60, 90
+    def surf(sid, kind, cols, group=None):
+        a = np.zeros((h, w), np.float32)
+        a[:, cols] = 1.0
+        return scan.ScanSurface(sid, kind, sid, None, (0.0, 0.0), a, group=group)
+
+    wall = surf("wall-1", "wall", slice(0, 30))
+    wall.alpha[10:20, 70:80] = 1.0  # 100 px of it, beyond the floor's tile: apart
+    wall.alpha[30:40, 32:38] = 1.0  # and 60 px a clad box alone parts from it: a piece, not apart
+    box = surf("box-1-front", "wall", slice(30, 32), group="box-1")
+    room = scan.RoomScan("ok", [box, wall, surf("floor", "floor", slice(40, 50))], np.full((h, w), WALL, np.uint8), 5)
+    drawn = [("wall" if x.kind == "wall" else x.kind, x.alpha) for x in bench.drawn_surfaces(room)]
+    assert [x.id for x in bench.drawn_surfaces(room)] == ["floor", "wall-1", "box-1-front"]
+    assert bench.wall_pieces(room, drawn) == {"walls": 1, "pieces": 2, "apart": 1, "px": 100,
+                                              "share": pytest.approx(100 / (60 * 30 + 100 + 60))}
+
+
+def test_the_summary_adds_up_the_walls_pieces():
+    rooms = {"r1": {**_scored_room(), "wall_pieces": {"walls": 3, "pieces": 4, "apart": 2, "px": 500, "share": 0.02}},
+             "r2": {**_scored_room(), "wall_pieces": {"walls": 2, "pieces": 1, "apart": 0, "px": 0, "share": 0.0}},
+             "old": _scored_room()}
+    s = bench.summarise(rooms)
+    assert s["wall_pieces"] == {"rooms": 1, "of": 2, "apart": 2, "px": 500, "walls": 5, "pieces": 5}
+    line = next(x for x in bench.table(s).splitlines() if x.startswith("walls in pieces"))
+    assert line == ("walls in pieces, as drawn: 2 pieces apart from their wall (500 px) in 1 of 2 rooms; "
+                    "5 walls, 3 more pieces behind what stands before them")
+    assert "wall_pieces" not in bench.summarise({"old": _scored_room()})
+
+
+def test_compare_counts_a_room_whose_walls_came_together_as_better():
+    def rep(share, apart, px):
+        room = {"kinds": {}, "tile_on_object": 0.0,
+                "wall_pieces": {"walls": 2, "pieces": apart + 1, "apart": apart, "px": px, "share": share}}
+        return {"time": "t", "switches": {}, "rooms": {"r": room}, "summary": bench.summarise({"r": {**_scored_room(), **room}})}
+
+    a, b = rep(0.05, 3, 900), rep(0.0, 0, 0)
+    m = bench.moved(a, b)
+    assert m["wall apart"]["better"] == 1 and bench.moved(b, a)["wall apart"]["worse"] == 1
+    assert "pieces apart from their wall 3 (900 px, 1 rooms) -> 0 (0 px, 0 rooms)" in bench.compare(a, b)
+    old = {"time": "t", "switches": {}, "rooms": {"r": {"kinds": {}, "tile_on_object": 0.0}},
+           "summary": bench.summarise({"r": _scored_room()})}
+    assert "wall apart" not in bench.moved(old, b) and "pieces apart" not in bench.compare(old, b)
+
+
+# the census (scripts/bare_walls.py): everything but the scan itself takes a RoomScan
+
+_spec2 = importlib.util.spec_from_file_location(
+    "bare_walls", Path(__file__).resolve().parents[1] / "scripts" / "bare_walls.py")
+bare_walls = importlib.util.module_from_spec(_spec2)
+_spec2.loader.exec_module(bare_walls)
+
+BH, BW = 100, 120
+
+
+def _wall(sid, rows, cols, group=None):
+    a = np.zeros((BH, BW), np.float32)
+    a[rows, cols] = 1.0
+    return scan.ScanSurface(sid, "wall", sid, None, (0.0, 0.0), a, group=group)
+
+
+def _room(surfaces, leftovers=()):
+    labels_ = np.full((BH, BW), WALL, np.uint8)
+    return scan.RoomScan("ok", list(surfaces), labels_, 3, None, list(leftovers))
+
+
+def _leftover(reason, group=None):
+    return {"reason": reason, "px": 10, "box": [0, 0, 1, 1], "group": group}
+
+
+def test_the_census_row_of_a_scan_is_its_share_and_its_reasons():
+    stored = _room([_wall("wall-1", slice(None), slice(0, 80))],
+                   [_leftover("low"), _leftover("clad", "box-1"), _leftover("low")])
+    row = bare_walls.census_row("r1", stored)
+    assert row["room"] == "r1" and row["share"] == pytest.approx(40 * 100 / (BH * BW))
+    assert row["reasons"] == {"low": 2, "clad": 1}
+    text = bare_walls.table([row])
+    assert "r1" in text and "33.3" in text and "low 2" in text and "clad 1" in text
+
+
+def test_a_scan_without_reasons_shows_a_dash_and_an_unreadable_one_says_so():
+    stored = _room([_wall("wall-1", slice(None), slice(0, 80))])  # a scan from before the reasons
+    assert bare_walls.census_row("old", stored)["reasons"] is None
+
+    def load(room_id):
+        if room_id == "broken":
+            raise ValueError("scan.json is not json")
+        return None if room_id == "missing" else stored
+
+    rows = bare_walls.census(["old", "broken", "missing"], load)
+    by = {r["room"]: r for r in rows}
+    # the class only: the message of an exception can carry a storage path
+    assert by["broken"]["error"] == "ValueError" and by["broken"]["share"] is None
+    assert by["missing"]["error"] and by["old"]["error"] is None
+    lines = {x.split()[0]: x for x in bare_walls.table(rows).splitlines() if x.split() and x.split()[0] in by}
+    assert lines["old"].rstrip().endswith("-")
+    assert "unreadable: ValueError" in lines["broken"] and "scan.json" not in bare_walls.table(rows)
+    assert bare_walls.table(rows).splitlines().index(lines["old"]) < bare_walls.table(rows).splitlines().index(lines["broken"])
+
+
+def test_an_unwritable_picture_suffix_ends_with_a_sentence_before_any_model_loads(tmp_path):
+    with pytest.raises(SystemExit) as e:
+        bare_walls.main(["--fresh", "room1", "--out", str(tmp_path / "bare.nope")])
+    assert "nope" in str(e.value)
+    assert "has no stored scan" not in str(e.value)  # refused before the room was looked up
+
+
+def test_the_census_puts_the_barest_room_first():
+    rooms = {"a": _room([_wall("wall-1", slice(None), slice(0, 110))]),
+             "b": _room([_wall("wall-1", slice(None), slice(0, 40))]),
+             "c": _room([_wall("wall-1", slice(None), slice(None))])}
+    rows = bare_walls.census(["a", "b", "c"], rooms.get)
+    assert [r["room"] for r in rows] == ["b", "a", "c"]
+    assert rows[-1]["share"] == 0.0
+
+
+def test_a_fresh_scan_is_held_to_the_stored_walls_by_their_ids():
+    stored = _room([_wall("wall-1", slice(None), slice(0, 80)), _wall("wall-2", slice(None), slice(80, 120))])
+    fresh = _room([_wall("wall-1", slice(None), slice(0, 40)),
+                   _wall("wall-3", slice(None), slice(40, 60))])  # a new id, and wall-2's pixels gone
+    kept = bare_walls.retention(stored, fresh)
+    assert kept == {"wall-1": pytest.approx(0.75), "wall-2": 0.0}
+
+
+def test_the_picture_paints_the_bare_wall_red_and_each_box_its_own_colour():
+    photo = np.full((BH, BW, 3), 100, np.uint8)
+    room = _room([_wall("wall-1", slice(None), slice(0, 60)),
+                  _wall("wall-2", slice(0, 50), slice(60, 90), group="box-1"),
+                  _wall("wall-3", slice(50, 100), slice(60, 90), group="box-1"),
+                  _wall("wall-4", slice(0, 100), slice(90, 100), group="box-2")])
+    # the last 20 columns are bare wall
+    img = bare_walls.picture(photo, room)
+    a = bare_walls.OVERLAY
+
+    def paint(colour):
+        return np.round(100 * (1 - a) + np.array(colour) * a)
+
+    assert np.allclose(img[50, 110], paint(bare_walls.RED), atol=1)
+    one, two = img[10, 70], img[80, 70]  # two faces of one box: one colour
+    assert np.array_equal(one, two)
+    other = img[50, 95]
+    assert not np.array_equal(one, other) and not np.allclose(other, paint(bare_walls.RED), atol=1)
+    assert np.array_equal(img[10, 10], [100, 100, 100])  # a wall a surface covers is left as it was
+    assert photo[50, 110].tolist() == [100, 100, 100]  # the photo is not painted over

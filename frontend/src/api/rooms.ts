@@ -20,7 +20,7 @@ export const rooms = {
   getRoom: (roomId: string) => call<Room>(`/api/rooms/${roomId}`),
   /** How many rooms are ahead of the upload that carries this ticket (null: not in the line). */
   queuePlace: (ticket: string) => call<{ ahead: number | null }>(`/api/scan-queue/${ticket}`),
-  /** The rooms to start from: the caller's own presets, then the ones the admin shares. */
+  /** The rooms to start from: the caller's own presets, then the demo rooms they have. */
   listPresets: () => call<Preset[]>("/api/presets"),
   /** Start from a preset: a room of the caller's own, copied from it, as an upload answers. */
   openPreset: (presetId: string) => call<Room>(`/api/presets/${presetId}/open`, { method: "POST" }),

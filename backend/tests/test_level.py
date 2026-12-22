@@ -233,6 +233,43 @@ def test_the_seam_between_two_walls_is_the_corner_of_their_planes(corner_room):
     assert not ((np.maximum(out["wall-1"], out["wall-2"]) > 0) & ~both).any()
 
 
+def test_a_wall_takes_nothing_at_the_corner_where_it_has_a_doorway(corner_room, monkeypatch):
+    """The side wall has a doorway right at the corner, and the back wall's outline begins 10 px
+    on the side wall's side of the planes' line. Above the doorway the seam goes onto the line.
+    Beside the doorway there is no side wall to have a seam with: the back wall keeps its
+    pixels. On a real room the side wall's tile hung 40 px down the back wall's jamb, under its
+    own lintel: the reach was measured all round, and it is across the seam."""
+    s, floor, walls = corner_room
+    geo = s.geometry(stride=4)
+    side, back = walls
+    true = _corner_columns(s, range(40, s.h - 40, 10))
+    rows = sorted(r for r, x in true.items() if 60 < x < s.w - 60
+                  and side.alpha[r, int(x) - 40:int(x) - 30].min() >= 0.5
+                  and back.alpha[r, int(x) + 30:int(x) + 40].min() >= 0.5)[2:-2]
+    yy, xx = np.mgrid[0:s.h, 0:s.w]
+    line_x = np.interp(yy[:, 0], rows, [true[r] for r in rows])[:, None]
+    both = (side.alpha >= 0.5) | (back.alpha >= 0.5)
+    lintel = rows[len(rows) // 2]
+    doorway = (yy >= lintel) & (xx > line_x - 150)
+    moved_side = (both & (xx < line_x - 10) & ~doorway).astype(np.float32)
+    moved_back = (both & (xx >= line_x - 10)).astype(np.float32)
+
+    import dataclasses
+    moved = [dataclasses.replace(side, alpha=moved_side), dataclasses.replace(back, alpha=moved_back)]
+    planes = level.wall_planes(moved, geo, s.down)
+    out = level.corner_seams({"wall-1": moved_side, "wall-2": moved_back}, planes, geo, s.image.shape)
+    above = [r for r in rows if r < lintel - 10]
+    seam = _seam_columns(out["wall-1"], out["wall-2"], above)
+    assert max(abs(seam[r] - true[r]) for r in above) <= 1.5  # the corner above the doorway, as before
+    below = yy >= lintel + 4
+    assert not out["wall-1"][below & doorway].any()
+    assert np.array_equal(out["wall-2"][below], moved_back[below])
+    # `MARBLE_CLEAN_SEAMS=off`: the reach all round, as before (the rollback)
+    monkeypatch.setenv("MARBLE_CLEAN_SEAMS", "off")
+    off = level.corner_seams({"wall-1": moved_side, "wall-2": moved_back}, planes, geo, s.image.shape)
+    assert (off["wall-1"][below & doorway] >= 0.5).sum() > 50
+
+
 def test_walls_that_do_not_form_a_corner_keep_their_seam(corner_room):
     s, floor, walls = corner_room
     geo = s.geometry(stride=4)

@@ -13,8 +13,8 @@ interface Props {
   watch?: unknown;
 }
 
-/** The saved rooms to start from: the seller's own presets and the ones the admin shares
- *  with every seller. Nothing is shown when there are none. */
+/** The saved rooms to start from: the seller's own presets and the admin's demo
+ *  rooms. Nothing is shown when there are none. */
 export function PresetPicker({ onOpen, disabled, collapsed, watch }: Props) {
   const { presets, busy, error, open } = usePresets(watch, onOpen);
   const [shown, setShown] = useState(false);
@@ -26,7 +26,7 @@ export function PresetPicker({ onOpen, disabled, collapsed, watch }: Props) {
         <button key={p.id} className="tray-item" disabled={busy || disabled} onClick={() => void open(p)}>
           <img src={p.image_url} alt="" loading="lazy" decoding="async" />
           <span className="tray-name">{p.name}</span>
-          <span className="tray-size">{p.shared ? "Shared by the admin" : "Your preset"}</span>
+          <span className="tray-size">{p.shared ? "Demo room" : "Your preset"}</span>
         </button>
       ))}
     </div>

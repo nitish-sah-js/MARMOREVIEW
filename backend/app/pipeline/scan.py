@@ -22,6 +22,7 @@ import logging
 import os
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 import cv2
@@ -35,7 +36,7 @@ from .labels import COUNTERTOP
 from .layout import (ScanPlane, absorb_floor_specks, drop_furniture_walls, fit_room_planes, join_pilasters,
                      reclaim_floor_walls)
 from .objects import refine_objects
-from . import slab_edge
+from . import config, pieces, slab_edge
 
 log = logging.getLogger("marble")
 
@@ -82,14 +83,20 @@ class RoomScan:
     # The label model's class id per pixel (uint8, `labels.ClassHints.classes`):
     # what an "object" was (a sink, a cabinet). None without it.
     classes: np.ndarray | None = None
+    # One per piece of wall the scan left bare or clad (`leftover.describe`): {"reason", "px",
+    # "box" [x, y, w, h], "group"}. Last, because `load_scan` builds a RoomScan by position.
+    leftovers: list[dict] = field(default_factory=list)
 
 
 # The scan's version. 2: a countertop's front face keeps the geometry of its band
 # (so the band follows the product's thickness). 3: every face of an L-shaped
 # worktop is grouped with its top and keeps to its own arm (the second arm's top
 # was lost), the arms end at their corner, and each face's tile grid starts on
-# its own seam.
-SCAN_VERSION = 3
+# its own seam. 4: a pillar or a box the label model called wall is clad by the scan
+# itself (`leftover.tile_leftovers`, source "scan"), and every scan records why a
+# piece of wall stayed bare (`RoomScan.leftovers`). 5: a wall is one wall (`pieces.py`): its
+# specks, and a piece another surface's tile cuts off from it, are no longer its.
+SCAN_VERSION = 5
 _EDGE_ID = re.compile(r"^(.*)-edge\d*$")
 
 
@@ -329,13 +336,57 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
     labels = refine_objects(image_bgr, labels, refiner, geo, planes, protect=promoted, trace=trace)
     t2 = time.perf_counter()
     alphas = surface_alphas(image_bgr, labels, planes, focal_px, geo)  # gated by the points
+    alphas, parted = _one_piece(alphas, planes)  # MARBLE_WALL_PIECES
     t3 = time.perf_counter()
     surfaces = _surfaces(image_bgr, planes, alphas, focal_px)
     t4 = time.perf_counter()
-    log.info("scan: planes %.2fs (%d), objects %.2fs, alphas %.2fs, quads %.2fs (%d surfaces: %s)",
-             t1 - t0, len(planes), t2 - t1, t3 - t2, t4 - t3, len(surfaces), ", ".join(s.id for s in surfaces))
+    leftovers, bare = _leftovers(image_bgr, labels, planes, surfaces, geo)
+    reasons = Counter(d["reason"] for d in leftovers)
+    log.info("scan: planes %.2fs (%d), objects %.2fs, alphas %.2fs, quads %.2fs (%d surfaces: %s), "
+             "bare wall %.1f%% (%s), taken from the walls: %s",
+             t1 - t0, len(planes), t2 - t1, t3 - t2, t4 - t3, len(surfaces), ", ".join(s.id for s in surfaces),
+             100 * bare, ", ".join(f"{k} {n}" for k, n in sorted(reasons.items())) or "none",
+             ", ".join(f"{p.wall} {p.reason} {p.px} px" for p in parted if p.reason != "speck") or
+             (f"{len(parted)} specks" if parted else "nothing"))
     return RoomScan("ok", surfaces, labels, version=SCAN_VERSION,
-                    classes=hints.classes if hints is not None else None)
+                    classes=hints.classes if hints is not None else None, leftovers=leftovers)
+
+
+def _one_piece(alphas: dict, planes) -> tuple[dict, list]:
+    """The alphas with every wall made one wall (`pieces.one_piece_walls`; `MARBLE_WALL_PIECES`,
+    on by default), and what was taken from the walls. Never fails the scan: on an exception the
+    alphas go on as the planes gave them."""
+    if not config.wall_pieces_enabled():
+        return alphas, []
+    try:
+        return pieces.one_piece_walls(alphas, planes)
+    except Exception:
+        log.exception("scan: making the walls whole failed; the scan goes on without it")
+        return alphas, []
+
+
+def _leftovers(image_bgr, labels, planes, surfaces: list[ScanSurface], geo) -> tuple[list[dict], float]:
+    """The wall left bare, and with `MARBLE_WALL_LEFTOVERS` on a pillar or box laid as a clad
+    object (`surfaces` changed in place). Never fails the scan: an exception is logged and the
+    scan goes on with the surfaces `_surfaces` made. Returns the pieces and the bare wall's share."""
+    from . import leftover  # leftover's clad imports this module
+
+    kept, alphas = list(surfaces), [s.alpha for s in surfaces]
+    try:
+        if config.wall_leftovers_enabled():
+            pieces = leftover.tile_leftovers(image_bgr, labels, planes, surfaces, geo)
+        else:
+            pieces = leftover.judge(image_bgr, labels, planes, surfaces, geo)
+            for p in pieces:
+                if p.reason == "clad":
+                    p.reason = "untiled"  # it could have been laid: the switch is off
+        return leftover.describe(pieces), leftover.bare_wall_share(labels, surfaces)
+    except Exception:
+        log.exception("scan: the leftover step failed; the scan goes on without it")
+        surfaces[:] = kept
+        for s, alpha in zip(kept, alphas):
+            s.alpha = alpha
+        return [], 0.0
 
 
 # ---------------------------------------------------------------- cache
@@ -381,6 +432,7 @@ def save_scan(room_id: str, scan: RoomScan) -> None:
             # the scan's own version (SCAN_VERSION when it was made; 1 or none:
             # the scans from before it was kept), unchanged by a re-save
             "scan_version": scan.version,
+            "leftovers": scan.leftovers,
             "surfaces": [
                 {"id": s.id, "kind": s.kind, "label": s.label, "quad": s.plane.quad.tolist(),
                  "width_mm": s.plane.width_mm, "height_mm": s.plane.height_mm, "source": s.plane.source,
@@ -418,7 +470,9 @@ def load_scan(room_id: str) -> RoomScan | None:
         surfaces = _one_wall_per_refixed_object(surfaces)
         labels = png("labels.png") if (d / "labels.png").exists() else None
         classes = png("classes.png") if (d / "classes.png").exists() else None
-    return RoomScan(meta["status"], surfaces, labels, int(meta.get("scan_version", 1)), classes)
+    leftovers = meta.get("leftovers")
+    leftovers = [d for d in leftovers if isinstance(d, dict)] if isinstance(leftovers, list) else []
+    return RoomScan(meta["status"], surfaces, labels, int(meta.get("scan_version", 1)), classes, leftovers)
 
 
 _NAMES = {"floor": "Floor", "wall": "Wall", "countertop": "Countertop"}

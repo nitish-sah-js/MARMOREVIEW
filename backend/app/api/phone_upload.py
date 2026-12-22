@@ -3,7 +3,8 @@
 
 Two callers. The computer has its session, and reaches its own links only. The phone has
 no account: the code from the QR is all it shows, in a header (an address is written to
-the logs), and all it can do with it is send one photo.
+the logs). With it, it can send one photo, and it is given a visit (`auth.Guest`): two hours
+to see the seller's tiles in the demo rooms and in rooms of its own.
 """
 from __future__ import annotations
 
@@ -13,8 +14,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from .. import auth, storage
-from ..models import User
-from ..services import phone_upload
+from sqlmodel import select
+
+from ..models import Room, User, session
+from ..services import phone_upload, presets, scanning
 
 router = APIRouter()
 
@@ -58,11 +61,40 @@ def _media_type(photo: bytes) -> str | None:
 
 
 @router.post("/api/phone-upload/opened")
-def phone_opened(code: str = Depends(phone_code)):
-    """The phone has the page open: the computer says so."""
-    if not phone_upload.opened(code):
+def phone_opened(request: Request, response: Response, code: str = Depends(phone_code)):
+    """The phone has the page open: the computer says so, and the phone's visit starts (the
+    page loaded again keeps the visit it had). `visit` is false on a phone where somebody
+    else is signed in: it stays theirs."""
+    link = phone_upload.visit_of(code)
+    if link is None:
         raise HTTPException(401, CODE_ENDED)
-    return {"ok": True}
+    owner_id, visit = link
+    signed_in = auth.current_user(request)
+    if signed_in is not None and signed_in.id != owner_id:
+        return {"ok": phone_upload.opened(code), "visit": False}
+    guest = auth.current_guest(request)
+    if guest is None or guest.visit != visit:
+        token, visit = auth.create_guest_session(owner_id, request.headers.get("user-agent", ""))
+        auth.set_guest_cookie(request, response, token)
+    if not phone_upload.opened(code, visit):
+        raise HTTPException(401, CODE_ENDED)
+    return {"ok": True, "visit": True}
+
+
+@router.get("/api/guest/room")
+def guest_room(request: Request):
+    """The visit's newest room from a photo (null: none yet): the one the phone sent to the
+    computer, once it is scanned there. A demo room opened since does not hide it."""
+    guest = auth.current_guest(request)
+    if guest is None:
+        raise HTTPException(401, "scan the QR on the seller's screen first")
+    with session() as s:
+        demo = select(Room.id).where(Room.preset.in_(presets.DEMO))
+        newest = s.exec(select(Room.id).where(Room.guest_id == guest.visit,
+                                              Room.copied_from.is_(None) | Room.copied_from.not_in(demo))
+                        .order_by(Room.created_at.desc()).limit(1)).first()
+    room = None if newest is None else scanning.room_block(scanning.own_room(newest, guest), guest)
+    return {"room": room}
 
 
 @router.post("/api/phone-upload/photo")
@@ -99,8 +131,11 @@ def create_link(user: User = Depends(auth.require_user)):
 
 @router.get("/api/phone-upload/{link_id}")
 def link_state(link_id: str, user: User = Depends(auth.require_user)):
-    """`waiting`, `opened` (the phone has the page) or `arrived`; 404 once it has ended."""
-    return {"state": _own(link_id, user).state}
+    """`waiting`, `opened` (the phone has the page) or `arrived`; 404 once it has ended.
+    `visit` is the phone's: the computer names it with the photo it uploads, so that the
+    phone gets the scanned room too."""
+    link = _own(link_id, user)
+    return {"state": link.state, "visit": link.visit or None}
 
 
 @router.get("/api/phone-upload/{link_id}/photo")

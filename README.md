@@ -4,7 +4,8 @@ A platform for marble and tile sellers. Every seller has an account with its
 own catalogue; nobody else sees it. The admin sees every seller's catalogue,
 and everything the sellers upload goes into the training corpus. The sellers
 and the admin are the only people who use the app: nothing works without
-signing in, and the customer has no account of their own.
+signing in, and the customer has no account of their own. One thing works without:
+a phone that scanned the QR on a seller's screen may look at that seller's tiles.
 
 In the showroom, with the customer beside them, a seller uploads a photo of the
 customer's room and the two see a tile laid on the floor, the walls or a
@@ -73,6 +74,16 @@ benchmark - *Only rooms fixed by hand* narrows the list, *Open* opens the room);
 every product with whose it is; and the **training corpus**: what has been kept from the sellers, ready to be
 turned into a dataset. The admin can deactivate a seller, make one an admin, and
 reset a password.
+
+**Demo rooms** (`/#demo-rooms`; the admin's link in the top bar) - rooms the sellers
+can use without a photo of their own. Take or upload a photo: it is scanned, and
+nobody has it yet. *Check and edit* opens it in the room view, where wrong surfaces are
+fixed like in any room. Then give it a name and a kind of room, and choose who has it:
+tick *Every seller*, or pick a seller under *Who has which* and tick their rooms (*All* /
+*None*; each seller shows how many they have). A seller finds them on the first screen,
+by kind of room, and one click opens a copy of their own: no scan runs, only the
+tile is drawn, and what they do to the copy never reaches the demo room or another
+seller. Deleting a demo room leaves the copies already made.
 
 **This room is correct** (the admin only, under a room's *Fix a surface* / *New
 photo* buttons) saves the room, every surface as it is now, to the real-room
@@ -406,8 +417,14 @@ that must be reachable and up to date: start the app once first).
   and the https scheme.
 
 **A room photo from the phone.** The first screen on a computer shows a QR: scan it with
-the phone, take or choose a photo there, and the room opens on the computer. The phone
-needs no sign-in; the code works once and ends after ten minutes. The phone must reach the
+the phone, take or choose a photo there, and the room opens on the computer. A click on the
+QR shows it large. The phone needs no sign-in; the code works once and ends after ten minutes.
+*Visualize* on the phone opens the same app there, with this seller's tiles and demo rooms.
+Once the photo is scanned its room opens on the phone by itself too: a copy, so the phone and
+the computer can try different tiles. *Continue with your room* on the phone's first screen
+leads back to it. For two hours the phone can lay tiles, split a surface and download the
+picture; it cannot fix a surface, change a product or see the account, and it sees no room
+but its own. The phone must reach the
 app: open the page on the computer at the app's public (or Wi-Fi) address, or, where the
 computer opens it as `localhost`, put that address in `.env.local`
 (`MARBLE_PUBLIC_URL=https://<the app's address>`) and restart the server.
@@ -708,6 +725,30 @@ Env vars:
   that no wall had it (a corner column between two tiled walls); such a face must stand 1 m tall
   (a skirting or a low cupboard front the model calls wall is left). `off` leaves both as before.
   Read on every scan;
+- `MARBLE_WALL_MIN_BAND` – off by default (it failed the gate of 2026-12-21: on one benchmark room it
+  tiled a stone door jamb beside a near wall, `docs/acceptance-bare-walls.md`); `on` gives every wall plane a band of at least 40 mm
+  (half its distance, for a wall under 80 mm away). The band is a share of the plane's distance, so a wall the
+  camera stands beside had almost none (a real room: the camera 181 mm from a wall, a band of 7 mm,
+  the wall's own points 14 mm off its plane dropped, half the wall bare). Read on every scan;
+- `MARBLE_WALL_LEFTOVERS` – on by default (`off` leaves such a piece as the photo): the scan tiles a pillar or a box the label
+  model called wall but no wall plane held, as a box with a face to each side (the faces of one
+  group, like the box a person marks in Fix a surface: soft, straight edges, at most three a room).
+  Only a piece that stands before a wall it is parallel to (at most 1 m before it, no deeper than
+  1.5 m) and 1 m tall is a box; any other piece stays bare. Off, the scan still records why each
+  bare piece is bare (`scripts/bare_walls.py` lists them). Read on every scan;
+- `MARBLE_WALL_PIECES` – on by default (`off` leaves the walls as the planes gave them): a wall is one wall.
+  Of a wall's pieces the largest is the wall; a speck (under 0.1 % of the photo) and a piece
+  that the floor's or another wall's tile cuts off from it (what is seen through the next wall's
+  doorway, on this wall's plane) are taken from it and stay the photo. A wall that a pillar, a
+  shelf, a worktop or a loft's slab cuts in two stays one wall. In the scan, and again when the
+  room is drawn (straightening leaves slivers of its own). The benchmark counts what is left
+  apart (`wall apart`). Read on every scan and every drawing;
+- `MARBLE_CLEAN_SEAMS` – on by default (`off` draws the seams as before): when the room is drawn,
+  the hairline of photo that straightening opens between two tiles that met in the scan is
+  closed (the surface drawn first reaches under the next one's edge), and a corner's seam is
+  moved onto the corner only where both walls stand beside it (a wall with a doorway at the
+  corner took a tab of its neighbour's jamb). Nothing is tiled that the scan did not tile. Read
+  on every drawing;
 - `MARBLE_SEAM_ENDS` – off by default; `on` ends a seam where the surface ends: near a seam
   a plane takes a pixel labelled another surface only where its own pixels lie across the
   seam from it (past a wall's end, the floor seen through a doorway got a tab of wall tile).
@@ -812,7 +853,10 @@ The folder map, where new code goes, the layer rules and the gates before a comm
 
 ## API
 Every route but signup, login, logout and health needs a session (401 without one); the
-two a phone calls after scanning a QR need that QR's code instead.
+two a phone calls after scanning a QR need that QR's code instead. That code also starts the
+phone's visit (a cookie of its own, two hours): with it the phone may call the routes that
+list the tiles and the demo rooms, upload a room, and show, split and compose a room of its
+own visit. Every other route answers a visit 403.
 A product and a room belong to whoever added them: somebody else's answers 404, on
 every route that takes its id, and only the admin has every seller's.
 
@@ -839,28 +883,34 @@ every route that takes its id, and only the admin has every seller's.
 | GET | `/api/admin/training` | what the training corpus holds (admin only) |
 | GET | `/api/admin/rooms` | every room, newest first, a page at a time (`limit`, default 50, from `offset`): `rooms` [{`id`, `image_url`, `created_at`, `owner_id`, `seller`, `preset`, `preset_name`, `tiles` [{`surface`, `name`}: what was laid on it], `last_render_url` (its last finished picture), `scan_status`, `surfaces`, `hand_surfaces`, `fixes`, `in_benchmark`, `changed_since`}], `total`, `benchmark_rooms` (admin only) |
 | GET | `/api/admin/tile-use` | which tiles were laid on the most rooms, first: [{`marble_id`, `name`, `seller`, `rooms`, `last_at`}] (admin only) |
-| POST | `/api/admin/rooms/{id}/preset` | `{name}` -> a preset every seller has, made from any room as a copy of the admin's own: `{id, name, shared, image_url, width, height}` (admin only) |
+| POST | `/api/admin/rooms/{id}/preset` | `{name}` -> a demo room every seller has, made from any room as a copy of the admin's own: `{id, name, category, shared, image_url, width, height}` (admin only) |
+| GET | `/api/admin/demo-rooms` | the demo rooms, newest first: [{`id`, `name`, `category`, `everyone` (every seller has it), `sellers` (the ids of those it was given to), `image_url`, `width`, `height`, `scan_status`, `surfaces`, `hand_surfaces`}] (admin only) |
+| PUT | `/api/admin/demo-rooms/{id}` | `{name, category?, everyone?}` -> make a room of the admin's own a demo room, or change one; taking it back is `DELETE /api/rooms/{id}/preset` (admin only) |
+| PUT | `/api/admin/sellers/{id}/demo-rooms` | `{room_ids}` -> this seller has exactly these demo rooms, and the ones every seller has (admin only) |
+| GET | `/api/admin/rooms/{id}/label-check` | the model check: per kind (`floor`, `wall`, `countertop`) what the label model called it against what the scan tiles as it, at the photo's full size (`model_px`, `ours_px`, `both_px`, `model_only_px`, `ours_only_px`, the same as `_pct` of the photo, `kept`, `agreed`, `iou`), `source` (`model`, or `scan-labels` for a scan that kept no `classes.png`), and the maps as small grey PNGs (`codes_png`, `ours_png`, `classes_png`) with `class_names`; 409 without a scan (admin only) |
 | GET | `/api/admin/benchmark/{room_id}` | whether the room is in the real-room benchmark: `in_benchmark`, `frozen_at`, `hand_surfaces`, `rooms` (how many), `changed_since` (fixed again after it was saved) (admin only) |
 | POST | `/api/admin/benchmark/{room_id}` | "This room is correct": save the room's surfaces, as they are now, as ground truth (again replaces); the same answer (admin only) |
 | DELETE | `/api/admin/benchmark/{room_id}` | take the room out of the benchmark (admin only) |
-| POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `preset` (null), `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default; one room at a time: `ticket`, optional, 8-64 letters, digits, `-` or `_`, is what `/api/scan-queue/{ticket}` is asked with while the upload waits); `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
+| POST | `/api/rooms` | multipart: image -> `id`, `image_url`, `width`, `height`, `preset` (null), `scan` (runs MoGe-2, the room scan and the room's lighting, Marigold by default; one room at a time: `ticket`, optional, 8-64 letters, digits, `-` or `_`, is what `/api/scan-queue/{ticket}` is asked with while the upload waits); `visit` (optional, from `/api/phone-upload/{id}`): the phone the photo came from gets a copy of the scanned room; `exif_head` (optional, the first 64 KB of the original photo) gives the server the photo's real focal length, which the browser's re-encode drops |
 | GET | `/api/rooms/{id}` | the room (photo, size, `preset`: `{name, shared}` or null, `mine`: whether it is the caller's own - the admin opens every room, only its owner keeps it as a preset) with its current scan: reopening a room from its link |
 | POST | `/api/phone-upload` | a new code for the QR -> `id`, `code`, `public_url` (null unless `MARBLE_PUBLIC_URL` is set) |
-| GET | `/api/phone-upload/{id}` | `{state}`: `waiting`, `opened` (the phone has the page), `arrived`; 404 once it has ended |
+| GET | `/api/phone-upload/{id}` | `{state, visit}`: `waiting`, `opened` (the phone has the page), `arrived`; `visit` is the phone's (null before it is there); 404 once it has ended |
 | GET | `/api/phone-upload/{id}/photo` | the phone's photo, until the link is deleted |
 | DELETE | `/api/phone-upload/{id}` | end the code; its photo goes with it |
-| POST | `/api/phone-upload/opened` | the phone (header `X-Phone-Code`): its page is open |
+| POST | `/api/phone-upload/opened` | the phone (header `X-Phone-Code`): its page is open -> `{ok, visit}`; the phone's visit starts (`visit` false where somebody else is signed in) |
+| GET | `/api/guest/room` | the phone's visit: `{room}`, its newest room from a photo (the one it sent, once scanned; not a demo room) or null |
 | POST | `/api/phone-upload/photo` | the phone (header `X-Phone-Code`): the photo as the request's body (JPEG, PNG or WebP, 25 MB at most); once per code |
 | GET | `/api/scan-queue/{ticket}` | `{ahead}`: how many rooms are before the upload that carries this ticket (0: it is being scanned now; null: not in the line) |
 | POST | `/api/workers/next` | a GPU worker asks for work (`Authorization: Bearer <MARBLE_WORKER_KEY>`, not a session; `lane` `scan` / `clicks`, `worker`, `version`) -> a zip with the job, or 204 after about 15 s without one |
 | POST | `/api/workers/jobs/{job_id}/alive` | the worker is still at it -> `{wanted}` |
 | POST | `/api/workers/jobs/{job_id}/done` | the job's answer, a zip -> `{wanted}` (false: another worker was first, or nobody waits any more) |
-| GET | `/api/presets` | the rooms the caller may start from: their own presets, then the ones the admin shares: [{`id`, `name`, `shared`, `image_url`, `width`, `height`}] |
+| GET | `/api/presets` | the rooms the caller may start from: their own presets, then the demo rooms they have (`shared` true): [{`id`, `name`, `category`, `shared`, `image_url`, `width`, `height`}] |
 | POST | `/api/presets/{id}/open` | start from a preset: a room of the caller's own, copied from it (no scan runs) -> the same answer as an upload |
 | POST | `/api/rooms/{id}/preset` | `{name}` -> keep the caller's own room as a preset under that name (again: rename it) |
 | DELETE | `/api/rooms/{id}/preset` | take the caller's own room off the presets (the room stays) |
 | GET | `/api/rooms/{id}/scan` | `status` (`ok` / `unavailable`), `surfaces` [{`id` (`floor`, `wall-1`..., `counter-1`, `counter-1-edge`), `kind`, `label`, `quad`, `width_mm`, `height_mm`, `offset_mm`, `splits`, `parts`}] |
 | POST | `/api/rooms/{id}/compose` | `{layers: [{surface_ids, marble_id, layout, grout_mm, grout_color, rotation_deg, finish?, thickness_mm?, overhang_mm?, edge_profile?}], skirting?}` (1-3 layers, each surface in one layer; a countertop brings its front edge; the optional edge fields are a room-preview override; `skirting`, true when left out, is read only with `MARBLE_SKIRTING` on) -> `{image_url, skirting}` (`skirting`: `on`, `off`, or `none` when the switch is off or the room has no walls in its frame); 409 without a scan, 400 if the product is not offered for a surface or the caller may not use it |
+| GET | `/api/rooms/{id}/surface-map` | -> a grey PNG (at most 900 px on its long side): per pixel the surface seen there when every surface is laid, as the room view draws them (0 = none; else the surface's place in the scan's `surfaces` + 1, times 8). The browser lights up the surface under the mouse with it; 409 without a scan |
 | POST | `/api/rooms/{id}/scan/surfaces` | `{kind, mask_id, quad, quad_width_mm, quad_height_mm?, replaces?, clad?, width_set?}`: add a hand-selected surface (from `/segment`) to the scan, or replace one of the same kind; cut against the scan's objects -> the new scan. `width_set: true`: the customer typed or measured `quad_width_mm`, and it sets the scale of the whole room (every surface is drawn with it; 400 when it is more than 5 times, or less than a fifth of, what the photo shows); without it the width is the editor's own estimate and the surface is saved at the room's measure. `clad: true` (walls only): the selection is an object (a box, a pillar) and is saved as one surface per face, each on its own plane from the depth points, grouped as one "Box N" (each surface's `group`); replacing any face replaces the whole object. The response adds `clad: {group, faces}`, or `{faces: 1, reason: "one_plane" \| "no_depth"}` when it was saved as one surface |
 | POST | `/api/rooms/{id}/segment` | `{points, labels, surface}` -> mask id, overlay, quad, `quad_width_mm`, `quad_height_mm`, `geometry_source` (`points` / `vanishing` / `fallback` / `manual`), `focal_px` |
 | POST | `/api/rooms/{id}/segment/loop` | `{polygon, mode: redraw/add/cut, base_mask_id?, surface, snap?}` (`snap: false` = apply the shape exactly): edit a selection with a rough loop (add / cut need `base_mask_id`) -> the same answer as `/segment`; the new mask records its parent, so the save knows what was added / cut |

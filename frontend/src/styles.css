@@ -116,6 +116,19 @@ input:autofill { background: var(--bg); color: var(--text); }
 input[type="color"] { padding: 2px; height: 36px; }
 /* a checkbox, a radio or a slider is not a text field: not the full width, not the field's box */
 input[type="checkbox"], input[type="radio"] { width: auto; padding: 0; margin: 0 8px 0 0; vertical-align: middle; }
+/* every checkbox is drawn here, white with a thin line round it in light and dark: left to the
+   browser, it is a black square on a page whose system look is dark */
+input[type="checkbox"] {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; flex: none; width: 18px; height: 18px;
+  background: #fff center / 12px 12px no-repeat; border: 1px solid #a8a29e; border-radius: 5px; cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+input[type="checkbox"]:checked {
+  background-color: var(--brand-primary); border-color: var(--brand-secondary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.4 4.8 9 10 3.2' fill='none' stroke='%23fff' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 2px; }
+input[type="checkbox"]:disabled { opacity: 0.55; cursor: not-allowed; }
 input[type="range"] { padding: 0; border: 0; background: transparent; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0; }
 label > input, label > select { margin-top: 4px; color: var(--text); }

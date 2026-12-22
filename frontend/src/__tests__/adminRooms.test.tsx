@@ -63,7 +63,7 @@ describe("the admin's rooms", () => {
     const card = (await screen.findByRole("img", { name: /^Room / })).closest("figure")!;
     expect(within(card).getByText("Stone House")).toBeInTheDocument();
     expect(within(card).getByText("Floor: White, Grey · Wall: White")).toBeInTheDocument();
-    expect(within(card).getByText("Preset for every seller: Showroom kitchen")).toBeInTheDocument();
+    expect(within(card).getByText("Demo room: Showroom kitchen")).toBeInTheDocument();
     expect(within(card).getByRole("link", { name: "Last picture" })).toHaveAttribute(
       "href", "/files/renders/room000000000000/last.jpg");
   });
@@ -84,7 +84,7 @@ describe("the admin's rooms", () => {
   it("makes a room a preset every seller has, under the name asked for", async () => {
     vi.spyOn(window, "prompt").mockReturnValue(" Showroom bathroom ");
     render(<Admin />);
-    await userEvent.click(await screen.findByRole("button", { name: "Make this a preset" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Make this a demo room" }));
 
     await waitFor(() => expect(calls.find((c) => c.method === "POST")).toEqual(
       { url: "/api/admin/rooms/room000000000000/preset", method: "POST", body: { name: "Showroom bathroom" } }));
@@ -95,7 +95,7 @@ describe("the admin's rooms", () => {
   it("makes no preset without a name", async () => {
     vi.spyOn(window, "prompt").mockReturnValue(null);
     render(<Admin />);
-    await userEvent.click(await screen.findByRole("button", { name: "Make this a preset" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Make this a demo room" }));
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 

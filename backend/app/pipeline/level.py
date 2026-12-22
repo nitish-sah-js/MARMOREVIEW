@@ -20,6 +20,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from . import config
 from .depth import RoomGeometry
 from .faces import _edge_kind
 from .geometry import fit_plane, intrinsics, plane_from_fit, quad_is_valid, sample_points
@@ -208,6 +209,34 @@ def join_walls(alphas: dict[str, np.ndarray], hand: set[str],
 _SUB = [((i + 0.5) / 4 - 0.5, (j + 0.5) / 4 - 0.5) for i in range(4) for j in range(4)]
 
 
+def _across(pa: ScanPlane, pb: ScanPlane, near: np.ndarray, K: np.ndarray, reach: int) -> np.ndarray:
+    """The reach of a corner's seam as a kernel: `reach` px to either side **across** the line
+    where the two planes meet, as the picture shows that line near the point `near` (3 px
+    thick: the line is rarely along the pixel grid). A disk where the line cannot be drawn
+    (behind the camera, or seen end-on)."""
+    along = np.cross(pa.normal, pb.normal)
+    length = float(np.linalg.norm(along))
+    if length < 1e-9:
+        return _disk(reach)
+    along = along / length
+    A = np.stack([pa.normal, pb.normal])
+    on_line = near - np.linalg.pinv(A) @ (A @ near - np.array([pa.distance, pb.distance]))
+    ends = np.stack([on_line - 500.0 * along, on_line + 500.0 * along])
+    if (ends[:, 2] <= 1.0).any():
+        return _disk(reach)
+    px = (K @ ends.T).T
+    px = px[:, :2] / px[:, 2:]
+    v = px[1] - px[0]
+    n = float(np.hypot(*v))
+    if n < 1e-6:
+        return _disk(reach)
+    ax, ay = -v[1] / n, v[0] / n  # across the line
+    k = np.zeros((2 * reach + 1, 2 * reach + 1), np.uint8)
+    cv2.line(k, (int(round(reach - ax * reach)), int(round(reach - ay * reach))),
+             (int(round(reach + ax * reach)), int(round(reach + ay * reach))), 1, 3)
+    return k
+
+
 def corner_seams(alphas: dict[str, np.ndarray], planes: dict[str, ScanPlane], geo: RoomGeometry,
                  shape) -> dict[str, np.ndarray]:
     """The walls' alphas (in the order they are drawn) with the seam between two walls
@@ -224,7 +253,10 @@ def corner_seams(alphas: dict[str, np.ndarray], planes: dict[str, ScanPlane], ge
     The wall drawn first keeps the whole strip and the next is laid over it with the
     line as its edge: one clean edge, and no photo between two soft ones. Pairs that
     are not a corner, or whose line is farther than `CORNER_REACH_FRAC` of the photo
-    from their seam, are left as they are."""
+    from their seam, are left as they are. That distance is measured **across** the line
+    (`_across`; `MARBLE_CLEAN_SEAMS`), so a wall takes a pixel only where it stands beside
+    it: measured all round, a wall with a doorway at the corner took 40 px of its
+    neighbour's jamb, under its own lintel."""
     ids = [k for k in alphas if k in planes]
     out = dict(alphas)
     if len(ids) < 2:
@@ -244,8 +276,10 @@ def corner_seams(alphas: dict[str, np.ndarray], planes: dict[str, ScanPlane], ge
             kind = _edge_kind((pa.normal, pa.distance), (pb.normal, pb.distance), pts[a], pts[b])
             if kind is None or abs(float(pa.normal @ pb.normal)) >= np.cos(np.radians(CORNER_MIN_DEG)):
                 continue
-            zone = ((cv2.dilate(on[a].astype(np.uint8), kr).astype(bool) & on[b])
-                    | (cv2.dilate(on[b].astype(np.uint8), kr).astype(bool) & on[a]))
+            across = (_across(pa, pb, np.concatenate([pts[a], pts[b]]).mean(axis=0), K, reach)
+                      if config.clean_seams_enabled() else kr)  # MARBLE_CLEAN_SEAMS
+            zone = ((cv2.dilate(on[a].astype(np.uint8), across).astype(bool) & on[b])
+                    | (cv2.dilate(on[b].astype(np.uint8), across).astype(bool) & on[a]))
             if not zone.any():
                 continue
 

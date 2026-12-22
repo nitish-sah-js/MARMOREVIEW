@@ -10,7 +10,7 @@ import type { Kind, Marble, Room, Scan, ScanSurface } from "../api";
 import type { StoredLayer } from "./restore";
 
 /** The pages, by their hash: the room view's (the tiles to pick, then the room) has none. */
-export type Page = "customer" | "seller" | "admin" | "login";
+export type Page = "customer" | "seller" | "admin" | "demo-rooms" | "login";
 
 interface Picked {
   product: Marble;
@@ -55,9 +55,9 @@ export interface Shell {
   browsing: boolean;
   /** What "browsing" shows: the home page (`pages/Home.tsx`, the first screen) or the tiles. */
   home: boolean;
-  /** A room photo to start the room view with (the person's own, or a demo room's); `n`
-   *  tells one start from the next. */
-  start: { file: File; n: number } | null;
+  /** A room photo to start the room view with; `n` tells one start from the next, and `visit`
+   *  is the phone it came from (it gets the scanned room too). */
+  start: { file: File; n: number; visit?: string } | null;
   fixing: Fixing | null;
   scanPatch: ScanPatch | null;
   restore: Restored | null;
@@ -70,11 +70,13 @@ export type ShellAction =
   | { type: "browse" }
   /** Back to the first screen. */
   | { type: "home" }
+  /** Back to the room that is open in the room view. */
+  | { type: "room" }
   /** "Pick a tile" was said (a link could not be opened): the tiles are shown instead of the first
    *  screen; somebody already in a room is left in it. */
   | { type: "tiles" }
   /** A photo chosen on the home page: the room view starts with it, and with this tile. */
-  | { type: "startRoom"; file: File; product: Marble; kind: Kind }
+  | { type: "startRoom"; file: File; product: Marble; kind: Kind; visit?: string }
   | { type: "fix"; room: Room; surface?: ScanSurface; kind: Kind }
   | { type: "fixCancel" }
   | { type: "fixDone"; scan: Scan; roomId: string; kind: Kind; replaced?: string }
@@ -87,6 +89,7 @@ export type ShellAction =
 /** The page an address names. A room link or a tile link is the room view's page. */
 export function pageOf(hash: string): Page {
   if (hash.startsWith("#admin")) return "admin";
+  if (hash.startsWith("#demo-rooms")) return "demo-rooms";
   if (hash.startsWith("#seller")) return "seller";
   if (hash.startsWith("#login") || hash.startsWith("#signup")) return "login";
   return "customer";
@@ -126,6 +129,8 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
       return { ...state, browsing: true, home: false };
     case "home":
       return { ...state, browsing: true, home: true };
+    case "room":
+      return state.picked ? { ...state, browsing: false } : state;
     case "tiles":
       return state.browsing && state.home ? { ...state, home: false } : state;
     case "startRoom":
@@ -134,7 +139,7 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
         fixing: null,
         picked: { product: action.product, kind: action.kind },
         browsing: false,
-        start: { file: action.file, n: (state.start?.n ?? 0) + 1 },
+        start: { file: action.file, n: (state.start?.n ?? 0) + 1, visit: action.visit },
       };
     case "fix":
       return { ...state, fixing: { room: action.room, surface: action.surface, kind: action.kind } };
@@ -160,6 +165,7 @@ export function shellReducer(state: Shell, action: ShellAction): Shell {
       return {
         ...state,
         fixing: null, // an editor open on the room shown before belongs to that room
+        start: null, // a photo started before belongs to it too: the new room view would upload it again
         restore: {
           room: action.room,
           layers: action.layers,

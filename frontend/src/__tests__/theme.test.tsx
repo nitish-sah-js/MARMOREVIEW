@@ -1,46 +1,29 @@
-import { act, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ThemeToggle } from "../components/ThemeToggle";
-import { isThemeChoice, otherTheme, resolveTheme } from "../lib/theme";
+import { isTheme, otherTheme } from "../lib/theme";
 
-describe("the look in force", () => {
-  it("is the one chosen, else the system's", () => {
-    expect(resolveTheme("dark", false)).toBe("dark");
-    expect(resolveTheme("light", true)).toBe("light");
-    expect(resolveTheme("system", true)).toBe("dark");
-    expect(resolveTheme("system", false)).toBe("light");
-  });
-
-  it("knows the other look and what may be read back from the browser", () => {
-    expect(otherTheme("dark")).toBe("light");
-    expect(otherTheme("light")).toBe("dark");
-    expect(isThemeChoice("system")).toBe(true);
-    expect(isThemeChoice("blue")).toBe(false);
-    expect(isThemeChoice(null)).toBe(false);
-  });
+it("knows the other look and what may be read back from the browser", () => {
+  expect(otherTheme("dark")).toBe("light");
+  expect(otherTheme("light")).toBe("dark");
+  expect(isTheme("dark")).toBe(true);
+  expect(isTheme("system")).toBe(false);
+  expect(isTheme(null)).toBe(false);
 });
 
 describe("the light / dark button", () => {
   let store: Map<string, string>;
-  let systemDark: boolean;
-  let listeners: Array<() => void>;
 
   beforeEach(() => {
     store = new Map();
-    systemDark = false;
-    listeners = [];
     vi.stubGlobal("localStorage", {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => void store.set(k, v),
       removeItem: (k: string) => void store.delete(k),
     });
-    vi.stubGlobal("matchMedia", () => ({
-      get matches() { return systemDark; },
-      addEventListener: (_: string, f: () => void) => void listeners.push(f),
-      removeEventListener: (_: string, f: () => void) => void (listeners = listeners.filter((x) => x !== f)),
-    }));
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} })); // a dark system
     delete document.documentElement.dataset.theme;
   });
   afterEach(() => {
@@ -48,11 +31,10 @@ describe("the light / dark button", () => {
     delete document.documentElement.dataset.theme;
   });
 
-  it("follows the system when nothing was chosen, and offers the other look", () => {
-    systemDark = true;
+  it("opens light when nothing was chosen, on a dark system too", () => {
     render(<ThemeToggle />);
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(screen.getByRole("button", { name: "Switch to light mode" })).toBeInTheDocument();
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
   });
 
   it("switches the look, writes it on the page and keeps it", async () => {
@@ -67,29 +49,15 @@ describe("the light / dark button", () => {
     expect(JSON.parse(store.get("mv.theme")!)).toBe("light");
   });
 
-  it("opens in the look that was kept, whatever the system is", () => {
-    store.set("mv.theme", JSON.stringify("light"));
-    systemDark = true;
+  it("opens in the look that was kept", () => {
+    store.set("mv.theme", JSON.stringify("dark"));
     render(<ThemeToggle />);
-    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
   it("ignores a value it did not write", () => {
     store.set("mv.theme", JSON.stringify("purple"));
     render(<ThemeToggle />);
     expect(document.documentElement.dataset.theme).toBe("light");
-  });
-
-  it("follows the system when it changes, until a look is chosen", async () => {
-    render(<ThemeToggle />);
-    expect(document.documentElement.dataset.theme).toBe("light");
-    systemDark = true;
-    act(() => listeners.forEach((f) => f()));
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    await userEvent.click(screen.getByRole("button", { name: "Switch to light mode" }));
-    systemDark = false;
-    systemDark = true;
-    act(() => listeners.forEach((f) => f()));
-    expect(document.documentElement.dataset.theme).toBe("light"); // the chosen look stays
   });
 });

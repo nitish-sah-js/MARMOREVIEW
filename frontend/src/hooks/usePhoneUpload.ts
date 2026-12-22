@@ -14,10 +14,10 @@ export type PhoneQrState =
 
 /**
  * The computer's side of the QR: a code while `active`, a new one when it ends, and the
- * phone's photo handed on once (`onPhoto`). Leaving ends the code, so a phone that is late
+ * phone's photo handed on once (`onPhoto`, with the phone's visit). Leaving ends the code, so a phone that is late
  * is told to scan again instead of sending a photo to nobody.
  */
-export function usePhoneUpload(active: boolean, onPhoto: (file: File) => void): PhoneQrState {
+export function usePhoneUpload(active: boolean, onPhoto: (file: File, visit?: string) => void): PhoneQrState {
   const [state, setState] = useState<PhoneQrState>({ at: "starting" });
   const give = useRef(onPhoto);
   give.current = onPhoto;
@@ -55,7 +55,7 @@ export function usePhoneUpload(active: boolean, onPhoto: (file: File) => void): 
       const mine = id;
       if (!mine) return;
       try {
-        const { state: now } = await api.phoneLinkState(mine);
+        const { state: now, visit } = await api.phoneLinkState(mine);
         if (!live) return;
         if (now === "arrived") {
           setState({ at: "arrived" });
@@ -63,7 +63,7 @@ export function usePhoneUpload(active: boolean, onPhoto: (file: File) => void): 
           if (!live) return;
           id = null;
           end(mine);
-          give.current(new File([photo], "phone.jpg", { type: photo.type || "image/jpeg" }));
+          give.current(new File([photo], "phone.jpg", { type: photo.type || "image/jpeg" }), visit ?? undefined);
           return;
         }
         if (now === "opened") setState((s) => (s.at === "ready" && !s.opened ? { ...s, opened: true } : s));

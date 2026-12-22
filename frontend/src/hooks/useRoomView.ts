@@ -37,7 +37,9 @@ export interface Props {
   /** A scan changed by the manual editor; applied to the current room. */
   scanPatch?: ScanPatch | null;
   /** A photo to start with (chosen on the home page): uploaded as if it had been picked here. */
-  start?: { file: File; n: number } | null;
+  start?: { file: File; n: number; visit?: string } | null;
+  /** Which room is open here now (null: none yet). */
+  onRoom?: (id: string | null) => void;
 }
 
 export const TEXT: Record<Kind, { noun: string; all: string; subject: string; pick: string }> = {
@@ -69,7 +71,7 @@ function pickedOf(targets: string[], picked: string | undefined): string {
 }
 
 export function useRoomView(props: Props) {
-  const { products, initial, scanPatch, restore, start } = props;
+  const { products, initial, scanPatch, restore, start, onRoom } = props;
   const { user } = useAuth();
   const [photo, setPhoto] = useState<string | null>(restore?.room.image_url ?? null); // local preview while scanning
   const [room, setRoom] = useState<Room | null>(restore?.room ?? null);
@@ -204,6 +206,9 @@ export function useRoomView(props: Props) {
     }
   }, [room, tiles, kind, skirting]);
 
+  const openId = room?.id ?? null;
+  useEffect(() => onRoom?.(openId), [onRoom, openId]);
+
   const scanOk = room?.scan.status === "ok";
   const surfacesOf = (k: Kind): ScanSurface[] => (room ? room.scan.surfaces.filter((s) => s.kind === k) : []);
 
@@ -253,7 +258,7 @@ export function useRoomView(props: Props) {
     setPicked({});
   }, [surfaces]);
 
-  async function onPhoto(file: File | undefined) {
+  async function onPhoto(file: File | undefined, visit?: string) {
     if (!file || scanning || preparing) return;
     const seq = ++photoSeq.current;
     setError(null);
@@ -267,6 +272,7 @@ export function useRoomView(props: Props) {
         if (seq === photoSeq.current) setPreparing(false);
       }
       const { blob, form } = prepared;
+      if (visit) form.append("visit", visit); // the phone it came from gets the scanned room too
       if (seq !== photoSeq.current) return;
       setPhoto(URL.createObjectURL(blob));
       setRoom(null);
@@ -292,7 +298,7 @@ export function useRoomView(props: Props) {
   useEffect(() => {
     if (!start || start.n === startedN.current) return;
     startedN.current = start.n;
-    void onPhoto(start.file);
+    void onPhoto(start.file, start.visit);
   }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** A room that is there already (a preset's copy): shown as a fresh upload would be. */

@@ -12,11 +12,10 @@ export function PresetButton({ room, onChange }: { room: Room; onChange: (preset
       {preset ? (
         <>
           <span className="hint">
-            Saved as a preset: <strong>{preset.name}</strong>
-            {preset.shared && " (shared with every seller)"}
+            {preset.shared ? "Demo room" : "Saved as a preset"}: <strong>{preset.name}</strong>
           </span>
           <button className="ghost small" disabled={busy} onClick={() => void remove()}>
-            Remove from presets
+            {preset.shared ? "Remove from the demo rooms" : "Remove from presets"}
           </button>
         </>
       ) : (

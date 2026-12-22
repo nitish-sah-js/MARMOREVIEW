@@ -46,7 +46,7 @@ def _window(name: str, default: float) -> float:
         return default
 
 
-def _rate_limit(key: str, limit: int, window: float) -> bool:
+def rate_limit(key: str, limit: int, window: float) -> bool:
     """Whether the key may try again (False: too many tries in the window)."""
     global _buckets
     now = time.time()
@@ -101,6 +101,12 @@ def _user_out(u: User) -> dict:
     }
 
 
+def guest_limit(user: auth.Caller, what: str, most: int) -> None:
+    """A guest may do this so many times a visit (429 after); a seller as often as they like."""
+    if auth.is_guest(user) and not rate_limit(f"{what}:{user.visit}", most, auth.GUEST_HOURS * 3600):
+        raise HTTPException(429, "that is all for this visit: scan the QR on the seller's screen again")
+
+
 @router.post("/api/auth/signup")
 def signup(request: Request, response: Response, body: SignupIn):
     """Create a seller account and sign in.
@@ -118,9 +124,9 @@ def signup(request: Request, response: Response, body: SignupIn):
     phone = re.sub(r"[\s\-().]", "", body.phone)
     if phone and not _PHONE_RE.match(phone):
         raise HTTPException(422, "the phone number needs its country code, like +91 9812345678")
-    if not _rate_limit(f"signup:{_client(request)}",
-                       _limit("MARBLE_SIGNUP_LIMIT", 10),
-                       _window("MARBLE_SIGNUP_WINDOW", 3600)):
+    if not rate_limit(f"signup:{_client(request)}",
+                      _limit("MARBLE_SIGNUP_LIMIT", 10),
+                      _window("MARBLE_SIGNUP_WINDOW", 3600)):
         raise HTTPException(429, "too many accounts from here; try later")
     with session() as s:
         if s.exec(select(User).where(User.email == email)).first() is not None:
@@ -147,9 +153,9 @@ def login(request: Request, response: Response, body: LoginIn):
     window = _window("MARBLE_LOGIN_WINDOW", 300)
     # two limits: one on the address (so one account cannot be hammered) and one
     # on the caller (so one caller cannot try a thousand accounts)
-    if not _rate_limit(f"login:{_client(request)}", _limit("MARBLE_LOGIN_LIMIT", 30), window):
+    if not rate_limit(f"login:{_client(request)}", _limit("MARBLE_LOGIN_LIMIT", 30), window):
         raise HTTPException(429, "too many attempts; wait a minute")
-    if not _rate_limit(f"login-account:{email}", _limit("MARBLE_LOGIN_ACCOUNT_LIMIT", 10), window):
+    if not rate_limit(f"login-account:{email}", _limit("MARBLE_LOGIN_ACCOUNT_LIMIT", 10), window):
         raise HTTPException(429, "too many attempts for this account; wait a minute")
     with session() as s:
         user = s.exec(select(User).where(User.email == email)).first()
@@ -170,13 +176,19 @@ def login(request: Request, response: Response, body: LoginIn):
 def logout(request: Request, response: Response):
     """Sign out: the session ends at once, not when the cookie expires."""
     auth.revoke_session(auth.bearer_token(request))
+    auth.revoke_session(request.cookies.get(auth.GUEST_COOKIE, ""))
     auth.clear_session_cookie(response)
     return {"ok": True}
 
 
 @router.get("/api/auth/me")
-def me(user: User = Depends(auth.require_user)):
-    """The signed-in account."""
+def me(user: auth.Caller = Depends(auth.require_caller)):
+    """The signed-in account. A guest gets the same shape: whose tiles it sees, and nothing
+    else of the seller (no email, no phone number)."""
+    if isinstance(user, auth.Guest):
+        return {"id": user.visit, "email": "", "role": user.role, "display_name": "",
+                "shop_name": user.shop_name, "phone": "", "phone_is_whatsapp": False,
+                "is_active": True, "created_at": None, "last_login_at": None}
     return _user_out(user)
 
 

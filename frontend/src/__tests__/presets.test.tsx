@@ -82,7 +82,7 @@ describe("starting from a preset", () => {
     show();
     expect(await screen.findByText("Or start from a saved room")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Kitchen with an island.*Your preset/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Showroom bathroom.*Shared by the admin/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Showroom bathroom.*Demo room/ })).toBeInTheDocument();
   });
 
   it("opens the one picked as a fresh upload would, without uploading anything", async () => {
@@ -161,11 +161,11 @@ describe("saving the open room as a preset", () => {
     expect(screen.queryByRole("button", { name: "Save as preset" })).not.toBeInTheDocument();
   });
 
-  it("names a room that is a preset already, and says when every seller has it", async () => {
+  it("names a room that is a demo room, and takes it off the demo rooms", async () => {
     show(aRoom("aaaaaaaaaaaaaaaa", { name: "Showroom bathroom", shared: true }));
     await openMenu(); // the room's tools are in its Menu
-    expect(await screen.findByText(/Saved as a preset/)).toHaveTextContent(
-      "Saved as a preset: Showroom bathroom (shared with every seller)");
-    expect(screen.getByRole("button", { name: "Remove from presets" })).toBeInTheDocument();
+    const group = await screen.findByRole("group", { name: "Preset" });
+    expect(group).toHaveTextContent("Demo room: Showroom bathroom");
+    expect(screen.getByRole("button", { name: "Remove from the demo rooms" })).toBeInTheDocument();
   });
 });

@@ -52,6 +52,26 @@
 @keyframes surface-light-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .surface-light { animation: none; } }
 
+/* the admin's model check (`components/LabelCheckView.tsx`): orange the label model, blue our scan */
+.label-check { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
+.label-check-light { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.label-check-light canvas { display: block; width: 100%; height: 100%; }
+.label-check-panel { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; font-size: 13px; overflow-x: auto; }
+.label-check-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-bottom: 6px; }
+.label-check-legend span { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.label-check .swatch, .label-check-panel .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 4px; }
+.label-check-panel .swatch.model { background: rgb(255, 160, 70); }
+.label-check-panel .swatch.ours { background: rgb(70, 160, 255); }
+.label-check-panel .swatch.both { background: repeating-linear-gradient(135deg, rgb(255, 160, 70) 0 3px, rgb(70, 160, 255) 3px 6px); }
+.label-check-panel table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.label-check-panel th, .label-check-panel td { padding: 4px 8px; text-align: right; white-space: nowrap; }
+.label-check-panel thead th { font-weight: 600; color: var(--muted); font-size: 12px; }
+.label-check-panel tbody th { text-align: left; }
+.label-check-panel tbody tr { cursor: pointer; border-top: 1px solid var(--line); }
+.label-check-panel tbody tr.on { background: rgba(70, 160, 255, 0.12); }
+.label-check-panel tbody tr.pinned th { text-decoration: underline; }
+.label-check-panel .hint { margin: 6px 0 0; }
+
 /* ---- under the photo: the tile laid, Reset, Grout ---- */
 .room-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 8px 8px 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
 .room-bar-tile { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -110,7 +130,7 @@
 .copy-link { display: grid; gap: 4px; }
 .copy-link .hint { margin: 0; min-height: 1.2em; }
 
-/* ---- the grout dialog ---- */
+/* ---- a dialog (components/Dialog.tsx), and the grout's ---- */
 .dialog-backdrop { position: fixed; inset: 0; z-index: 500; display: grid; place-items: center; padding: 16px; background: rgba(15, 12, 9, 0.55); }
 .dialog { width: min(480px, 100%); max-height: calc(100svh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35); }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; background: color-mix(in srgb, var(--text) 7%, var(--panel)); border-bottom: 1px solid var(--line); }

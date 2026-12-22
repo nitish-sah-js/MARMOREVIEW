@@ -18,7 +18,7 @@ from fastapi import HTTPException
 
 from . import gpu, room_files, scan_queue
 from .. import auth, storage, training
-from ..models import Room, User, session
+from ..models import Room, session
 from ..pipeline import depth, geometry, intrinsic, labels, objects, scan
 
 log = logging.getLogger("marble")
@@ -160,7 +160,7 @@ def find_room(room_id: str) -> Room:
     return room
 
 
-def own_room(room_id: str, user: User) -> Room:
+def own_room(room_id: str, user: auth.Caller) -> Room:
     """The room, if the caller may see it: whoever uploaded it, and the admin. Somebody
     else's answers 404 like a room that is not there, so an id cannot be probed."""
     room = find_room(room_id)
@@ -191,12 +191,12 @@ def ok_scan(room_id: str) -> scan.RoomScan:
 SURFACE_NAMES = {"floor": ("floor", "Floor"), "wall": ("wall", "Wall"), "countertop": ("counter", "Countertop")}
 
 
-def room_block(room: Room, user: User, room_scan: scan.RoomScan | None = None) -> dict:
+def room_block(room: Room, user: auth.Caller, room_scan: scan.RoomScan | None = None) -> dict:
     """A room as the API gives it to `user`: its photo, its size, its scan (the one
     given, else the stored one), what it is called when it is a preset, and whether it
     is the caller's own (`mine`: the admin opens every room, but only its owner keeps
     one as a preset)."""
-    preset = {"name": room.preset_name, "shared": room.preset == "shared"} if room.preset != "none" else None
+    preset = {"name": room.preset_name, "shared": room.preset != "seller"} if room.preset != "none" else None
     return {"id": room.id, "image_url": storage.url("rooms", room.image), "width": room.width,
-            "height": room.height, "preset": preset, "mine": room.owner_id == user.id,
+            "height": room.height, "preset": preset, "mine": room.owner_id == user.id and not auth.is_guest(user),
             "scan": scan.scan_block(room_scan if room_scan is not None else scan.load_scan(room.id))}

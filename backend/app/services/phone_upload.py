@@ -1,8 +1,8 @@
 """A room photo from the phone to the computer: the codes behind the QR on the first screen.
 
 The seller's computer asks for a code and shows it as a QR; the phone that scans it may
-send one photo to that computer, and nothing else: it has no session and sees nothing.
-The computer asks whether the photo is there, takes it and uploads it as a room itself.
+send one photo to that computer with it. (What the phone may look at is not the code's to
+say: opening the page starts a visit, `auth.Guest`, whose id the link keeps.) The computer asks whether the photo is there, takes it and uploads it as a room itself.
 
 A code is a long random secret, works once and ends by itself. Codes and photos are kept
 in this process's memory (one server process, like the line for the GPU): a restart
@@ -28,6 +28,7 @@ class Link:
     owner_id: str
     expires: float
     opened: bool = False
+    visit: str = ""  # the phone's visit (a session's id, not its token)
     photo: bytes | None = None
     media_type: str = ""
 
@@ -93,8 +94,16 @@ def usable(code: str) -> bool:
         return _by_code(code) is not None
 
 
-def opened(code: str) -> bool:
-    """The phone is on the page: the first time, the code gets its whole time again."""
+def visit_of(code: str) -> tuple[str, str] | None:
+    """Whose QR this code is, and the visit it started ("": none yet). None: it ended."""
+    with _lock:
+        link = _by_code(code)
+        return None if link is None else (link.owner_id, link.visit)
+
+
+def opened(code: str, visit: str = "") -> bool:
+    """The phone is on the page, on this visit: the first time, the code gets its whole
+    time again."""
     with _lock:
         link = _by_code(code)
         if link is None:
@@ -102,6 +111,7 @@ def opened(code: str) -> bool:
         if not link.opened:
             link.opened = True
             link.expires = _now() + LIFETIME_S
+        link.visit = visit or link.visit
         return True
 
 

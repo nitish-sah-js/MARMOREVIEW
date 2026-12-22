@@ -1,6 +1,7 @@
 /**
  * The first screen once signed in: what it says (and no longer says), the top bar, and the two
- * ways a room is started from it (the seller's photo, a demo room), each by the usual upload.
+ * ways a room is started from it: the seller's photo, by the usual upload, and one of the admin's
+ * demo rooms, opened as a copy with nothing uploaded or scanned.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,12 +28,24 @@ const tile = {
 const reply = (data: unknown, status = 200) =>
   ({ ok: status < 400, status, statusText: "x", json: async () => data, blob: async () => new Blob(["x"], { type: "image/jpeg" }) }) as unknown as Response;
 
+const demo = (id: string, name: string, category: string, shared = true) => ({
+  id: id.repeat(16), name, category, shared, image_url: `/files/rooms/${id}.jpg`, width: 800, height: 600,
+});
+const copy = {
+  id: "eeeeeeeeeeeeeeee", image_url: "/files/rooms/copy.jpg", width: 800, height: 600, preset: null, mine: true,
+  scan: { status: "ok", surfaces: [{ id: "wall-1", kind: "wall", label: "Wall 1", splits: [], parts: {} }] },
+};
+
+let presets: ReturnType<typeof demo>[] = [];
+let role = "seller";
 let products: (typeof tile)[] = [];
 let uploads: string[] = [];
 let asked: string[] = [];
 
 beforeEach(() => {
   products = [tile];
+  role = "seller";
+  presets = [demo("a", "Sunny kitchen", "Kitchen"), demo("b", "Grey bath", "Bathroom"), demo("c", "My own room", "", false)];
   uploads = [];
   asked = [];
   window.location.hash = "";
@@ -43,8 +56,10 @@ beforeEach(() => {
     vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input);
       asked.push(url);
-      if (url.startsWith("https://images.pexels.com/")) return reply({});
-      if (url === "/api/auth/me") return reply(seller);
+      if (url === "/api/auth/me") return reply({ ...seller, role });
+      if (url === "/api/presets") return reply(presets);
+      if (url.endsWith("/open")) return reply(copy);
+      if (url === `/api/rooms/${copy.id}`) return reply(copy);
       if (url === "/api/auth/logout") return reply({ ok: true });
       if (url === "/api/marbles") return reply(products);
       if (url === "/api/rooms" && init?.method === "POST") {
@@ -137,20 +152,42 @@ describe("the first screen", () => {
     expect(uploads).toEqual([]);
   });
 
-  it("starts a room from a demo room: its photo is fetched and uploaded like the seller's own", async () => {
+  it("opens a demo room as a copy: nothing is uploaded, and a wall tile is laid on a room of walls", async () => {
     await signedInHome();
-    await userEvent.click(screen.getAllByRole("button", { name: /Use this room/ })[0]);
-    await waitFor(() => expect(uploads).toHaveLength(1));
-    expect(asked.some((u) => u.startsWith("https://images.pexels.com/"))).toBe(true);
+    await userEvent.click(await screen.findByRole("button", { name: /Sunny kitchen/ }));
+    await waitFor(() => expect(screen.getByAltText("Your room")).toHaveAttribute("src", copy.image_url));
+    expect(asked).toContain(`/api/presets/${"a".repeat(16)}/open`);
+    expect(uploads).toEqual([]);
+    expect(window.location.hash).toContain(`#room=${copy.id}&kind=wall`);
   });
 
-  it("shows the demo rooms of the chosen kind of room", async () => {
+  it("shows the admin's rooms by kind of room, with how many there are, and not the seller's own", async () => {
     await signedInHome();
-    const kinds = within(screen.getByRole("tablist", { name: "Room types" }));
+    const kinds = within(await screen.findByRole("tablist", { name: "Room types" }));
+    expect(kinds.getAllByRole("tab").map((t) => t.textContent)).toEqual(["All2", "Kitchen1", "Bathroom1"]);
+    expect(screen.queryByText("My own room")).toBeNull();
     await userEvent.click(kinds.getByRole("tab", { name: /Kitchen/ }));
-    expect(kinds.getByRole("tab", { name: /Kitchen/ })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Kitchen — Demo 01")).toBeInTheDocument();
-    expect(screen.queryByText("Living Room — Demo 01")).toBeNull();
+    expect(screen.getByRole("button", { name: /Sunny kitchen/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Grey bath/ })).toBeNull();
+  });
+
+  it("opens no demo room while there is no tile to lay on it", async () => {
+    products = [];
+    await signedInHome();
+    await userEvent.click(await screen.findByRole("button", { name: /Sunny kitchen/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Add a tile to your catalogue first");
+    expect(asked.some((u) => u.endsWith("/open"))).toBe(false);
+  });
+
+  it("says so when no demo room was given yet, and sends the admin to where they are made", async () => {
+    presets = [];
+    const { unmount } = await signedInHome();
+    expect(screen.getByText(/will appear here as soon as they are shared with you/)).toBeInTheDocument();
+    unmount();
+    role = "admin";
+    await signedInHome();
+    const demos = within(screen.getByRole("main")).getByRole("link", { name: "Demo rooms" });
+    expect(demos).toHaveAttribute("href", "#demo-rooms");
   });
 
   it("goes to the tiles from the second step, and back to the first screen by the logo", async () => {

@@ -5,7 +5,8 @@ import { BackIcon, DownloadIcon, EditIcon, MenuIcon, RoomIcon, SplitIcon } from 
 interface Props {
   onBack: () => void;
   onChangeRoom: () => void;
-  edit: { onClick: () => void; disabled: boolean; expanded?: boolean };
+  /** none on a guest's phone: correcting the room is the seller's */
+  edit?: { onClick: () => void; disabled: boolean; expanded?: boolean };
   split: { onClick: () => void; disabled: boolean; active: boolean; title: string };
   /** the finished picture, once there is one */
   download: string | null;
@@ -35,11 +36,13 @@ export function RoomToolbar({ onBack, onChangeRoom, edit, split, download, menu 
       <button type="button" className="tb-btn icon-only" aria-label="Back to products" onClick={onBack}>
         <BackIcon />
       </button>
-      <button type="button" className="tb-btn" disabled={edit.disabled} aria-expanded={edit.expanded} onClick={edit.onClick}
-        title="Fix a surface: redraw it, add a missing one or remove one">
-        <EditIcon />
-        Edit
-      </button>
+      {edit && (
+        <button type="button" className="tb-btn" disabled={edit.disabled} aria-expanded={edit.expanded} onClick={edit.onClick}
+          title="Fix a surface: redraw it, add a missing one or remove one">
+          <EditIcon />
+          Edit
+        </button>
+      )}
       <button type="button" className="tb-btn" disabled={split.disabled} aria-pressed={split.active} title={split.title}
         onClick={split.onClick}>
         <SplitIcon />

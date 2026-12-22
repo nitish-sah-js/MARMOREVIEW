@@ -61,10 +61,11 @@ backend/app/api/tilescan.py             the tile scan: where the tile is in a se
 backend/app/api/rooms.py                a room: upload, scan, its surfaces and splits
 backend/app/api/editor.py               the manual editor: segment, loops, the edge, its preview
 backend/app/api/compose.py              the room view: every chosen surface drawn with its tile
-backend/app/api/presets.py              preset rooms: a seller's own, the admin's shared ones, a copy to start from
-backend/app/api/admin_rooms.py          the admin's rooms and the real-room benchmark
+backend/app/api/presets.py              preset rooms: a seller's own, the admin's demo rooms and who has them, a copy to start from
+backend/app/api/admin_rooms.py          the admin's rooms, the real-room benchmark, the model check
 backend/app/api/files.py                /files (who may have a file) and the health check
 backend/app/api/workers.py              what the GPU workers ask (a key, not a session)
+backend/app/api/phone_upload.py         the QR's link: the phone's one photo, its visit, the computer's poll for it
 backend/app/services/scanning.py        the upload's models; finding a room and its scan again
 backend/app/services/geometry_cache.py  the depth points, the floor, the walls' frame, cached
 backend/app/services/scaling.py         the room's one scale
@@ -73,6 +74,7 @@ backend/app/services/presets.py         a preset: who may start from it, and the
 backend/app/services/room_record.py     what is kept of a room for the admin: the tiles laid, the last picture
 backend/app/services/scan_queue.py      the line for the GPU: one room scanned at a time
 backend/app/services/phone_upload.py    the QR's codes, and the photo on its way from the phone
+backend/app/services/label_check.py     the model check: the label model's floor / wall / countertop against ours
 backend/app/services/gpu.py             where the models run: here or on the workers; checks what a worker sends
 backend/app/services/job_board.py       the jobs waiting for a worker, and who is at which
 backend/app/services/wire.py            how a job and its answer travel: one zip
@@ -241,9 +243,7 @@ process loads its own copy of the four models, and one copy already fills the 6 
 
 - `README.md`: setup with the ML extras, how the scan and the render work, the API table
   and every `MARBLE_*` setting (both checked by `test_readme.py`), the known limits.
-- `CLAUDE.md`: the conventions that must not break, every module of `pipeline/` in
-  detail, the testing notes and the gotchas.
+- `CLAUDE.md`: the conventions that must not break, every `pipeline/` module in detail, the tests, the gotchas.
 - `docs/acceptance-countertop.md`, `docs/acceptance-edges.md`, `docs/e1-sharpness.md`:
   what was measured on real rooms.
-- `docs/superpowers/plans/`: the plans, with what was decided and why.
-- `docs/superpowers/specs/2026-12-15-database-design.md`: the database's design.
+- `docs/superpowers/plans/`: the plans, with what was decided and why; `specs/2026-12-15-database-design.md`: the database's design.

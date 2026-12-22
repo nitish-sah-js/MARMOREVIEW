@@ -106,21 +106,35 @@ export interface Room {
   image_url: string;
   width: number;
   height: number;
-  /** What the room is called when it is kept as a preset (and whether every seller has it). */
+  /** What the room is called when it is kept as a preset (and whether it is a demo room). */
   preset?: { name: string; shared: boolean } | null;
   /** Whether the room is the signed-in person's own (the admin has every room open). */
   mine?: boolean;
   scan: Scan;
 }
 
-/** A room to start from: the caller's own preset, or one the admin shares. */
+/** A room to start from: the caller's own preset, or one of the admin's demo rooms. */
 export interface Preset {
   id: string;
   name: string;
+  /** a demo room's kind of room ("Kitchen"); "" when not said */
+  category?: string;
+  /** one of the admin's, not the caller's own */
   shared: boolean;
   image_url: string;
   width: number;
   height: number;
+}
+
+/** A demo room as the admin sees it. */
+export interface DemoRoom extends Preset {
+  category: string;
+  /** every seller has it; else the ones in `sellers` */
+  everyone: boolean;
+  sellers: string[];
+  scan_status: string;
+  surfaces: number;
+  hand_surfaces: number;
 }
 
 export interface EdgeSettings {
@@ -211,7 +225,8 @@ export interface RenderParams {
 export interface User {
   id: string;
   email: string;
-  role: "admin" | "seller";
+  /** `guest`: a phone that scanned a seller's QR (it sees their tiles, not the account) */
+  role: "admin" | "seller" | "guest";
   display_name: string;
   shop_name: string;
   /** "+" and the digits, country code first; "" when not given */
@@ -234,6 +249,44 @@ export interface BenchmarkStatus {
   changed_since: boolean;
 }
 
+/** One kind's numbers in the model check, at the photo's full size (`services/label_check.py`). */
+export interface LabelCheckKind {
+  model_px: number;
+  ours_px: number;
+  both_px: number;
+  model_only_px: number;
+  ours_only_px: number;
+  model_pct: number;
+  ours_pct: number;
+  both_pct: number;
+  model_only_pct: number;
+  ours_only_pct: number;
+  /** of what the model called this kind, the share we tile */
+  kept: number | null;
+  /** of what we tile as this kind, the share the model called it */
+  agreed: number | null;
+  iou: number | null;
+}
+
+/** The model check (the admin's): the label model's floor, wall and countertop against ours. */
+export interface LabelCheck {
+  /** "model": the label model's own output; "scan-labels": an older scan kept only its own relabelled labels */
+  source: "model" | "scan-labels";
+  scan_version: number;
+  /** the size of the three pictures below */
+  width: number;
+  height: number;
+  photo_px: number;
+  kinds: Record<"floor" | "wall" | "countertop", LabelCheckKind>;
+  /** grey PNGs (data URLs): the model's code per pixel; ours (0 none, 1 floor, 2 wall, 3 countertop); the model's class id */
+  codes_png: string;
+  ours_png: string;
+  classes_png: string | null;
+  class_names: string[] | null;
+  /** code -> its name ("5" -> "object") */
+  code_names: Record<string, string>;
+}
+
 /** A room, as the admin's list shows it. */
 export interface AdminRoom {
   id: string;
@@ -252,7 +305,8 @@ export interface AdminRoom {
   owner_id: string;
   /** Whose it is: the shop's name, the person's, or their email. */
   seller: string;
-  preset: "none" | "seller" | "shared";
+  /** `shared` / `given`: a demo room (every seller's / some sellers') */
+  preset: "none" | "seller" | "shared" | "given";
   preset_name: string;
   /** What was laid on it, oldest first. */
   tiles: { surface: Kind; name: string }[];

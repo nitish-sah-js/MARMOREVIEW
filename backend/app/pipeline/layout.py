@@ -38,6 +38,8 @@ RANSAC_ITERS = 300
 RANSAC_SAMPLE = 4000
 
 MAX_WALLS = 4
+WALL_MIN_BAND_MM = 40.0  # a wall's band is never narrower than this (`_with_min_band`)
+WALL_MIN_BAND_CAP = 0.5  # ... as a share of its distance: a plane through the camera has no 40 mm
 MIN_WALL_POINTS = 200
 MIN_WALL_FRACTION = 0.05
 WALL_TO_FLOOR_DEG = 10.0  # walls: normal within 10° of perpendicular to the floor normal
@@ -483,8 +485,20 @@ def _fit_walls(pts: np.ndarray, floor_n, band, rng) -> list[_Fit]:
     if config.late_wall_cap_enabled():
         # MAX_WALLS is counted in drop_furniture_walls, among the walls it leaves: counted
         # here, a plane dropped there as furniture had taken a real wall's place.
-        return [f for f, _ in found]
-    return [f for f, _ in found[:MAX_WALLS]]
+        return _with_min_band([f for f, _ in found])
+    return _with_min_band([f for f, _ in found[:MAX_WALLS]])
+
+
+def _with_min_band(fits: list[_Fit]) -> list[_Fit]:
+    """Each wall with a band of at least `WALL_MIN_BAND_MM` (`MARBLE_WALL_MIN_BAND`). The band is a
+    share of the plane's distance, so for a wall the camera stands beside it is a few mm and the
+    wall's own points, a few mm off a plane fitted through a bent depth map, fall outside it. The
+    planes are not refitted: only how far from them a point still belongs to them."""
+    if not config.wall_min_band_enabled():
+        return fits
+    return [_Fit(f.normal, f.distance,
+                 max(f.band, min(WALL_MIN_BAND_MM / max(f.distance, 1e-6), WALL_MIN_BAND_CAP)))
+            for f in fits]
 
 
 def _heights(pts: np.ndarray, floor: _Fit) -> np.ndarray:

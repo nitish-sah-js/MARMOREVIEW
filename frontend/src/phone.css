@@ -11,7 +11,9 @@ main.phone-page {
 .phone-card p { margin: 10px 0 0; font-size: 17px; line-height: 1.45; color: #57534e; }
 .phone-card .phone-error { color: #b42318; }
 .phone-button {
-  display: flex; align-items: center; justify-content: center; min-height: 56px; margin-top: 24px;
+  box-sizing: border-box; width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: 56px; margin: 24px 0 0; padding: 0 18px; border: 0; font-family: inherit;
   font-size: 18px; font-weight: 600; color: #fff; background: var(--brand-primary); border-radius: 14px; cursor: pointer;
 }
+.phone-card .spinner { display: inline-block; vertical-align: -2px; margin-right: 4px; }
 .phone-button.second { margin-top: 12px; color: var(--brand-primary); background: #fff; border: 1px solid #e8e2d9; }

@@ -17,6 +17,7 @@ from sqlmodel import select
 
 from .. import auth, storage
 from ..models import Marble, Room, session
+from ..services import presets
 
 router = APIRouter()
 
@@ -45,8 +46,8 @@ def _may_have(user, kind: str, name: str) -> bool:
             return auth.is_admin(user)  # nothing a page asks for
     if room is None:  # a file of no room (left from before the rooms had owners)
         return auth.is_admin(user)
-    # the photo of a preset the admin shares is what every seller picks it by
-    return auth.can_see_room(user, room) or (kind == "rooms" and room.preset == "shared" and user is not None)
+    # the photo of a demo room is what the sellers who have it pick it by
+    return auth.can_see_room(user, room) or (kind == "rooms" and user is not None and presets.may_use(user, room))
 
 
 @router.get("/files/{kind}/{name:path}")
@@ -56,7 +57,7 @@ def get_file(kind: str, name: str, request: Request):
     path = (root / kind / name).resolve()
     # 404, not 403: the answer must not confirm that the file is there.
     if (not path.is_relative_to(root) or kind in _GONE
-            or not _may_have(auth.current_user(request), kind, name)):
+            or not _may_have(auth.current_caller(request), kind, name)):
         raise HTTPException(404, "not found")
     if not path.is_file():
         try:

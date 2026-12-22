@@ -18,6 +18,7 @@ const start: Shell = initialShell("");
 describe("pageOf", () => {
   it("reads the page from the address", () => {
     expect(pageOf("#admin")).toBe("admin");
+    expect(pageOf("#demo-rooms")).toBe("demo-rooms");
     expect(pageOf("#seller")).toBe("seller");
     expect(pageOf("#login")).toBe("login");
     expect(pageOf("#signup")).toBe("login");
@@ -54,6 +55,14 @@ describe("the app's state", () => {
     const back = shellReducer(picked, { type: "browse" });
     expect(back.browsing).toBe(true);
     expect(back.picked).toEqual(picked.picked);
+  });
+
+  it("forgets a photo started before when a room is opened: the new room view would upload it again", () => {
+    const file = new File(["x"], "room.jpg");
+    const started = shellReducer(start, { type: "startRoom", file, product: tile, kind: "floor", visit: "v1" });
+    expect(started.start).toMatchObject({ n: 1, visit: "v1" });
+    const opened = shellReducer(started, { type: "restore", room: room("r1"), layers: [], product: tile, kind: "floor" });
+    expect(opened.start).toBeNull();
   });
 
   it("gives every restored room a new number, so a second link opens a second room view", () => {

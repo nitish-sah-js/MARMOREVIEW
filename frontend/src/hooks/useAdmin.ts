@@ -87,9 +87,9 @@ export function useAdmin(props: { onRoomDeleted?: (id: string) => void; onChange
     }
   }
 
-  /** Make a room a preset every seller has. It is a copy: the room stays its seller's. */
+  /** Make a room a demo room every seller has. It is a copy: the room stays its seller's. */
   async function sharePreset(r: AdminRoom) {
-    const name = window.prompt("A name for this preset (every seller will see it):")?.trim();
+    const name = window.prompt("A name for this demo room (every seller will see it):")?.trim();
     if (!name) return;
     setBusy(true);
     setError(null);

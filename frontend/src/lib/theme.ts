@@ -1,16 +1,8 @@
-/** The two looks of the app. */
+/** The two looks of the app. It opens in the light one until a person chooses. */
 export type Theme = "light" | "dark";
-/** What a person chose: a look, or the system's (nothing chosen yet). */
-export type ThemeChoice = Theme | "system";
 
 export const THEME_KEY = "mv.theme";
 
-export const isThemeChoice = (v: unknown): v is ThemeChoice => v === "light" || v === "dark" || v === "system";
-
-/** The look in force: the one chosen, else the system's. */
-export function resolveTheme(choice: ThemeChoice, systemDark: boolean): Theme {
-  if (choice === "light" || choice === "dark") return choice;
-  return systemDark ? "dark" : "light";
-}
+export const isTheme = (v: unknown): v is Theme => v === "light" || v === "dark";
 
 export const otherTheme = (theme: Theme): Theme => (theme === "dark" ? "light" : "dark");

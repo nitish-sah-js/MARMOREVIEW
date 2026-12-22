@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import type { Room } from "../api";
 import { AdjustPanel } from "../components/AdjustPanel";
 import { BenchmarkButton } from "../components/BenchmarkButton";
 import { BeforeAfter } from "../components/BeforeAfter";
@@ -16,9 +17,11 @@ import { RoomToolbar } from "../components/RoomToolbar";
 import { SplitEditor } from "../components/SplitEditor";
 import { SplitPanel } from "../components/SplitPanel";
 import { SurfaceChips } from "../components/SurfaceChips";
+import { LabelCheckPanel, LabelCheckPhoto, useCheckPointer } from "../components/LabelCheckView";
 import { SurfaceHover } from "../components/SurfaceHover";
 import { SECTIONS, TilePanel } from "../components/TilePanel";
 import { useFullscreen } from "../hooks/useFullscreen";
+import { useLabelCheck } from "../hooks/useLabelCheck";
 import { useStored } from "../hooks/useStored";
 import { useSurfaceMap } from "../hooks/useSurfaceMap";
 import { useRoomView, type Props as ViewProps, TEXT } from "../hooks/useRoomView";
@@ -39,11 +42,18 @@ interface Props extends ViewProps {
 export function RoomView(props: Props) {
   const { initial, onFix, onBack, onChangeRoom } = props;
   const v = useRoomView(props);
+  const guest = v.user?.role === "guest"; // a phone that scanned the QR: it lays tiles, the seller corrects rooms
   const { active, kind, room, result, scanOk, splitting, splitTarget, photoBusy, composing, composeError, status } = v;
   const [grouting, setGrouting] = useState(false);
   // which wall is which: the surface under the mouse, or the one whose button is, lit on the photo
   const surfaceMap = useSurfaceMap(room, v.maskVersion, scanOk && !splitting);
   const [pointed, setPointed] = useState<string | null>(null);
+  // the admin's model check: the label model's floor / wall / countertop against what the scan tiles
+  const [checking, setChecking] = useState(false);
+  const canCheck = v.user?.role === "admin" && !!room && scanOk;
+  const modelCheck = useLabelCheck(room?.id ?? null, v.maskVersion, checking && canCheck);
+  const checkPointer = useCheckPointer(modelCheck);
+  const showCheck = checking && canCheck && !splitting;
   const { full, toggle: toggleFull } = useFullscreen(v.stageRef);
   // what each person likes kept between visits: list or grid, and the tiles used last
   const who = v.user?.id ?? "";
@@ -123,6 +133,13 @@ export function RoomView(props: Props) {
         ? "A box's sides cannot be split into parts"
         : `Pick one ${noun} first`;
 
+  const selectByHand = (inRoom: Room) =>
+    !guest && (
+      <button className="small" onClick={() => onFix(inRoom, undefined, kind)}>
+        Select it by hand
+      </button>
+    );
+
   // What the Menu holds: the laying options, the room's own tools, and what is left of the old panel.
   const menu = (
     <>
@@ -148,12 +165,17 @@ export function RoomView(props: Props) {
           <PhotoInput capture="environment" disabled={photoBusy} onFile={v.onPhoto} />
           Take a photo
         </label>
-        {room && <CopyLinkButton />}
+        {room && !guest && <CopyLinkButton />}
         {/* only a room's owner keeps it as a preset (the admin has every room open) */}
         {room && room.mine !== false && !photoBusy && <PresetButton room={room} onChange={v.setRoomPreset} />}
         <PresetPicker collapsed disabled={photoBusy} watch={room?.preset?.name ?? ""} onOpen={v.openRoom} />
         {/* The admin marks a fully corrected room as ground truth (the benchmark). */}
         {v.user?.role === "admin" && room && !photoBusy && <BenchmarkButton roomId={room.id} scan={room.scan} />}
+        {canCheck && (
+          <button type="button" className="ghost small" aria-pressed={checking} onClick={() => setChecking((c) => !c)}>
+            {checking ? "Hide the model check" : "Model check: the label model against our scan"}
+          </button>
+        )}
       </div>
     </>
   );
@@ -164,7 +186,7 @@ export function RoomView(props: Props) {
         <RoomToolbar
           onBack={onBack}
           onChangeRoom={onChangeRoom}
-          edit={{
+          edit={guest ? undefined : {
             disabled: !room,
             expanded: v.mustChooseFix ? v.choosingFix : undefined,
             onClick: () => {
@@ -237,6 +259,14 @@ export function RoomView(props: Props) {
               onPick={(key) => v.setSelectedPart(key)}
               onParts={v.onParts}
             />
+          ) : showCheck ? (
+            <LabelCheckPhoto state={modelCheck} pointer={checkPointer}>
+              {room && result ? (
+                <BeforeAfter before={v.stagePhoto ?? room.image_url} after={result} />
+              ) : (
+                <img className="stage-photo" src={v.stagePhoto ?? undefined} alt="Your room" />
+              )}
+            </LabelCheckPhoto>
           ) : (
             <SurfaceHover map={surfaceMap} pointed={pointed === "all" ? v.targets.map((t) => t.id) : pointed ? [pointed] : null}>
               {room && result ? (
@@ -276,6 +306,8 @@ export function RoomView(props: Props) {
           </label>
         </div>
 
+        {showCheck && <LabelCheckPanel state={modelCheck} pointer={checkPointer} />}
+
         <RoomBar
           section={selected?.label ?? section}
           tile={active?.product}
@@ -288,22 +320,19 @@ export function RoomView(props: Props) {
         {room && !scanOk && (
           <div className="notice">
             <span>Automatic placement isn't available right now.</span>
-            <button className="small" onClick={() => onFix(room, undefined, kind)}>
-              Select it by hand
-            </button>
+            {selectByHand(room)}
           </div>
         )}
         {room && scanOk && v.kindSurfaces.length === 0 && (
           <div className="notice">
             <span>We couldn't find a {noun} in this photo.</span>
-            <button className="small" onClick={() => onFix(room, undefined, kind)}>
-              Select it by hand
-            </button>
+            {selectByHand(room)}
           </div>
         )}
         {room && scanOk && active && (
           <p className="hint">
-            The tile size is estimated from the photo. Edit a surface to measure an edge you know and get the exact size.
+            The tile size is estimated from the photo.
+            {!guest && " Edit a surface to measure an edge you know and get the exact size."}
           </p>
         )}
         {v.error && !photoBusy && (

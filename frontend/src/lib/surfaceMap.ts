@@ -45,6 +45,20 @@ export function piecesOf(surfaces: ScanSurface[]): Piece[] {
   }));
 }
 
+/** A surface's value in the server's map: its place in the scan's list + 1, times this (the server's `drawing.MAP_STEP`). */
+export const MAP_STEP = 8;
+
+/** The server's map of the room as it is drawn (`GET /api/rooms/{id}/surface-map`: per pixel the surface seen
+ *  there, 0 for none) as one mask per surface, for `buildSurfaceMap`. `ids`: the scan's surfaces, in the scan's order. */
+export function masksOfSeen(seen: Uint8Array, ids: string[]): Map<string, Uint8Array> {
+  const masks = ids.map(() => new Uint8Array(seen.length));
+  for (let i = 0; i < seen.length; i++) {
+    const k = Math.round(seen[i] / MAP_STEP) - 1;
+    if (k >= 0 && k < ids.length) masks[k][i] = 255;
+  }
+  return new Map(ids.map((id, k) => [id, masks[k]] as const));
+}
+
 /** `masks`: per surface id how much of each pixel it covers (0-255), `width` x `height`. A surface
  *  without one is left out. */
 export function buildSurfaceMap(pieces: Piece[], masks: Map<string, Uint8Array>, width: number, height: number): SurfaceMap {

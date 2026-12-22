@@ -1,31 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 
-import { isThemeChoice, otherTheme, resolveTheme, type Theme, type ThemeChoice, THEME_KEY } from "../lib/theme";
+import { isTheme, otherTheme, type Theme, THEME_KEY } from "../lib/theme";
 import { useStored } from "./useStored";
 
-const query = () => (typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null);
-
-/** The look of the app: light or dark. A choice made with `toggle` is kept in the browser (on this device,
- *  not per person: it is the screen's); with none the system's look is followed, also when it changes.
+/** The look of the app: light, or dark once a person chose it with `toggle` (kept in the browser: on this
+ *  device, not per person, it is the screen's). The system's own look is not followed.
  *  The look is written on <html data-theme>, which every colour in the CSS reads. */
 export function useTheme(): { theme: Theme; toggle: () => void } {
-  const [choice, setChoice] = useStored<ThemeChoice>(THEME_KEY, "system", isThemeChoice);
-  const [systemDark, setSystemDark] = useState(() => query()?.matches ?? false);
+  const [theme, setTheme] = useStored<Theme>(THEME_KEY, "light", isTheme);
 
-  useEffect(() => {
-    const q = query();
-    if (!q) return;
-    const on = () => setSystemDark(q.matches);
-    on();
-    q.addEventListener("change", on);
-    return () => q.removeEventListener("change", on);
-  }, []);
-
-  const theme = resolveTheme(choice, systemDark);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  const toggle = useCallback(() => setChoice(otherTheme(theme)), [setChoice, theme]);
+  const toggle = useCallback(() => setTheme(otherTheme(theme)), [setTheme, theme]);
   return { theme, toggle };
 }

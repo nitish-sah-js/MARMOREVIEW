@@ -94,8 +94,8 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
         <p className="hint">
           Every room, newest first: whose it is and what was laid on it. Open one, check that every surface is
           right, and press <em>This room is correct</em> to save it to the benchmark (
-          {rooms?.benchmark_rooms ?? 0} saved so far). <em>Make this a preset</em> gives every seller a copy to
-          start from.
+          {rooms?.benchmark_rooms ?? 0} saved so far). <em>Make this a demo room</em> gives every seller a
+          copy to start from; who has which is set in <a href="#demo-rooms">Demo rooms</a>.
         </p>
         {roomsError && (
           <p className="error">
@@ -116,7 +116,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
                   {r.tiles.length > 0 && <span>{tilesLine(r.tiles)}</span>}
                   {r.preset !== "none" && (
                     <span className="hint">
-                      {r.preset === "shared" ? "Preset for every seller" : "The seller's own preset"}: {r.preset_name}
+                      {r.preset === "seller" ? "The seller's own preset" : "Demo room"}: {r.preset_name}
                     </span>
                   )}
                   <span>
@@ -141,7 +141,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
                     </a>
                   )}
                   <button className="ghost small" disabled={busy} onClick={() => void sharePreset(r)}>
-                    Make this a preset
+                    Make this a demo room
                   </button>
                 </div>
               </figure>

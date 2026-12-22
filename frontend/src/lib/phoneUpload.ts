@@ -10,6 +10,8 @@ import { SERVER_READS, shrinkForUpload } from "./image";
 export const PHONE_ASK_MS = 2000;
 /** How long the computer waits before it asks for a code again when it could not get one. */
 export const PHONE_RETRY_MS = 10_000;
+/** How long the phone waits for its room before it offers the tiles meanwhile. */
+export const PHONE_SLOW_MS = 90_000;
 /** The largest photo the server takes (`phone_upload.MAX_PHOTO_BYTES`). */
 export const PHONE_MAX_BYTES = 25 * 1024 * 1024;
 

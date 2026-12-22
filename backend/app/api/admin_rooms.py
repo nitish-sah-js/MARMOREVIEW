@@ -15,7 +15,7 @@ from sqlmodel import func, select
 from .. import auth, benchmark, storage
 from ..models import Marble, Room, session, TileUse, User
 from ..pipeline import scan
-from ..services import geometry_cache, room_files, room_record, scanning
+from ..services import drawing, geometry_cache, label_check, room_files, room_record, scanning
 
 log = logging.getLogger("marble")
 router = APIRouter()
@@ -58,6 +58,21 @@ def admin_rooms(limit: int = 50, offset: int = 0, admin: User = Depends(auth.req
             "changed_since": benchmark.changed_since(room.id, meta),
         })
     return {"rooms": out, "total": total, "benchmark_rooms": benchmark.count()}
+
+
+@router.get("/api/admin/rooms/{room_id}/label-check")
+def label_check_room(room_id: str, admin: User = Depends(auth.require_admin)):
+    """The model check: what the label model called floor, wall and countertop against what
+    the scan tiles as each (`services/label_check.py`). 409 without a scan."""
+    room = scanning.find_room(room_id)
+    room_scan = scanning.ok_scan(room_id)
+    photo = storage.load_image("rooms", room.image)
+    geo = geometry_cache.room_geometry(room_id)
+    _, wall_planes = geometry_cache.wall_frames(room_id, room_scan, geo, photo)
+    try:
+        return label_check.check(room_scan, photo, drawing.photo_lines(room.image), wall_planes, geo)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
 
 
 @router.delete("/api/admin/rooms/{room_id}")

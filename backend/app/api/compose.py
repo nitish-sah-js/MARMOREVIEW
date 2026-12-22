@@ -8,11 +8,11 @@ from __future__ import annotations
 import logging
 import time
 
+import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from .. import auth, schemas, storage
-from ..models import User
 from ..pipeline import band, config, countertop, intrinsic, roomscale, skirting
 from ..pipeline.render import render_surface
 from ..products import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, PRODUCT_SURFACE,
@@ -24,7 +24,7 @@ router = APIRouter()
 
 
 @router.post("/api/rooms/{room_id}/compose")
-def compose(room_id: str, body: schemas.ComposeIn, user: User = Depends(auth.require_user)):
+def compose(room_id: str, body: schemas.ComposeIn, user: auth.Caller = Depends(auth.require_caller)):
     """Render several scanned surfaces (each layer: one product and look) into one image.
     It is the room's finished picture from now on, and the tiles on it are on record."""
     out, mode, laid = draw(room_id, body, user)
@@ -35,7 +35,22 @@ def compose(room_id: str, body: schemas.ComposeIn, user: User = Depends(auth.req
     return {"image_url": storage.url("renders", name), "skirting": mode}
 
 
-def draw(room_id: str, body: schemas.ComposeIn, user: User) -> tuple[np.ndarray, str, dict[tuple[str, str], str]]:
+@router.get("/api/rooms/{room_id}/surface-map")
+def surface_map(room_id: str, user: auth.Caller = Depends(auth.require_caller)) -> Response:
+    """Which surface of the room is seen where, as the room view draws it with every surface
+    laid: a grey PNG (`drawing.surface_map`: the value is the surface's place in the scan's
+    list + 1, times `drawing.MAP_STEP`). The browser lights up the surface under the mouse
+    with it."""
+    room = scanning.own_room(room_id, user)
+    room_scan = scanning.ok_scan(room_id)
+    photo = storage.load_image("rooms", room.image)
+    geo = geometry_cache.room_geometry(room_id)
+    _, wall_planes = geometry_cache.wall_frames(room_id, room_scan, geo, photo)
+    seen = drawing.surface_map(room_scan, photo, drawing.photo_lines(room.image), wall_planes, geo)
+    return Response(cv2.imencode(".png", seen)[1].tobytes(), media_type="image/png")
+
+
+def draw(room_id: str, body: schemas.ComposeIn, user: auth.Caller) -> tuple[np.ndarray, str, dict[tuple[str, str], str]]:
     """The room with its layers drawn: the image, what the skirting did (`on` / `off` /
     `none`) and the tiles laid, as (surface, product id) -> product name. Nothing is
     written: the scripts that only look call this."""

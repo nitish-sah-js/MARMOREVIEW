@@ -322,6 +322,61 @@ The modules, from the endpoints down to `pipeline/`:
   (`clad.reason`). Where one face only hides another (a box before a ledge: no planes meet, the
   boundary was the depth grid's own ragged line) the front face's edge is redrawn straight on the
   photo's own line (`_straighten_hidden_edges`, `straighten_alpha`).
+- `clad.py` the pure core of cladding, used by the service (`cladding.clad_faces` / `save_clad`, a person's box) and by
+  the scan (`leftover.tile_leftovers`): `selection` (the blur and `straighten_alpha`), `clad_faces` (the faces of a
+  selection, each with its quad and grid origin; None when it is one plane), `lay_faces`, `add_clad` (takes the object
+  out of the floor and the walls behind, `close_gaps`, appends the faces; `source` "hand" | "scan"), `reach_under`
+  (a scan-made box sits where no wall had tile: the wall beside it reaches `level.UNDERLAP_PX` under its edge, never
+  onto an OBJECT pixel), `next_group`.
+- `leftover.py` **the wall the scan left bare, and why** (`MARBLE_WALL_LEFTOVERS`, on by default since the gate of
+  2026-12-21, `docs/acceptance-bare-walls.md`). `bare_wall(labels, surfaces)`: the WALL-labelled pixels under no
+  surface, opened by `OPEN_PX`, pieces under `MIN_PIECE_FRAC` of the photo left out; `bare_wall_share` their share of the
+  wall-labelled pixels. `judge` gives each piece one reason (`REASONS`, in this order): `no_floor`, `no_wall`,
+  `no_depth` (also under half its depth cells valid), `low` (under `layout.PILASTER_MIN_HEIGHT_MM`), `beyond` (behind a
+  wall's plane by more than its band), `clad`, `on_wall` (on a wall's plane and parallel to it: the depth gate's
+  judgement stands), `not_flat`, `not_a_box`; `tile_leftovers` adds `too_many` (over `MAX_BOXES` = 3 a room, largest
+  first) and `no_quad`, and with the switch off a clad piece reads `untiled`. **A piece is a box only when it stands
+  before a found wall**: a vertical face parallel to the wall within `BOX_PARALLEL_DEG` (10), on the wall's side of the
+  camera, at most `BOX_REACH_MM` (1000) before it, the piece at most `BOX_MAX_DEPTH_MM` (1500) deep along that wall's
+  normal (the signed test alone clad a far wall seen over a half-wall and strips 220 mm from the camera on real rooms).
+  It runs last in `scan.scan_room` (`_leftovers`, after `_surfaces`), never fails a scan (on any error the surfaces and
+  alphas are put back and `leftovers` is empty), and lays a box the way a person's is laid (`clad.clad_faces`, else the
+  straightened selection, else the raw mask), as `wall` surfaces of one `group` with `source` "scan"; after `add_clad`
+  no OBJECT pixel may have gained tile (`close_gaps` fills by shape, not by label). `RoomScan.leftovers` (saved in
+  `scan.json`: reason, px, box, group) is written by every scan, switch on or off; a hand edit that changes what is
+  covered (add / replace, the clad save, a removal) empties it. Known, left: a free-standing pillar more than 1 m from
+  every found wall stays bare; the room view pulls a box's edge and the wall's each `SAFE_PX` inside the photo's line, a
+  faint sub-pixel line a person's box has too. `scripts/bare_walls.py` (read-only) is the census of every stored scan
+  (`--fresh <room> [--out picture]` scans one again in memory and says what each stored wall keeps).
+- `pieces.py` **a wall is one wall** (`MARBLE_WALL_PIECES`, on by default since the gate of 2026-12-21,
+  `docs/acceptance-wall-pieces.md`). A plane is infinite and `layout`'s `assign` gives a wall-labelled pixel to its nearest
+  plane, so wall seen through the back wall's doorway, on the side wall's plane, was "Wall 1" a room away from Wall 1.
+  Each plain wall's largest piece (8-connected, alpha at least 0.5) is the wall. Taken from it: a **speck** (under
+  `SPECK_FRAC`, 0.1 % of the photo) and a piece **cut off** from it: every way from the piece to the largest crosses the
+  room's shell, another plain wall's tile or the floor's (`SHELL_KINDS`), grown by `CUT_CLOSE_PX` (2: the hairline of photo
+  between two of them is no way through). Every other piece **stays**: what stands before a wall cuts it in two and the wall
+  goes on behind it, so anything untiled (a pillar, a shelf), a worktop, a clad box and the **ceiling's plane** cut nothing
+  off (a loft's slab across a wall is "ceiling" to the scan: the wall above it was 51,000 px a person had tiled). It needs
+  no depth. **It runs twice**: `one_piece_walls(alphas, planes)` in the scan (`scan._one_piece`, right after
+  `surface_alphas`, before `_surfaces`; never fails a scan), where what is taken stays WALL in the labels, bare, and the
+  leftover step gives it its reason; and `whole_as_seen(drawn, walls, shell)` when the room is drawn
+  (`drawing._walls_whole`, the last step of `_outlines_as_before`: straightening and a corner's seam make slivers of their
+  own, 815 px on a real room), judged with every surface of the room laid so a wall's outline does not depend on what else
+  is laid; a wall a person made is drawn as they made it. Known, left: the wall under a worktop is not judged; a piece of
+  real wall behind a doorway-wide strip of another wall's tile is lost (4,093 px on one tuning room); the skirting's
+  outlines (`MARBLE_SKIRTING` on) do not run the drawing step. `scattered(drawn, walls, shell)` is the measure, on what is
+  *seen* of each wall in drawing order: `pieces` beyond one a wall, `apart` those the rule forbids; the benchmark has it
+  per room as `wall_pieces` and `wall apart` in `--compare`, on the drawn outlines (0 on every tuning room with the rule on).
+- **The seams between two tiles** (`MARBLE_CLEAN_SEAMS`, on by default since the same gate; `config.clean_seams_enabled()`),
+  when the room is drawn. `drawing._no_new_cracks(outlines, stored)`: each outline is straightened on its own, a pixel or
+  two inside the line it finds, so where two surfaces met in the scan a hairline of photo was left between their tiles
+  (bare pixels, or two soft edges side by side). Where the outlines together cover a pixel less than the stored alphas did
+  (`CRACK_LOST`), in a crack at most twice `CRACK_PX` wide with whole tile on both sides, the surfaces get their stored
+  edges back and the one drawn first reaches under the next one's edge. It runs on the walls before `corner_seams` and on
+  the walls and the floor at the end, in drawing order (the floor is under the walls). Nothing is tiled that the scan did
+  not tile; an edge with no tile beyond it stays where the straightening put it, so one wall laid alone differs from the
+  same wall beside a laid neighbour by that crack. The door reveals (a wall's thickness seen in its doorway, off its plane)
+  were never tiled and stay bare. Not in the skirting's outlines (they close the feet themselves).
 - `level.py` **one frame for a room's walls**, computed when the room is drawn (nothing stored, so
   nothing stale), used by `api.compose.compose` (`geometry_cache.wall_frames`, cached by the scan's and the points' mtime).
   Without the room's points or its floor a wall is drawn as saved.
@@ -340,7 +395,10 @@ The modules, from the endpoints down to `pipeline/`:
     planes meet** (the ray's first plane at an inside corner), only among pixels the two already
     have. Outlines end on one side of a rounded plaster corner (26 px from the planes' line on a
     real room, at both corners), and joints coincide on that line only. The wall drawn first keeps
-    the strip, the next is laid over it with the line as its edge: one clean edge.
+    the strip, the next is laid over it with the line as its edge: one clean edge. How far the line
+    may be from the two walls' seam is measured **across** the line (`_across`, a 3 px thick kernel along the line's
+    normal in the picture; `MARBLE_CLEAN_SEAMS=off` is the disk it was): measured all round, a wall with a doorway
+    at the corner took 40 px of its neighbour's jamb, a tab of its tile under its own lintel.
 - `roomscale.py` **a room has one scale, and the customer's measurement sets it.** `Room.scale` is
   real mm per mm of the depth model (1 until the customer measures). "Width of yellow area" typed
   in Fix a surface (or a measured line: the save's `width_set: true`) is a statement about the
@@ -405,7 +463,11 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   a bare patch). A piece of a wall's support apart from its largest one, with another wall's support
   around it (`CROSSING_INSIDE` of the wall-labelled pixels within `CROSSING_RING_PX`) and in that
   wall's band too (`CROSSING_ON_PLANE`), is that wall's; a piece seen through an opening, off the
-  other wall's plane, stays. `_fit_walls` joins near-parallel wall planes as one
+  other wall's plane, stays. With `MARBLE_WALL_MIN_BAND=on` (**off by default**) a wall's band is never under
+  `WALL_MIN_BAND_MM` (40 mm, capped at half the plane's distance; `_with_min_band`, the planes are not refitted): the
+  band is a share of the distance, so a wall the camera stands beside has a few mm and loses its own points. It
+  failed the gate of 2026-12-21 (`docs/acceptance-bare-walls.md`): wall gained on 4 tuning rooms, but on one it
+  tiled a stone door jamb a person had left bare, at every floor from 15 to 40 mm. `_fit_walls` joins near-parallel wall planes as one
   (a wall the search split), and with `MARBLE_WALL_MERGE_GUARD=on` (off by default) the larger
   keeps its own plane where the joined one keeps under `MERGE_KEEP_LARGER` of its points and the
   other stands clear of it (a step, `MERGE_STEP_BANDS`: a box 12 cm before a bathroom wall was
@@ -526,7 +588,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   slab's thickness is the *product's*, not the room's: the slab is built when the room
   is composed (`countertop.build_slab`), not when it was scanned. `ScanSurface.source`
   ("scan" | "hand", saved as `made_by`) says who made a surface.
-  `RoomScan.version` is the scan's own (`SCAN_VERSION` = 3 for a new scan, kept by a
+  `RoomScan.version` is the scan's own (`SCAN_VERSION` = 5 for a new scan, kept by a
   re-save; 1 = from before it was kept); the scans without `edge` keep the band they
   were made with. `RoomScan.classes` is the label model's class id per pixel
   (`classes.png`).
@@ -678,14 +740,23 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   history log. Do not build for a visitor without an account: every route but
   signup, login, logout and health needs a session. **One exception**: the phone that scanned
   the QR on a seller's first screen has no account; its code (header `X-Phone-Code`, 401 without
-  a live one) can send one photo to that seller's computer and nothing else.
+  a live one) sends one photo to that seller's computer and starts a **visit** (the owner's decision,
+  2026-12-22): a guest session of that seller (`AuthSession.guest`, cookie `mv_guest`, `GUEST_HOURS` 2).
+  `auth.Guest` is not a `User`: `id` is the seller's (whose tiles), `visit` the session's. A route is
+  closed to it (`require_user`: 403) unless it asks for `require_caller`: the tiles' list, the presets it
+  may open, upload, the queue, a room, its splits, compose, the surface map. It reaches only rooms with
+  `Room.guest_id` = its visit, never the seller's own rooms or presets, and is limited per visit
+  (`accounts.guest_limit`). Not the editor, a product, a profile, an admin's page. `test_guest.py` walks
+  every route as a guest: a new route a guest may call is added there on purpose.
 - **The phone's photo** (`services/phone_upload.py`): `#phone=<code>` is the link in the QR (the hash, and
   the header, keep the code out of the logs; the id the computer asks by is not the code). A code works
   once, ends after `LIFETIME_S` (once more when the phone opens it), and lives with its photo in this process's
   memory (one web process; a restart forgets it). The phone's photo is the request's body, not a form:
   FastAPI reads a form whole before the code is checked. The computer polls every 2 s
   (`hooks/usePhoneUpload.ts`), takes the photo, then DELETEs the link, and uploads the photo itself as if it had
-  been picked there. The QR's address is the page's own, or `MARBLE_PUBLIC_URL` when that is `localhost`.
+  been picked there, with the phone's `visit`: `create_room` then copies the scanned room to it, and the phone
+  finds it at `GET /api/guest/room` (`hooks/useGuestRoom.ts`; the visit's newest room from a photo, never a demo room's copy). The QR's address is the page's own, or
+  `MARBLE_PUBLIC_URL` when that is `localhost`.
 - **A room is its uploader's** (`Room.owner_id`, never empty): every route that takes
   a room's id looks it up with `scanning.own_room(room_id, user)`, which answers 404
   for somebody else's room (`auth.can_see_room`: the owner, or the admin).
@@ -699,13 +770,16 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   (the browser asks again, `get_file` answers 304 when its copy is still good), `/api` is
   `no-store`. Cloudflare keeps every `.jpg` / `.png` without it and would give a seller's photo
   to anybody.
-- **A preset is a room** (`Room.preset`: `none` / `seller` / `shared`, `preset_name`). A
-  seller marks their own room (`POST /api/rooms/{id}/preset`); the admin makes a shared one
-  from any room, as a copy of the admin's own (`POST /api/admin/rooms/{id}/preset`).
+- **A preset is a room** (`Room.preset`: `none` / `seller` / `shared` / `given`, `preset_name`,
+  `category`). A seller marks their own room (`POST /api/rooms/{id}/preset`). **The admin's are the demo
+  rooms** (`presets.DEMO`): `shared` is every seller's, `given` is for the sellers in `presetgrant`
+  (none: a draft). Made from the admin's own upload (`PUT /api/admin/demo-rooms/{id}`), or from any room
+  as a copy of the admin's own (`POST /api/admin/rooms/{id}/preset`); `PUT /api/admin/sellers/{id}/demo-rooms`
+  says exactly which a seller has. A copy for another owner loses the parts' tiles (`_without_tiles`).
   **Picking a preset never opens the preset**: `/api/presets/{id}/open` answers with a copy
   (`presets.copy_room`: photo, scan with its lighting map, depth points, the models' first
   scan; `Room.copied_from`), so one person's fixes are not there for the next. Only its owner
-  reaches a preset as a room; a shared preset's photo is the one file of it every seller gets
+  reaches a preset as a room; a demo room's photo is the one file of it the sellers who have it get
   (`api/files.py`). A preset keeps its depth points and lighting map everywhere (the bucket,
   the clean-up): starting from it must need no model.
 - **What is kept of every room, for the admin only** (`services/room_record.py`, called by
@@ -818,21 +892,31 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   an icon + wordmark lockup by `components/BrandLogo.tsx` (the file itself is never redrawn).
   About Us / Contact Us go nowhere yet (`#`). Signing out lands on the home page.
 - **The first screen once signed in** (`pages/Home.tsx`, `home.css`, `components/HomePreview.tsx`,
-  `lib/demoRooms.ts`, `hooks/useDemoRoom.ts`; the design is `tile-visualizer-front-page.html`, in the brand
+  `lib/demoRooms.ts`, `hooks/usePresets.ts`; the design is `tile-visualizer-front-page.html`, in the brand
   colours and Outfit): "Let's Transform Your Space", the two steps, *Upload your room photo*, and a live
-  before/after preview, then demo rooms by kind of room. A photo (the seller's, or a demo room's, which
-  `useDemoRoom` fetches from Pexels and hands on as a file) starts the room at once: `shell` action
+  before/after preview, then the demo rooms this seller has, by kind of room (`demoTabs`). Picking one opens the
+  copy by its room link (`App.openRoom`: the hash, `useLinks` does the rest). A photo starts the room at once: `shell` action
   `startRoom` -> `picked` is the first floor tile (else wall, else countertop; the room view's tray
   changes it) and `start` is the photo, which `useRoomView` uploads once per `start.n` as if it had been
   picked there. With no tile at all it says so and uploads nothing. The step *Try our products in your
   room* opens the tiles (`browse`: `home` false); the logo goes back (`home`); a room link that could not
   be opened says "pick a tile" and shows the tiles (`tiles`). **The QR** (`components/PhoneQr.tsx`, `lib/qr.ts`,
   `lib/phoneUpload.ts`) opens `pages/PhoneUpload.tsx` on the phone (no sign-in) and is shown only while the first
-  screen is visible and there is a tile; a touch screen (`lib/touch.ts`) has *Take a photo* in its place.
-  **Placeholders, not features**:
-  the "160 / 1,000+ / 10 sec" figures, the category counts, the "Floor detected 98%" chip and the
-  preview's "after" (the same photo, un-greyed) are the design's own; the demo photos are hotlinked from
-  Pexels. *Open Digital Showroom* (top bar) goes nowhere yet.
+  screen is visible and there is a tile; a touch screen (`lib/touch.ts`) has *Take a photo* in its place. A click
+  shows the QR large (`components/Dialog.tsx`, the one dialog: the grout's too). **On the phone** the same `App` runs for the
+  visit (`user.role === "guest"`, `id` the visit's): only the room flow (`App` maps every other page to it), without the
+  account, the seller's links, *Edit*, *Select it by hand* and the QR. **The photo it sent is never asked for twice**: its
+  room opens on the phone by itself once scanned (no button leads away before `PHONE_SLOW_MS`: "See the tiles meanwhile" left the
+  one page that waited for it), and the first screen (*Continue with your room*), a tile picked from the list and the used code's
+  page all lead to it.
+  **Placeholders, not features**: the "Floor detected 98%" chip and the preview's "after" (the same photo,
+  un-greyed), whose photos are hotlinked from Pexels.
+- **The admin's demo rooms** (`#demo-rooms`: `pages/DemoRooms.tsx`, `hooks/useDemoRooms.ts`, `demo-rooms.css`): a photo is
+  scanned into a draft nobody has, *Check and edit* is its room link, a name / kind / *Every seller* saves when changed, and *Who
+  has which* ticks rooms per seller. Changes show at once and are sent one after the other from the latest state
+  (`change`): a name typed just before its kind was chosen was overwritten by the kind's save.
+- **A checkbox is drawn by `styles.css`** (`appearance: none`, white with a thin line in light and dark, the brand's brown when
+  ticked): the browser's own is a black square on a page whose system look is dark.
 - The room flow (the page id is still `"customer"` in `lib/shell.ts`): `Home` (above), or `Catalogue` (the
   signed-in person's own products; an empty tab links to `#seller`) → `RoomView` (upload,
   scan, compose, chips, `AdjustPanel`) → "Fix a surface" opens `Visualize` with a
@@ -871,11 +955,17 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   shown: what the walls do not share (`differing`) reads "Varies". A bare surface cannot be split (the mode closes).
 - **Which wall is which** (`components/SurfaceHover.tsx`, `hooks/useSurfaceMap.ts`, `lib/surfaceMap.ts`): the mouse over the
   photo, or over a surface's chip (`SurfaceChips` `onPoint`), tints that surface and shows its name; it changes nothing and
-  takes no press. The scan's masks, shrunk to 900 px, say what is under the mouse; a device without hover never asks for them.
+  takes no press. What is under the mouse is the room **as it is drawn**: `GET /api/rooms/{id}/surface-map` (`api/compose.py`,
+  `drawing.surface_map`) is one grey PNG, 900 px on its long side, every pixel the surface seen there with every surface laid
+  (the plain walls and the floor by `drawing.drawn_room`'s outlines, a later surface over an earlier one; the value is the
+  surface's place in the scan's list + 1, times `MAP_STEP` 8, mirrored by `lib/surfaceMap.ts`'s `masksOfSeen`). It was made
+  from the scan's raw masks: the line around a wall then wobbled where its tile's edge is straight. The hook loads it as a
+  picture at its own size (a browser that shrinks it mixes the values), 120 ms after the scan's version last moved; a device
+  without hover never asks for it.
 - **Light and dark, with glass** (`theme.css`, last in `main.tsx`; the colours are variables in `styles.css`): `data-theme`
   on `<html>` is `light` or `dark`, set before the first paint by the script in `index.html` and after that by
   `hooks/useTheme.ts` (the `ThemeToggle` in the top bar; kept in `localStorage` as `mv.theme` on the device, not per person;
-  nothing chosen = the system's look, followed live). Dark colours live only under `:root[data-theme="dark"]` (no
+  nothing chosen = light, whatever the system's look: the owner's decision, 2026-12-22). Dark colours live only under `:root[data-theme="dark"]` (no
   `prefers-color-scheme` rule: add a colour to both blocks). Cards and bars (`.panel`, `.card`, the room's toolbar / bar /
   dialog, the top bar) are `--glass` over soft colour pools (`--wash-*`) on the `body`, with `backdrop-filter`; a pop-up
   inside a glass bar (`.menu-pop`) is nearly opaque, because a blur inside a blur shows nothing. The first screen
@@ -931,6 +1021,14 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   training corpus's summary. The rooms load on their own (a failure there does not empty the
   page). `BenchmarkButton` (RoomView, admin only) asks the status again whenever the
   room's scan changes.
+- **The model check** (admin only; the room view's *Menu*, "Model check: the label model against our scan"):
+  `GET /api/admin/rooms/{id}/label-check` (`services/label_check.py`) compares, per kind (floor, wall, countertop),
+  what the label model called it (`classes.png` folded with `labels.class_lut`, the class names from the model's
+  cached `config.json`; an older scan without `classes.png` falls back to `labels.png`, `source: "scan-labels"`)
+  with what the scan tiles as it (`drawing.seen_places`, the hover's map at full size; a `counter_edge` counts as
+  countertop). The numbers are at the photo's full size. `components/LabelCheckView.tsx` paints the kind under
+  the mouse (or the row clicked) light orange for the model only, light blue for ours only, stripes for both
+  (`lib/labelCheck.ts`), and the panel under the photo names the model's class under the mouse.
 - The top bar (`components/TopBar.tsx`) on every page while signed in: the logo's icon (to the first
   screen), the company's name (`shop_name`, else the person's name, else the email), the page's links,
   and at the right the theme toggle, *Open Digital Showroom* (a link to `#seller`: the seller's page, so there is no
@@ -1025,7 +1123,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   `test_room_files.py` (a room pushed, pulled, forgotten; through the app) use the `bucket`
   fixture: S3's protocol answered in memory (`moto`); `conftest.py` takes every `MARBLE_S3_*`
   of the developer away. `test_presets.py` (a seller's and a shared preset, the copy, the
-  tiles recorded once, the last picture, the admin's rows), `test_phone_upload.py` (the QR's code: one photo, one
+  tiles recorded once, the last picture, the admin's rows), `test_demo_rooms.py` (who has which, the copy without tiles), `test_guest.py` (the phone's visit, every route
+  walked), `test_phone_upload.py` (the QR's code: one photo, one
   seller, its end), `test_scan_queue.py` (the line,
   with threads) and `test_many_rooms.py` (an upload that waits and is told how many are
   ahead, the paged list, a slim room and the clean-up command).
@@ -1104,6 +1203,12 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   and a bare wall, a light tile on a dark and on a black wall, tile laid over an object (all or
   part) is left alone, the band's own ring / weight, the switch); `test_api.py` has the compose
   with the band off by default (no object pixel touched) and switched on (inner pixels untouched).
+- `test_pieces.py` (a wall is one wall: the piece in the next wall's doorway goes with its soft edge, a wall a pillar cuts
+  in two stays, the floor's tile cuts off too, the ceiling, a worktop and a clad box do not, a crack of photo is no way
+  through, a speck, the order of the walls, what the rule leaves has nothing apart, the scan's switch and its failure; the
+  room drawn with every wall whole, a person's wall left alone, the surface map; no crack between two walls after
+  straightening, two soft edges that only meet, the floor under a closed crack, `MARBLE_CLEAN_SEAMS=off`); `test_api.py` has the surface map (the room as
+  `drawn_room` draws it, 409 without a scan), `test_tenancy.py` its 404 for another seller.
 - `test_room_scale.py` (the room's one scale: a width typed on a wall, the floor or a countertop
   draws every surface at that scale - measured as mm per pixel of the planes `render_surface` gets;
   a width nobody typed moves nothing; the slab's thickness follows the scale; a width far from the
@@ -1113,7 +1218,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
 - `test_level.py` (two walls at a corner, one saved 15 % too large: a joint is at the same height
   on both, the grid starts on the corner, a scanned wall is in the same frame, a leaning wall is
   held upright; the strip between two walls is closed, not between scanned walls, not over an
-  object; the seam is the corner of the planes, watertight, and only for walls that form one).
+  object; the seam is the corner of the planes, watertight, and only for walls that form one; a wall
+  with a doorway at the corner takes nothing beside it).
 - `test_slab_edge.py` (the slab's edge: the seam's straightness, the anti-aliased
   band, the band's thickness, the light on the band, the corner's crease, the
   shadow, and a countertop drawn by hand), `test_sharpness.py` (the sharpness
@@ -1185,7 +1291,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   more than one worker each has its own; a deployment behind a load balancer
   needs a shared limiter (Redis) to make the limit mean what it says.
 - **Env vars have three lifetimes.** Read per call (`monkeypatch.setenv` works):
-  everything in `pipeline/config.py` (`BAND`, `FLOOR_RECLAIM`, `WALL_MERGE_GUARD`, `BENT_WALL_MERGE`, `WALL_TOPS`, `SEAM_ENDS`, `LATE_WALL_CAP`, `WALL_CROSSINGS`, `PILASTERS` and `SKIRTING` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
+  everything in `pipeline/config.py` (`BAND`, `FLOOR_RECLAIM`, `WALL_MERGE_GUARD`, `BENT_WALL_MERGE`, `WALL_TOPS`, `SEAM_ENDS`, `LATE_WALL_CAP`, `WALL_CROSSINGS`, `PILASTERS`, `WALL_MIN_BAND`, `WALL_LEFTOVERS`, `WALL_PIECES`, `CLEAN_SEAMS` and `SKIRTING` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
   `LABEL_FOLDING`, the training logs, the rate limits, `ALLOWED_ORIGINS`,
   `SECURE_COOKIES`. Captured at import (restart): `STORAGE`, `MOGE_MODEL`,
   `LABEL_MODEL`, `SAM_MODEL`, `WORKTOPS`, `PROMOTE_COUNTERS`.

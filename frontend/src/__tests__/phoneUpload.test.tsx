@@ -2,13 +2,13 @@
  * A room photo from the phone: the QR on the computer's first screen, and the page it opens
  * on the phone.
  */
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
 import { AuthProvider } from "../auth";
-import { PHONE_ASK_MS, parsePhoneLink, phoneLink, photoForComputer } from "../lib/phoneUpload";
+import { PHONE_ASK_MS, PHONE_SLOW_MS, parsePhoneLink, phoneLink, photoForComputer } from "../lib/phoneUpload";
 import { qrPath } from "../lib/qr";
 
 vi.mock("../lib/image", async (importOriginal) => ({
@@ -29,7 +29,18 @@ const reply = (data: unknown, status = 200) =>
     blob: async () => new Blob(["from the phone"], { type: "image/jpeg" }),
   }) as unknown as Response;
 
+const guest = { ...seller, id: "visit1", email: "", role: "guest", display_name: "", shop_name: "Ana Tiles" };
+const theirRoom = {
+  id: "eeeeeeeeeeeeeeee", image_url: "/files/rooms/e.jpg", width: 800, height: 600, preset: null, mine: false,
+  scan: { status: "ok", surfaces: [{ id: "floor", kind: "floor", label: "Floor", splits: [], parts: {} }] },
+};
+
 let signedIn = true;
+/** the phone may look at the tiles, and its visit has started */
+let mayVisit = false;
+let visiting = false;
+let guestRooms: unknown[] = []; // one for each time it is asked; the last stays
+let uploads: FormData[] = [];
 let products: unknown[] = [tile];
 let publicUrl: string | null = "https://shop.example";
 let state = "waiting";
@@ -41,6 +52,9 @@ const count = (what: string) => asked.filter((a) => a === what).length;
 
 beforeEach(() => {
   signedIn = true;
+  mayVisit = visiting = false;
+  guestRooms = [null];
+  uploads = [];
   products = [tile];
   publicUrl = "https://shop.example";
   state = "waiting";
@@ -56,14 +70,19 @@ beforeEach(() => {
       const url = String(input);
       const what = `${init?.method ?? "GET"} ${url}`;
       asked.push(what);
+      if (url === "/api/auth/me" && visiting) return reply(guest);
+      if (url === "/api/guest/room") return reply({ room: guestRooms.length > 1 ? guestRooms.shift() : guestRooms[0] });
+      if (url === `/api/rooms/${theirRoom.id}`) return reply(theirRoom);
       if (url === "/api/auth/me") return signedIn ? reply(seller) : reply({ detail: "sign in first" }, 401);
       if (url === "/api/marbles") return reply(products);
       if (what === "POST /api/phone-upload") return reply({ id: "link1", code: CODE, public_url: publicUrl });
-      if (what === "GET /api/phone-upload/link1") return reply({ state }, stateStatus);
+      if (what === "GET /api/phone-upload/link1") return reply({ state, visit: state === "waiting" ? null : "visit1" }, stateStatus);
       if (url === "/api/phone-upload/opened" || url === "/api/phone-upload/photo") {
         if (url.endsWith("photo")) sent.push({ code: new Headers(init?.headers).get("X-Phone-Code"), body: init?.body });
-        return reply(phoneStatus < 400 ? { ok: true } : { detail: "refused" }, phoneStatus);
+        visiting ||= mayVisit && phoneStatus < 400;
+        return reply(phoneStatus < 400 ? { ok: true, visit: mayVisit } : { detail: "refused" }, phoneStatus);
       }
+      if (what === "POST /api/rooms") uploads.push(init?.body as FormData);
       if (what === "POST /api/rooms") return reply({ detail: "no scan in this test" }, 503);
       return reply([]);
     }),
@@ -105,9 +124,28 @@ describe("the computer", () => {
     await waitFor(() => expect(count("POST /api/rooms")).toBe(1));
     expect(await screen.findByRole("button", { name: /Back to products/ })).toBeInTheDocument();
     expect(count("DELETE /api/phone-upload/link1")).toBe(1);
+    expect(uploads[0].get("visit")).toBe("visit1"); // the phone gets the scanned room too
     await nextAsk();
     expect(count("POST /api/rooms")).toBe(1);
     expect(count("GET /api/phone-upload/link1/photo")).toBe(1);
+  });
+
+  it("shows the QR large over the page when it is clicked, and goes on asking for the phone", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: "Show the QR large" }));
+    const dialog = screen.getByRole("dialog", { name: "Scan with your phone" });
+    expect(within(dialog).getByRole("img", QR)).toBeInTheDocument();
+    state = "opened";
+    await nextAsk();
+    expect(screen.getByRole("dialog", { name: "Phone connected" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show the QR large" })).toHaveFocus();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show the QR large" }));
+    await userEvent.click(screen.getByRole("dialog").parentElement!); // beside it
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(count("POST /api/phone-upload")).toBe(1); // the same code all along
   });
 
   it("makes a new code when the old one ended", async () => {
@@ -190,6 +228,111 @@ describe("the phone", () => {
     open();
     await screen.findByText("This code has ended");
     await goTo("");
+    expect(await screen.findByRole("heading", { name: /Transform Your Space/ })).toBeInTheDocument();
+  });
+});
+
+describe("the phone's visit", () => {
+  beforeEach(() => {
+    signedIn = false;
+    mayVisit = true;
+    window.location.hash = `#phone=${CODE}`;
+  });
+  const visualize = { name: "Visualize tiles on this phone" };
+
+  it("opens the seller's tiles on the phone, without the seller's account", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("button", visualize));
+    expect(await screen.findByRole("heading", { name: /Transform Your Space/ })).toBeInTheDocument();
+    const bar = within(screen.getByRole("banner"));
+    expect(bar.getByText("Ana Tiles")).toBeInTheDocument();
+    expect(bar.queryByRole("link", { name: "Open Digital Showroom" })).toBeNull();
+    expect(bar.queryByRole("button", { name: "Account menu" })).toBeNull();
+    expect(screen.queryByText(/Scan QR/)).toBeNull();
+    expect(count("POST /api/phone-upload")).toBe(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Try our products in your room" }));
+    expect(await screen.findByText("Aqua")).toBeInTheDocument();
+    await goTo("#seller"); // the seller's page is not a guest's
+    expect(screen.queryByRole("button", { name: "Add a tile" })).toBeNull();
+    expect(screen.getByText("Aqua")).toBeInTheDocument();
+  });
+
+  const send = async () =>
+    userEvent.upload(await screen.findByLabelText("Take a photo"), new File(["room"], "room.jpg", { type: "image/jpeg" }));
+  const inTheRoom = () => waitFor(() => expect(screen.getByAltText("Your room")).toHaveAttribute("src", theirRoom.image_url));
+
+  it("opens the photo's own room by itself once it is scanned, not an earlier one, and offers no editor", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const earlier = { ...theirRoom, id: "dddddddddddddddd" };
+    guestRooms = [earlier, earlier, earlier, theirRoom];
+    open();
+    await screen.findByRole("button", visualize);
+    await send();
+    expect(await screen.findByText("Photo sent")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull(); // nothing leads away from the room that is coming
+    await nextAsk();
+    expect(screen.getByText("Photo sent")).toBeInTheDocument();
+    await nextAsk();
+    await inTheRoom();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.getAllByText("Aqua").length).toBeGreaterThan(0);
+  });
+
+  it("offers the tiles when the room does not come, and the room there once it does", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open();
+    await screen.findByRole("button", visualize);
+    await send();
+    await screen.findByText("Photo sent");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(PHONE_SLOW_MS + 50)));
+    await userEvent.click(screen.getByRole("button", { name: "See the tiles meanwhile" }));
+    expect(await screen.findByText("Upload your room photo")).toBeInTheDocument();
+    guestRooms = [theirRoom];
+    await nextAsk();
+    await userEvent.click(await screen.findByRole("button", { name: "Continue with your room" }));
+    await inTheRoom();
+  });
+
+  it("lays a tile picked from the list in the room there is, instead of asking for a photo again", async () => {
+    visiting = true;
+    guestRooms = [theirRoom];
+    window.location.hash = "";
+    open();
+    await screen.findByRole("button", { name: "Continue with your room" });
+    await userEvent.click(screen.getByRole("button", { name: "Try our products in your room" }));
+    await userEvent.click(await screen.findByRole("button", { name: "See it in my room" }));
+    await inTheRoom();
+  });
+
+  it("goes back to the room as it was left", async () => {
+    visiting = true;
+    guestRooms = [theirRoom];
+    window.location.hash = "";
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: "Continue with your room" }));
+    await inTheRoom();
+    await userEvent.click(screen.getByRole("link", { name: "MarmorView home" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Continue with your room" }));
+    await inTheRoom();
+    expect(count(`GET /api/rooms/${theirRoom.id}`)).toBe(1); // not opened anew: its tiles are still on it
+  });
+
+  it("still has the room when the page is loaded again after its code was used", async () => {
+    visiting = true;
+    phoneStatus = 401;
+    guestRooms = [theirRoom];
+    open();
+    await userEvent.click(await screen.findByRole("button", { name: "Continue with your room" }));
+    await inTheRoom();
+  });
+
+  it("goes back to the tiles when the code was used and there is no room", async () => {
+    visiting = true;
+    phoneStatus = 401;
+    open();
+    await screen.findByText("This code has ended");
+    await userEvent.click(await screen.findByRole("button", { name: "Back to the tiles" }));
     expect(await screen.findByRole("heading", { name: /Transform Your Space/ })).toBeInTheDocument();
   });
 });

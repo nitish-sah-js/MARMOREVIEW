@@ -1338,3 +1338,51 @@ def test_a_wall_keeps_a_piece_that_is_not_on_the_other_walls_plane():
     out = layout._whole_walls([body | far, around], [a, b], pix, np.ones((h, w), bool))
     assert (out[0] == (body | far)).all() and (out[1] == around).all()
 
+
+
+# ---------------------------------------------------------------- a wall's band has a floor in mm
+# (MARBLE_WALL_MIN_BAND: a share of the plane's distance is nothing for a wall the camera stands beside)
+
+
+def _near_wall_room(behind_mm=15.0):
+    """A side wall 180 mm from the camera whose far half lies `behind_mm` behind its plane (the depth
+    model's bend): the scene, the geometry, the side wall's pixels."""
+    s = Scene(yaw_deg=0, pitch_deg=10, side_wall_x=-180.0, ceiling_y=-1200.0)
+    geo = s.geometry(stride=4)
+    side = s.part == s.SIDE
+    far = side & (np.arange(s.w)[None, :] > np.nonzero(side.any(0))[0].mean())
+    pts = geo.points.copy()
+    pts[far[::4, ::4]] -= behind_mm * (s.R @ np.array([1.0, 0.0, 0.0])).astype(np.float32)
+    return s, RoomGeometry(pts, geo.valid, geo.stride, geo.focal_px), side
+
+
+def _side_wall(planes, side):
+    return max((p for p in planes if p.kind == "wall"), key=lambda p: p.support[side].sum())
+
+
+def test_a_wall_beside_the_camera_keeps_its_bent_half(monkeypatch):
+    monkeypatch.setenv("MARBLE_WALL_MIN_BAND", "on")
+    s, geo, side = _near_wall_room()
+    planes = layout.fit_room_planes(s.labels, geo)
+    wall = _side_wall(planes, side)
+    assert wall.support[side].mean() > 0.95
+    alpha = coverage.surface_alphas(s.image, s.labels, planes, s.f, geo)[wall.id]
+    assert alpha[side].mean() > 0.95
+    assert alpha[s.part == s.BACK].mean() < 0.01  # the wider band takes nothing of the back wall
+
+
+@pytest.mark.parametrize("value", ["off", "0", "false", "no"])
+def test_with_the_floor_off_the_band_is_a_share_of_the_distance(monkeypatch, value):
+    monkeypatch.setenv("MARBLE_WALL_MIN_BAND", value)
+    s, geo, side = _near_wall_room()
+    wall = _side_wall(layout.fit_room_planes(s.labels, geo), side)
+    assert wall.support[side].mean() < 0.6  # today: 0.49, the near half is lost
+    assert wall.band * wall.distance < 10.0
+
+
+def test_the_floor_is_capped_for_a_plane_through_the_camera(monkeypatch):
+    monkeypatch.setenv("MARBLE_WALL_MIN_BAND", "on")
+    fits = [layout._Fit(np.array([1.0, 0.0, 0.0]), 20.0, 0.0375), layout._Fit(np.array([0.0, 0.0, 1.0]), 4000.0, 0.0375)]
+    out = layout._with_min_band(fits)
+    assert out[0].band == layout.WALL_MIN_BAND_CAP  # 40 / 20 would be 2.0
+    assert out[1].band == 0.0375  # 40 mm is under 3.75 % of 4 m: unchanged

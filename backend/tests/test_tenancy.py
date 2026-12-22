@@ -187,6 +187,7 @@ def test_a_room_is_its_sellers_and_the_admins(two_sellers):
     asked = [
         ("GET", f"/api/rooms/{rid}", None),
         ("GET", f"/api/rooms/{rid}/scan", None),
+        ("GET", f"/api/rooms/{rid}/surface-map", None),
         ("POST", f"/api/rooms/{rid}/compose", {"layers": [{"surface_ids": ["floor"], "marble_id": own}]}),
         ("POST", f"/api/rooms/{rid}/segment", {"points": [[700, 650]], "labels": [1]}),
         ("POST", f"/api/rooms/{rid}/segment/loop", {"polygon": [[0, 0], [50, 0], [50, 50]], "mode": "redraw"}),

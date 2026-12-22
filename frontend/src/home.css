@@ -70,6 +70,26 @@ main.home-main > .error { margin: calc(var(--bar-h) + 12px) var(--h-pad) 0; }
   /* large enough for a phone held at arm's length; white, as a scanner needs */
   width: 136px; height: 136px; flex: none; border-radius: 8px; background: #fff;
 }
+/* the QR is a button: it opens large (the glass of the app's buttons is not for a code to scan) */
+.home-qr .qr-open {
+  position: relative; flex: none; width: auto; min-height: 0; margin: 0; padding: 4px; line-height: 0; cursor: zoom-in;
+  color: var(--brand-primary); background: #fff; border: 1px solid var(--h-line); border-radius: 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+.home-qr .qr-open > svg:last-child {
+  position: absolute; right: -8px; bottom: -8px; width: 28px; height: 28px; padding: 5px; box-sizing: border-box;
+  color: #fff; background: var(--brand-primary); border-radius: 50%;
+}
+.home-qr .qr-open:hover { border-color: var(--brand-third); box-shadow: 0 8px 20px rgba(160, 74, 15, 0.2); transform: translateY(-1px); }
+.dialog.qr-dialog {
+  --text: #141414; --muted: #57534e; --line: #e8e2d9;
+  width: min(480px, 100%); color: #141414; background: #fff; animation: qr-pop 0.2s ease-out;
+}
+.qr-dialog .dialog-body { justify-items: center; text-align: center; }
+.qr-dialog .qr { width: min(100%, 60svh, 400px); aspect-ratio: 1; background: #fff; }
+.qr-dialog p { margin: 0; font-size: 16px; color: #57534e; }
+@keyframes qr-pop { from { opacity: 0; transform: scale(0.6); } }
+@media (prefers-reduced-motion: reduce) { .dialog.qr-dialog { animation: none; } }
 .home-qr b { display: block; font-size: 14.5px; font-weight: 600; }
 .home-qr span { font-size: 13px; color: var(--h-soft); }
 .home-qr a { color: var(--brand-third); }
@@ -132,6 +152,7 @@ main.home-main > .error { margin: calc(var(--bar-h) + 12px) var(--h-pad) 0; }
 .home-demo { padding: 28px var(--h-pad) 48px; }
 .home-demo h2 { margin: 0; font-size: clamp(24px, 3.6vw, 32px); font-weight: 550; color: var(--brand-primary); }
 .home-demo .dsub { margin: 6px 0 0; font-size: 15px; color: var(--h-text); }
+.home-demo .dsub a { color: var(--brand-third); }
 .home-chips { display: flex; gap: 8px; overflow-x: auto; padding: 16px 2px 6px; scrollbar-width: none; }
 .home-chips::-webkit-scrollbar { display: none; }
 .home .chip {

@@ -51,11 +51,15 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   adminTraining: [],
   adminRooms: [50],
   sharePreset: [ID, "Showroom"],
+  demoRooms: [],
+  saveDemoRoom: [ID, { name: "Kitchen", category: "Kitchen", everyone: true }],
+  giveDemoRooms: [ID, [ID]],
   tileUse: [],
   benchmarkStatus: [ID],
   benchmarkAdd: [ID],
   deleteRoom: [ID],
   benchmarkRemove: [ID],
+  labelCheck: [ID],
   createRoom: [new FormData()],
   getRoom: [ID],
   queuePlace: [ID],
@@ -65,6 +69,7 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   endPhoneLink: [ID],
   phoneOpened: ["code"],
   sendPhonePhoto: ["code", file],
+  guestRoom: [],
   listPresets: [],
   openPreset: [ID],
   savePreset: [ID, "Kitchen"],
@@ -92,10 +97,12 @@ const ARGS: { [K in keyof typeof api]: Parameters<(typeof api)[K]> } = {
   ],
 };
 
-/** Routes the browser does not call: the scripts and the tests use them, and the GPU workers. */
+/** Routes the browser does not call: the scripts and the tests use them, and the GPU workers. The surface
+ *  map is a picture the browser loads as one (`hooks/useSurfaceMap.ts`; `surfaceMap.test.ts` holds its address). */
 const NOT_CALLED_BY_THE_BROWSER = [
   "GET /api/health",
   "GET /api/rooms/{X}/scan",
+  "GET /api/rooms/{X}/surface-map",
   "POST /api/workers/jobs/{X}/alive",
   "POST /api/workers/jobs/{X}/done",
   "POST /api/workers/next",

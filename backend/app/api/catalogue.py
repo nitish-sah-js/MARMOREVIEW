@@ -130,7 +130,7 @@ def _own_marble(user: User, marble_id: str) -> Marble:
 
 
 @router.get("/api/marbles")
-def list_marbles(user: User = Depends(auth.require_user)):
+def list_marbles(user: auth.Caller = Depends(auth.require_caller)):
     """The caller's own catalogue: the products they may lay in a room."""
     with session() as s:
         rows = s.exec(select(Marble).where(Marble.owner_id == user.id)

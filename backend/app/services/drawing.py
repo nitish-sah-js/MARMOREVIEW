@@ -16,8 +16,8 @@ import numpy as np
 
 from .. import storage
 from ..models import Marble, Room, session
-from ..pipeline import (countertop, coverage, depth, geometry, labels, layout, level, partition, room_edges, scan,
-                        slab_edge, straighten)
+from ..pipeline import (config, countertop, coverage, depth, geometry, labels, layout, level, partition, pieces,
+                        room_edges, scan, slab_edge, straighten)
 from ..pipeline import skirting as skirt
 from ..products import DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM
 from . import geometry_cache
@@ -282,9 +282,11 @@ def _outlines_as_before(room_scan, surfaces, photo: np.ndarray, lines: np.ndarra
     the skirting.
 
     Each outline is straightened (`straighten.straighten_alpha`, never onto what
-    `not_this_surface` forbids); then, before any wall is drawn, the crack of photo between
+    `not_this_surface` forbids) and gets back what that took from a crack between two tiles
+    (`_no_new_cracks`); then, before any wall is drawn, the crack of photo between
     a hand-made wall and its neighbour is closed (`level.join_walls`) and the seam of two
-    walls that form a corner is put on the corner of their planes (`level.corner_seams`).
+    walls that form a corner is put on the corner of their planes (`level.corner_seams`);
+    last, every scanned wall is one wall as it is seen (`_walls_whole`).
     `surfaces` are the ones being drawn, in drawing order (the compose's layers);
     `wall_planes` the plain walls' planes (`geometry_cache.wall_frames`), `geo` the room's
     points. A worktop is drawn by `countertop.render_worktop` and a clad object's faces are
@@ -297,6 +299,7 @@ def _outlines_as_before(room_scan, surfaces, photo: np.ndarray, lines: np.ndarra
     wall_alpha = {surf.id: straighten.straighten_alpha(surf.alpha, photo, lines,
                                                        not_this_surface(label_map, surf.kind))
                   for surf in surfaces if surf.kind == "wall" and not surf.group}
+    wall_alpha = _no_new_cracks(wall_alpha, {s.id: s.alpha for s in surfaces if s.id in wall_alpha})
     hand_walls = {x.id for x in room_scan.surfaces if x.id in wall_alpha and x.source == "hand"}
     if len(wall_alpha) > 1 and hand_walls:
         # not an object's (with the margin the scan keeps around it), nor another surface's
@@ -315,7 +318,63 @@ def _outlines_as_before(room_scan, surfaces, photo: np.ndarray, lines: np.ndarra
         if surf.kind not in ("countertop", "counter_edge") and not surf.group and surf.id not in out:
             out[surf.id] = straighten.straighten_alpha(surf.alpha, photo, lines,
                                                        not_this_surface(label_map, surf.kind))
+    # in drawing order (`surfaces`): the floor is under the walls
+    out = _no_new_cracks({s.id: out[s.id] for s in surfaces if s.id in out},
+                         {s.id: s.alpha for s in surfaces if s.id in out})
+    out.update(_walls_whole(room_scan, out))
     return out
+
+
+CRACK_PX = 3  # a crack between two tiles is at most twice this wide
+CRACK_LOST = 0.1  # ... and shows this much more of the photo than the stored alphas did
+_CRACK = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * CRACK_PX + 1, 2 * CRACK_PX + 1))
+
+
+def _no_new_cracks(outlines: dict[str, np.ndarray], stored: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """`outlines` (in drawing order) with no crack between two tiles that their stored alphas did
+    not have. Each outline is straightened on its own, a pixel or two inside the line it finds:
+    where two surfaces met, that left a hairline of photo between their tiles (bare pixels, or
+    two soft edges side by side: a half and three quarters, on a real corner). Where the
+    outlines together cover a pixel less than the stored alphas did (by `CRACK_LOST`), in a
+    crack (at most twice `CRACK_PX` wide) with whole tile on both sides, the surfaces have
+    their stored edges again (within `CRACK_PX - 1` px of it), and the one drawn first reaches
+    under the next one's edge (two soft edges that only meet show a quarter of the photo).
+    Nothing is tiled that was not tiled as stored, and an edge with no tile beyond it stays
+    where the straightening put it."""
+    if len(outlines) < 2 or not config.clean_seams_enabled():  # MARBLE_CLEAN_SEAMS
+        return outlines
+    now = np.clip(sum(outlines.values()), 0.0, 1.0)
+    was = np.clip(sum(stored[k] for k in outlines), 0.0, 1.0)
+    whole = (now >= 0.99).astype(np.uint8)
+    crack = (cv2.morphologyEx(whole, cv2.MORPH_CLOSE, _CRACK) > 0) & (was - now > CRACK_LOST)
+    if not crack.any():
+        return outlines
+    near = cv2.dilate(crack.astype(np.uint8), np.ones((2 * CRACK_PX - 1,) * 2, np.uint8)) > 0
+    out = {k: np.where(near, np.maximum(a, stored[k]), a).astype(a.dtype) for k, a in outlines.items()}
+    total = np.clip(sum(out.values()), 0.0, 1.0)
+    under = near.copy()
+    for k in out:  # the first one drawn there: the whole of it, under the others' edges
+        mine = under & (out[k] > 0)
+        out[k][mine] = total[mine]
+        under &= ~mine
+    return out
+
+
+def _walls_whole(room_scan, outlines: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The scanned walls' outlines that change when every wall is one wall as the room is seen
+    (`pieces.whole_as_seen`; `MARBLE_WALL_PIECES`): a straightened outline and a corner's seam
+    leave slivers of a wall's tile apart from it. Judged with every surface of the room laid, the
+    ones not being drawn by their stored alpha, so a wall's outline is the same whatever else is
+    laid. A wall a person made is drawn as they made it."""
+    if not config.wall_pieces_enabled():
+        return {}
+    order = sorted(room_scan.surfaces, key=render_key)
+    plain = {s.id for s in order if s.kind == "wall" and not s.group}
+    judged = {s.id for s in order if s.id in plain and s.id in outlines and s.source != "hand"}
+    if not judged:
+        return {}
+    shell = plain | {s.id for s in order if s.kind == "floor"}
+    return pieces.whole_as_seen([(s.id, outlines.get(s.id, s.alpha)) for s in order], judged, shell)
 
 
 def corners(room_scan, shape, shift_mm: float = 0.0) -> dict[str, list[dict]]:
@@ -465,3 +524,45 @@ def render_key(surf) -> tuple[int, int]:
     """The order surfaces are drawn in: floor, walls, countertops; the faces of a clad
     object after the plain walls (the wall behind the object must not cover it)."""
     return RENDER_ORDER[surf.kind], 1 if getattr(surf, "group", None) else 0
+
+
+# The surface map (`surface_map`): the long side it is made at, and a surface's value in it: its
+# place in the scan's list + 1, times this (the values a step apart, so a reader a count or two
+# off still reads the right surface). A surface past the last value (the 32nd) is not in it.
+MAP_LONG_SIDE = 900
+MAP_STEP = 8
+
+
+def surface_map(room_scan, photo: np.ndarray, lines: np.ndarray | None, wall_planes: dict,
+                geo: depth.RoomGeometry | None) -> np.ndarray:
+    """Which of the scan's surfaces is seen at each pixel when every surface is laid, as the
+    room view draws them: uint8, the photo shrunk to `MAP_LONG_SIDE`, 0 where there is none.
+    The plain walls and the floor by `drawn_room`'s outlines (straightened, their corners'
+    seams), every other surface by its stored alpha; a later surface in the drawing order
+    covers an earlier one. The browser lights a surface up with this (`useSurfaceMap`): with
+    the scan's raw masks the line around a wall was not the edge of its tile."""
+    h, w = photo.shape[:2]
+    return seen_places(room_scan, photo, lines, wall_planes, geo, min(1.0, MAP_LONG_SIDE / max(h, w)), MAP_STEP)
+
+
+def seen_places(room_scan, photo: np.ndarray, lines: np.ndarray | None, wall_planes: dict,
+                geo: depth.RoomGeometry | None, k: float = 1.0, step: int = 1) -> np.ndarray:
+    """Per pixel the surface seen there with every surface laid, as the room view draws them:
+    its place in the scan's list + 1, times `step` (uint8; 0 for none; a surface whose value
+    would pass 255 is left out), on the photo scaled by `k` (at most 1). `surface_map` is this
+    shrunk for the browser; `label_check` takes it at full size."""
+    order = sorted(room_scan.surfaces, key=render_key)
+    outlines = drawn_room(room_scan, order, photo, lines, wall_planes, geo).outlines
+    h, w = photo.shape[:2]
+    size = (max(1, round(w * k)), max(1, round(h * k)))
+    place = {x.id: i + 1 for i, x in enumerate(room_scan.surfaces)}
+    out = np.zeros((size[1], size[0]), np.uint8)
+    for surf in order:
+        value = place[surf.id] * step
+        if value > 255:
+            continue
+        alpha = outlines.get(surf.id, surf.alpha)
+        if k < 1:
+            alpha = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+        out[alpha >= 0.5] = value
+    return out

@@ -120,6 +120,45 @@ def pilasters_enabled() -> bool:
     return flag("MARBLE_PILASTERS", True)
 
 
+def wall_min_band_enabled() -> bool:
+    """A wall's band has a floor in millimetres (`layout._with_min_band`): the band is a share of
+    the plane's distance, and a wall the camera stands beside has almost none (a real room: the
+    camera 181 mm from a wall, a band of 7 mm, the wall's own points 14 mm off its fitted plane
+    dropped, half the wall bare). With this on no wall's band is under 40 mm. Off by default;
+    `on` (also `1`, `true`, `yes`) turns it on."""
+    return flag("MARBLE_WALL_MIN_BAND", False)
+
+
+def wall_leftovers_enabled() -> bool:
+    """The scan tiles a pillar or a box the label model called wall as a clad object (its front
+    and its side as faces of one group, `leftover.tile_leftovers`), instead of leaving it as the
+    photo. The reasons a piece of wall stayed bare are recorded either way. On by default (the
+    gate of 2026-12-21, `docs/acceptance-bare-walls.md`); `off` (also `0`, `false`, `no`) leaves
+    such a piece as the photo, as before."""
+    return flag("MARBLE_WALL_LEFTOVERS", True)
+
+
+def wall_pieces_enabled() -> bool:
+    """A wall is one wall (`pieces.py`; in the scan, `one_piece_walls`, and again when the room
+    is drawn, `whole_as_seen`): a speck of a wall's tile apart from the wall, and a piece of it
+    that the floor's or another wall's tile cuts off (seen through another wall's doorway, on
+    its plane, a room away), are taken out of it and left as the photo. A wall a pillar, a
+    shelf, a worktop or a loft's slab cuts in two stays one wall. On by default (the gate of
+    2026-12-21, `docs/acceptance-wall-pieces.md`); `off` (also `0`, `false`, `no`) leaves every
+    piece its plane was given."""
+    return flag("MARBLE_WALL_PIECES", True)
+
+
+def clean_seams_enabled() -> bool:
+    """The seams between two tiles, when the room is drawn: the crack of photo that straightening
+    each outline on its own opens between two surfaces is closed (`services.drawing`'s
+    `_no_new_cracks`), and a corner's seam reaches across the planes' line only, so a wall takes
+    nothing of its neighbour beside its own doorway (`level.corner_seams`). On by default (the
+    gate of 2026-12-21, `docs/acceptance-wall-pieces.md`); `off` (also `0`, `false`, `no`) draws
+    the seams as before."""
+    return flag("MARBLE_CLEAN_SEAMS", True)
+
+
 def seam_ends_enabled() -> bool:
     """A seam ends where the surface ends (`coverage._across_seams`): near a seam a plane takes
     a pixel labelled another surface only where its own pixels lie across that seam from it,

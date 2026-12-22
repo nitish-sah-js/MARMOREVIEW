@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-TABLES = {"user", "authsession", "marble", "room", "tileuse"}
+TABLES = {"user", "authsession", "marble", "room", "tileuse", "presetgrant"}
 
 
 def _someone(user_id: str = "u1", role: str = "seller"):

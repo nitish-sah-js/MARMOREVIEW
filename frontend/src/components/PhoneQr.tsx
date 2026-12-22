@@ -1,12 +1,14 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { usePhoneUpload } from "../hooks/usePhoneUpload";
 import { qrPath } from "../lib/qr";
+import { Dialog } from "./Dialog";
+import { ZoomIcon } from "./icons";
 
 interface Props {
   /** On screen: a code is kept only while it can be seen. */
   active: boolean;
-  onPhoto: (file: File) => void;
+  onPhoto: (file: File, visit?: string) => void;
 }
 
 function Qr({ text }: { text: string }) {
@@ -18,12 +20,14 @@ function Qr({ text }: { text: string }) {
   );
 }
 
-/** The QR on the first screen: scanned with the phone, the photo taken there opens here. */
+/** The QR on the first screen: scanned with the phone, the photo taken there opens here, and the
+ *  phone may lay the tiles itself. A click shows it large, over the blurred page. */
 export function PhoneQr({ active, onPhoto }: Props) {
   const phone = usePhoneUpload(active, onPhoto);
+  const [large, setLarge] = useState(false);
 
   let title = "On desktop? Scan QR to upload from phone";
-  let text = "Your photo opens here instantly — no app needed";
+  let text = "Your photo opens here instantly, and you can try the tiles on the phone too. No app needed.";
   if (phone.at === "ready" && phone.opened) {
     title = "Phone connected";
     text = "Take or choose a photo on your phone. It opens here by itself.";
@@ -39,13 +43,26 @@ export function PhoneQr({ active, onPhoto }: Props) {
   }
 
   return (
-    <div className="home-qr">
-      {phone.at === "ready" && <Qr text={phone.link} />}
-      {phone.at === "starting" && <div className="qr" aria-hidden="true" />}
-      <div role="status">
-        <b>{title}</b>
-        <span>{text}</span>
+    <>
+      <div className="home-qr">
+        {phone.at === "ready" && (
+          <button type="button" className="qr-open" aria-label="Show the QR large" title="Show the QR large" onClick={() => setLarge(true)}>
+            <Qr text={phone.link} />
+            <ZoomIcon />
+          </button>
+        )}
+        {phone.at === "starting" && <div className="qr" aria-hidden="true" />}
+        <div role="status">
+          <b>{title}</b>
+          <span>{text}</span>
+        </div>
       </div>
-    </div>
+      {large && phone.at === "ready" && (
+        <Dialog title={phone.opened ? title : "Scan with your phone"} className="qr-dialog" onClose={() => setLarge(false)}>
+          <Qr text={phone.link} />
+          <p>{phone.opened ? text : "Open the phone's camera and point it at the code."}</p>
+        </Dialog>
+      )}
+    </>
   );
 }

@@ -1,36 +1,28 @@
 /**
- * The home page's sample content: demo rooms to start from and the looks the live preview
- * cycles through. Photos are Pexels' (free to use); the counts and the style names are
- * only the page's own labels. Placeholders for now: a demo room is a photo the page loads
- * and hands to the room view as if the seller had uploaded it.
+ * The demo rooms on the first screen: the admin's, by kind of room. And the live preview's
+ * sample looks, whose photos are Pexels' (free to use).
  */
+import type { Preset } from "../api";
 
-/** Where a demo photo is, at a width. */
+/** The kinds of room a demo room may be, in the order of their tabs. */
+export const ROOM_KINDS = [
+  "Living Room", "Kitchen", "Bathroom", "Outdoor", "Bedroom", "Commercial", "Elevation", "Counter Tops", "Step-Riser",
+  "Waterline",
+];
+const OTHER = "Other";
+
+/** The tabs over the demo rooms: all of them, then each kind that has one. */
+export function demoTabs(presets: Preset[]): { name: string; rooms: Preset[] }[] {
+  const demo = presets.filter((p) => p.shared);
+  const kindOf = (p: Preset) => (p.category && ROOM_KINDS.includes(p.category) ? p.category : OTHER);
+  const kinds = [...ROOM_KINDS, OTHER].map((name) => ({ name, rooms: demo.filter((p) => kindOf(p) === name) }));
+  return [{ name: "All", rooms: demo }, ...kinds.filter((k) => k.rooms.length > 0)];
+}
+
+/** Where a sample photo is, at a width. */
 export function demoPhotoUrl(id: number, width = 900): string {
   return `https://images.pexels.com/photos/${id}/pexels-photo-${id}.jpeg?auto=compress&cs=tinysrgb&w=${width}`;
 }
-
-export interface DemoCategory {
-  id: string;
-  name: string;
-  count: number;
-  photos: number[];
-}
-
-export const CATEGORIES: DemoCategory[] = [
-  { id: "living", name: "Living Room", count: 18, photos: [6920439, 1669799, 7512036, 6899344, 7018401, 6758778] },
-  { id: "kitchen", name: "Kitchen", count: 24, photos: [7214451, 7214463, 6032398, 6969864, 6587896, 6508347] },
-  { id: "bathroom", name: "Bathroom", count: 25, photos: [6207947, 6207818, 8082195, 6585765, 7227646, 6444256] },
-  { id: "outdoor", name: "Outdoor", count: 14, photos: [34952294, 23669335, 34733982, 7031595, 9976121, 259597] },
-  { id: "bedroom", name: "Bedroom", count: 26, photos: [6585619, 7535006, 6186810, 6186815, 6588577, 6438767] },
-  { id: "commercial", name: "Commercial", count: 23, photos: [7534177, 6794925, 6899397, 7511753, 6899395, 6899401] },
-  { id: "elevation", name: "Elevation", count: 9, photos: [7031595, 9976121, 259588, 259597, 23669335, 34952294] },
-  { id: "counter", name: "Counter Tops", count: 10, photos: [10012750, 6890396, 6636316, 7214463, 6956843, 6436799] },
-  { id: "step", name: "Step-Riser", count: 5, photos: [7909623, 28434879, 14602528, 1669799, 7031595, 9976121] },
-  { id: "waterline", name: "Waterline", count: 6, photos: [32503669, 16495857, 15508636, 2672633, 6207947, 6444256] },
-];
-
-export const STYLES = ["Modern", "Classic", "Minimal", "Luxury", "Compact", "Bright"];
 
 export interface PreviewLook {
   photo: number;

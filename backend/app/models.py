@@ -63,18 +63,30 @@ class Room(SQLModel, table=True):
     # depth points, the scan's planes and a slab's seam geometry stay in the model's own
     # millimetres - the scale is applied where the room is drawn, nowhere else.
     scale: float = 1.0
-    # A preset is a room kept to start from again: `seller` (its owner's own) or `shared`
-    # (the admin's, for every seller). Picking one opens a copy of its own
-    # (`copied_from`), so a preset never changes under the next person.
-    preset: str = Field(default="none", index=True)  # none | seller | shared
+    # A preset is a room kept to start from again: `seller` (its owner's own), or one of the
+    # admin's demo rooms: `shared` (every seller has it) or `given` (the sellers in
+    # `PresetGrant` have it). Picking one opens a copy of its own (`copied_from`), so a
+    # preset never changes under the next person.
+    preset: str = Field(default="none", index=True)  # none | seller | shared | given
     preset_name: str = ""
+    category: str = ""  # a demo room's kind of room ("Kitchen"): its tab on the first screen
     copied_from: str | None = Field(default=None, foreign_key="room.id", ondelete="SET NULL")
+    # The phone visit the room was made for (a session with `guest`): the one room a guest
+    # may see is one of its own. The room is the seller's all the same.
+    guest_id: str | None = Field(default=None, index=True, foreign_key="authsession.id", ondelete="SET NULL")
     # The room's last finished picture (a file under storage/renders); the ones before go.
     last_render: str | None = None
     # full | slim: a slim room's depth points and lighting map were dropped to save the
     # disk; they are made again from its photo when it is opened.
     files: str = "full"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class PresetGrant(SQLModel, table=True):
+    """A demo room the admin gave to a seller (`Room.preset` "given")."""
+
+    room_id: str = Field(primary_key=True, foreign_key="room.id", ondelete="CASCADE")
+    user_id: str = Field(primary_key=True, index=True, foreign_key="user.id", ondelete="CASCADE")
 
 
 class TileUse(SQLModel, table=True):
@@ -126,6 +138,9 @@ class AuthSession(SQLModel, table=True):
     expires_at: datetime
     revoked: bool = False
     user_agent: str = ""
+    # A phone that scanned the seller's QR (`auth.Guest`): it may show the tiles in a room,
+    # and nothing else of the account.
+    guest: bool = False
 
 
 # The revisions that make and change the tables.

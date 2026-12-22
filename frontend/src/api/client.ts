@@ -38,7 +38,7 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
  * there says the code has ended, and a phone that is signed in stays signed in.
  */
 function sessionEnded(url: string, method: string): boolean {
-  if (url === "/api/phone-upload/opened" || url === "/api/phone-upload/photo") return false;
+  if (["/api/phone-upload/opened", "/api/phone-upload/photo", "/api/guest/room"].includes(url)) return false;
   if (!url.startsWith("/api/auth/")) return true;
   return url === "/api/auth/me" && method === "PATCH";
 }

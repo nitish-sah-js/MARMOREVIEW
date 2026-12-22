@@ -34,6 +34,7 @@ export function TopBar({ page, user, onHome }: { page: Page; user: Who | null; o
   };
   // the company, else the person's name, else (an account with neither) the email
   const company = user ? user.shop_name || user.display_name || user.email : "";
+  const guest = user?.role === "guest"; // a phone that scanned the QR: the seller's tiles, not their account
   return (
     <header ref={bar} className={"topbar" + (hidden ? " is-hidden" : "")}>
       <a className="topbar-logo" href="#" aria-label="MarmorView home" onClick={() => onHome?.()}>
@@ -43,18 +44,20 @@ export function TopBar({ page, user, onHome }: { page: Page; user: Who | null; o
       {page === "admin" ? (
         <>
           <span className="hint">Admin</span>
+          <a href="#demo-rooms">Demo rooms</a>
           <a href="#seller">Seller page</a>
         </>
       ) : user ? (
         <>
           {user.role === "admin" && <a href="#admin">Admin</a>}
+          {user.role === "admin" && page !== "demo-rooms" && <a href="#demo-rooms">Demo rooms</a>}
         </>
       ) : null}
       {!user && <ThemeToggle />}
       {user && (
         <div className="topbar-actions">
           <ThemeToggle />
-          {page === "seller" ? (
+          {guest ? null : page === "seller" ? (
             <a className="topbar-showroom" href="#" onClick={() => onHome?.()}>
               Go to Visualizer <ExternalIcon />
             </a>
@@ -63,7 +66,7 @@ export function TopBar({ page, user, onHome }: { page: Page; user: Who | null; o
               Open Digital Showroom
             </a>
           )}
-          <AccountMenu onSignOut={signOut} />
+          {!guest && <AccountMenu onSignOut={signOut} />}
         </div>
       )}
     </header>

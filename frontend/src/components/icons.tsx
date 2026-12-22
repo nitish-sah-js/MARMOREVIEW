@@ -26,6 +26,8 @@ export const EditIcon = () => <Icon><path d="M4 20h4L19 9l-4-4L4 16z" /><path d=
 export const SplitIcon = () => <Icon><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 20 20 4" strokeDasharray="2 2.5" /></Icon>;
 export const FullscreenIcon = () => <Icon><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></Icon>;
 export const ExitFullscreenIcon = () => <Icon><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /></Icon>;
+export const TilesIcon = () => <Icon><path d="M4 20 9 9h6l5 11z" /><path d="M12 9v11M6.5 14.5h11M4 5h16" /></Icon>;
+export const ZoomIcon = () => <Icon><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M11 8v6M8 11h6" /></Icon>;
 export const CloseIcon = () => <Icon><path d="M6 6l12 12M18 6 6 18" /></Icon>;
 export const UploadIcon = () => <Icon><path d="M12 16V5m0 0-4 4m4-4 4 4M5 19h14" /></Icon>;
 export const ResetIcon = () => <Icon><path d="M4 12a8 8 0 1 0 2.5-5.8" /><path d="M4 4v5h5" /></Icon>;

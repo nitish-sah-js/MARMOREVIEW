@@ -512,6 +512,65 @@ def test_compose_wrong_kind_400(client, monkeypatch):
     assert r.status_code == 200, r.text
 
 
+def test_the_surface_map_is_the_room_as_it_is_drawn(client, monkeypatch):
+    """What the browser lights up under the mouse is what the room view draws: every surface's
+    outline as `drawing.drawn_room` gives it, not the scan's raw mask."""
+    import numpy as np
+
+    from app import storage
+    from app.pipeline import scan, straighten
+    from app.services import drawing, geometry_cache
+
+    s, room = _scene_room(client, monkeypatch)
+    r = client.get(f"/api/rooms/{room['id']}/surface-map")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png", r.text
+    got = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_UNCHANGED)
+    h, w = s.image.shape[:2]
+    k = min(1.0, drawing.MAP_LONG_SIDE / max(h, w))
+    assert got.dtype == np.uint8 and got.shape == (round(h * k), round(w * k))
+
+    room_scan = scan.load_scan(room["id"])
+    ids = [x["id"] for x in room["scan"]["surfaces"]]
+    assert ids == [x.id for x in room_scan.surfaces]  # a value's place is the scan block's
+    assert set(np.unique(got)) <= {0, *((i + 1) * drawing.MAP_STEP for i in range(len(ids)))}
+    photo = storage.load_image("rooms", f"{room['id']}.jpg")
+    geo = geometry_cache.room_geometry(room["id"])
+    _, planes = geometry_cache.wall_frames(room["id"], room_scan, geo, photo)
+    order = sorted(room_scan.surfaces, key=drawing.render_key)
+    outlines = drawing.drawn_room(room_scan, order, photo, straighten.photo_lines(photo), planes, geo).outlines
+    seen = np.zeros((h, w), np.uint8)
+    for x in order:
+        seen[outlines.get(x.id, x.alpha) >= 0.5] = (ids.index(x.id) + 1) * drawing.MAP_STEP
+    want = cv2.resize(seen, (got.shape[1], got.shape[0]), interpolation=cv2.INTER_NEAREST)
+    assert (got == want).mean() > 0.99
+    for name in ("floor", "wall-1", "wall-2", "counter-1"):
+        assert (got == (ids.index(name) + 1) * drawing.MAP_STEP).sum() > 500, name
+
+
+def test_the_surface_map_without_a_scan_409(client):
+    img, _ = syn.make_room()
+    room = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")}).json()
+    r = client.get(f"/api/rooms/{room['id']}/surface-map")
+    assert r.status_code == 409 and r.json()["detail"] == "this room has no automatic scan"
+    assert client.get("/api/rooms/0123456789abcdef/surface-map").status_code == 404
+
+
+def test_a_surface_past_the_maps_last_value_is_left_out():
+    import numpy as np
+
+    from app.pipeline import scan
+    from app.services import drawing
+
+    def surf(i):
+        a = np.zeros((40, 64), np.float32)
+        a[:, 2 * i:2 * i + 2] = 1.0
+        return scan.ScanSurface(f"wall-{i + 1}", "wall", f"Wall {i + 1}", None, (0.0, 0.0), a, source="hand")
+
+    room_scan = scan.RoomScan("ok", [surf(i) for i in range(32)], None)
+    got = drawing.surface_map(room_scan, np.zeros((40, 64, 3), np.uint8), None, {}, None)
+    assert got[0, 0] == drawing.MAP_STEP and got[0, 61] == 31 * drawing.MAP_STEP and got[0, 63] == 0
+
+
 def test_compose_without_scan_409(client):
     img, _ = syn.make_room()
     room = client.post("/api/rooms", files={"image": ("r.jpg", _jpg(img), "image/jpeg")}).json()
@@ -1651,6 +1710,124 @@ def test_compose_draws_the_box_over_the_wall_behind(client, monkeypatch):
     walls_only = saved[-1].astype(int)
     inner = cv2.erode((s.obj_axis >= 0).astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
     assert np.abs(out - walls_only).max(-1)[inner].mean() > 10
+
+
+# A pillar the label model calls "wall": 120 mm wide, 400 mm deep, on the back wall, floor to above
+# the view. The same scene as PILLAR / _room in test_leftover.py (written out again: tests/ has no
+# shared module for it).
+PILLAR = (900.0, 1020.0, 2600.0, 3000.0, -2000.0)
+
+
+def _pillar_room(client, monkeypatch, leftovers=True):
+    """A room with a deep pillar the labeller calls wall; `leftovers` is MARBLE_WALL_LEFTOVERS."""
+    from app.pipeline import depth, labels
+    from app.pipeline.labels import WALL
+
+    monkeypatch.setenv("MARBLE_WALL_LEFTOVERS", "on" if leftovers else "off")
+    s = syn.Scene(yaw_deg=0, pitch_deg=5, wall_z=3000.0, ceiling_y=-1300.0, side_wall_x=-1500.0, obj=PILLAR)
+    lab = s.labels.copy()
+    lab[s.part == s.OBJ] = WALL
+    monkeypatch.setattr(labels, "get_labeler", lambda: _StubLabeler(lab))
+    monkeypatch.setattr(depth, "get_estimator", lambda: _StubEstimator(s.geometry(stride=4)))
+    png = cv2.imencode(".png", s.image)[1].tobytes()
+    r = client.post("/api/rooms", files={"image": ("r.png", png, "image/png")})
+    assert r.status_code == 200, r.text
+    return s, r.json()
+
+
+def test_an_uploaded_room_with_a_deep_pillar_offers_it_as_a_box(client, monkeypatch):
+    s, room = _pillar_room(client, monkeypatch)
+    faces_ = [x for x in room["scan"]["surfaces"] if x["group"] == "box-1"]
+    assert sorted(x["label"] for x in faces_) == ["Box 1 front", "Box 1 side"]
+    assert all(x["kind"] == "wall" for x in faces_)
+    from app.pipeline import scan
+    from app.services import scanning
+    # the scan made them (the API's block does not say; scan.json's `made_by` does): a rescan may replace them
+    assert {x.source for x in scan.load_scan(room["id"]).surfaces if x.group} == {"scan"}
+    assert scanning.scan_summary(room["id"])["hand_surfaces"] == 0
+
+
+def test_a_deep_pillar_is_left_alone_with_the_switch_off(client, monkeypatch):
+    s, room = _pillar_room(client, monkeypatch, leftovers=False)
+    assert not [x for x in room["scan"]["surfaces"] if x["group"]]
+
+
+def test_the_pillar_is_drawn_with_the_walls_tile(client, monkeypatch):
+    """Compose with one wall layer for "all walls": with the pillar found its pixels are
+    the tile's, not the photo's; without it the same pixels stay the photo's."""
+    import numpy as np
+
+    from app import storage
+
+    marble = _post_marble(client, surfaces="wall").json()
+    saved = _capture_renders(monkeypatch)
+
+    def moved(leftovers):
+        """The mean grey-level change over the pillar's pixels, render against photo."""
+        s, room = _pillar_room(client, monkeypatch, leftovers=leftovers)
+        rid = room["id"]
+        walls = [x["id"] for x in room["scan"]["surfaces"] if x["kind"] == "wall"]
+        r = client.post(f"/api/rooms/{rid}/compose", json={"layers": [_layer(marble["id"], walls)]})
+        assert r.status_code == 200, r.text
+        photo = storage.load_image("rooms", f"{rid}.jpg").astype(int)
+        diff = np.abs(saved[-1].astype(int) - photo).max(-1)
+        return diff[s.part == s.OBJ].mean()
+
+    on = moved(True)
+    off = moved(False)
+    assert on > 10, on
+    assert off < on / 2, (off, on)
+
+
+def test_the_cross_removes_every_face_of_a_scan_made_box(client, monkeypatch):
+    s, room = _pillar_room(client, monkeypatch)
+    sid = next(x["id"] for x in room["scan"]["surfaces"] if x["group"] == "box-1")
+    r = client.delete(f"/api/rooms/{room['id']}/scan/surfaces/{sid}")
+    assert r.status_code == 200, r.text
+    assert not [x for x in r.json()["surfaces"] if x["group"]]  # the route answers the scan block itself
+
+
+def test_a_hand_edit_clears_the_reasons_the_scan_saved(client, monkeypatch):
+    """`scan.json` lists the pieces the scan left bare or clad; once a person has removed the box
+    (or replaced a surface, or saved a clad object) those pixels are not what it described."""
+    from app.pipeline import scan
+
+    s, room = _pillar_room(client, monkeypatch)
+    rid = room["id"]
+    assert [d["group"] for d in scan.load_scan(rid).leftovers] == ["box-1"]
+    sid = next(x["id"] for x in room["scan"]["surfaces"] if x["group"] == "box-1")
+    assert client.delete(f"/api/rooms/{rid}/scan/surfaces/{sid}").status_code == 200
+    assert scan.load_scan(rid).leftovers == []
+
+
+def test_adding_a_surface_by_hand_clears_the_reasons_the_scan_saved(client, monkeypatch):
+    from app.pipeline import scan
+
+    s, room = _pillar_room(client, monkeypatch)
+    rid = room["id"]
+    assert scan.load_scan(rid).leftovers
+    back = max((x for x in scan.load_scan(rid).surfaces if x.kind == "wall" and not x.group), key=lambda x: (x.alpha >= 0.5).sum())
+    seg = client.post(f"/api/rooms/{rid}/segment",
+                      json={"points": [_wall_click(s, back.alpha)], "labels": [1], "surface": "wall"})
+    assert seg.status_code == 200, seg.text
+    seg = seg.json()
+    r = client.post(f"/api/rooms/{rid}/scan/surfaces", json={
+        "kind": "wall", "mask_id": seg["mask_id"], "quad": seg["quad"], "quad_width_mm": seg["quad_width_mm"],
+        "quad_height_mm": seg["quad_height_mm"]})
+    assert r.status_code == 200, r.text
+    assert scan.load_scan(rid).leftovers == []
+
+
+def test_the_splits_save_keeps_the_reasons(client, monkeypatch):
+    """A split changes no coverage: what the scan said about its bare pieces still holds."""
+    from app.pipeline import scan
+
+    s, room = _pillar_room(client, monkeypatch)
+    rid = room["id"]
+    wall = next(x["id"] for x in room["scan"]["surfaces"] if x["kind"] == "wall" and not x["group"])
+    r = client.put(f"/api/rooms/{rid}/scan/surfaces/{wall}/splits", json={"lines": [[400, 0, 400, 700]], "parts": {}})
+    assert r.status_code == 200, r.text
+    assert [d["group"] for d in scan.load_scan(rid).leftovers] == ["box-1"]
 
 
 def test_clad_closes_the_hairline_between_the_object_and_the_wall(client, monkeypatch):

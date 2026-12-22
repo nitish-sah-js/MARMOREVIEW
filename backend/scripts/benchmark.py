@@ -24,6 +24,21 @@ layout, SAM, coverage), in memory: nothing of the room is written. Per kind it r
 and for the whole photo `tile_on_object`: % of the pixels that are no surface at all
 which got tile (the worst error: the scan must err towards objects).
 
+`wall_bare` is the share of the wall-labelled pixels the scan leaves under no surface
+(`pipeline/leftover.py`), and `leftovers` says why, one reason per bare piece (`REASONS`): it
+is how the switches that tile such wall are judged (`MARBLE_WALL_MIN_BAND`,
+`MARBLE_WALL_LEFTOVERS`). It is read off the scan, not the truth, so it moves when a
+switch does even where the truth has no wall there; `scripts/bare_walls.py` is the same
+number over the stored scans, with no model.
+
+`wall_pieces` is what the room view shows of the plain walls, in pieces (`pipeline/pieces.py`'s
+`scattered`, on the drawn outlines with every surface laid): `pieces` the pieces beyond one a
+wall, `apart` those of them that are not the wall (a speck, or a piece the floor's or another
+wall's tile cuts off from it: a wall seen on both sides of a pillar is not apart), `px` their
+pixels, `share` those over the walls' seen pixels (`wall apart` in --compare). It is read off the
+picture, whether or not the truth has wall there; with `MARBLE_WALL_PIECES` on the scan and the
+room view take such pieces out, and what is left is a wall a person made.
+
 Every wrong pixel is also charged to a stage: `label` when the label model's own code
 was already wrong there (a missed floor pixel it called OBJECT), else `after_label`
 (the label was right and the layout / object cut / depth gate / straightening lost or
@@ -68,6 +83,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -80,12 +96,12 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from app.benchmark import KINDS, SURFACE_KIND, freeze, kind_masks, person_drawn  # noqa: E402
-from app.pipeline import scan  # noqa: E402
+from app.pipeline import leftover, pieces, scan  # noqa: E402
 from app.pipeline.labels import COUNTERTOP, FLOOR, OBJECT, WALL  # noqa: E402
 
 KIND_CODES = {"floor": FLOOR, "wall": WALL, "countertop": COUNTERTOP}
 BOUNDARY_PX = 3
-SECRET_WORDS = ("PASSWORD", "SECRET", "KEY", "TOKEN")
+SECRET_WORDS = ("PASSWORD", "SECRET", "KEY", "TOKEN", "DATABASE", "DSN")  # a database address carries its password
 HOLDOUT_FILE = Path(__file__).resolve().with_name("benchmark_holdout.json")
 SPLITS = ("all", "holdout", "tuning")
 
@@ -393,6 +409,25 @@ def wall_planes_in_memory(room_scan: scan.RoomScan, geo) -> dict:
     return level.wall_planes(room_scan.surfaces, geo, fit.normal)
 
 
+def drawn_surfaces(room_scan: scan.RoomScan) -> list:
+    """The scan's surfaces a tile can be laid on, in the order the room view draws them
+    (`drawn_alphas` returns one alpha per surface, in this order)."""
+    from app.products import PRODUCT_SURFACE
+    from app.services import drawing
+
+    return sorted((s for s in room_scan.surfaces if s.kind in PRODUCT_SURFACE), key=drawing.render_key)
+
+
+def wall_pieces(room_scan: scan.RoomScan, drawn: Alphas) -> dict:
+    """What the room view shows of the plain walls, in pieces (`pieces.scattered`): `drawn` as
+    `drawn_alphas` gives it, every surface laid. A wall a later surface covers in part is counted
+    by what is seen of it."""
+    surfaces = drawn_surfaces(room_scan)
+    plain = {s.id for s in surfaces if s.kind == "wall" and not s.group}
+    return pieces.scattered([(s.id, alpha) for s, (_, alpha) in zip(surfaces, drawn)], plain,
+                            plain | {s.id for s in surfaces if s.kind == "floor"})
+
+
 def drawn_alphas(room_scan: scan.RoomScan, photo: np.ndarray, geo, skirting: str | None = None) -> Alphas:
     """Every surface's alpha as the room view draws it with every surface laid: the plain
     walls and the floor through `services.drawing.drawn_outlines` (the compose's own
@@ -405,10 +440,9 @@ def drawn_alphas(room_scan: scan.RoomScan, photo: np.ndarray, geo, skirting: str
     (`config.EDGE_REFERENCE_OVERHANG_MM`): a product's thinner slab would score its
     thickness, not the drawing. The room is unmeasured (scale 1)."""
     from app.pipeline import config, countertop, layout, straighten
-    from app.products import PRODUCT_SURFACE
     from app.services import drawing
 
-    surfaces = sorted((s for s in room_scan.surfaces if s.kind in PRODUCT_SURFACE), key=drawing.render_key)
+    surfaces = drawn_surfaces(room_scan)
     lines = straighten.photo_lines(photo)
     outlines = drawing.drawn_outlines(room_scan, surfaces, photo, lines, wall_planes_in_memory(room_scan, geo), geo,
                                       skirting)
@@ -470,6 +504,22 @@ def summarise(rooms: dict[str, dict]) -> dict:
         row["wrong_px"] = int(label + after)
         out["kinds"][k] = row
     out["tile_on_object"] = float(np.mean([r["tile_on_object"] for r in rooms.values()])) if rooms else 0.0
+    # a result written before the bare wall was counted has neither
+    bare = [r for r in rooms.values() if "wall_bare" in r]
+    if bare:
+        out["wall_bare"] = _median(r["wall_bare"] for r in bare)
+        reasons: dict[str, int] = {}
+        for r in bare:
+            for p in r.get("leftovers") or []:
+                reasons[p["reason"]] = reasons.get(p["reason"], 0) + 1
+        out["leftovers"] = reasons
+    # a result written before the walls' pieces were counted has none
+    apart = [r["wall_pieces"] for r in rooms.values() if "wall_pieces" in r]
+    if apart:
+        out["wall_pieces"] = {"rooms": sum(1 for w in apart if w["apart"]), "of": len(apart),
+                              "apart": sum(w["apart"] for w in apart), "px": sum(w["px"] for w in apart),
+                              "walls": sum(w["walls"] for w in apart),
+                              "pieces": sum(w.get("pieces", w["apart"]) for w in apart)}
     measured = [r["measures"] for r in rooms.values() if "measures" in r]
     if measured:
         out["measures"] = {v: _summarise_variant([m[v] for m in measured if isinstance(m.get(v), dict)
@@ -522,12 +572,21 @@ def room_values(room: dict) -> dict[str, float]:
         for name in ("halo", "rim", "object_eroded"):
             if m["objects"][name] is not None:
                 out[f"{v} {name}"] = m["objects"][name]
+    # the room's own numbers, not a variant's (and a result from before the bare wall has no `wall_bare`)
+    wall = (room.get("kinds") or {}).get("wall") or {}
+    out["wall bare"] = room.get("wall_bare")
+    out["wall missed"] = wall.get("missed")
+    out["wall extra"] = wall.get("extra")
+    out["tile on object"] = room.get("tile_on_object")
+    out["wall apart"] = (room.get("wall_pieces") or {}).get("share")
     return {k: float(x) for k, x in out.items() if x is not None}
 
 
 # how far a room's number must move to count as moved, and whether up is better
 TOLERANCE = {"outline": 0.005, "seam median": 0.25, "gap": 0.005, "climb": 0.1,
-             "halo": 20.0, "rim": 20.0, "object_eroded": 5.0}
+             "halo": 20.0, "rim": 20.0, "object_eroded": 5.0,
+             "wall bare": 0.01, "wall missed": 0.01, "wall extra": 0.002, "tile on object": 0.002,
+             "wall apart": 0.002}
 HIGHER_IS_BETTER = ("outline",)
 
 
@@ -623,8 +682,9 @@ def upload_models(photo: np.ndarray, times: dict) -> None:
 
 
 def switches() -> dict[str, str]:
-    """The run's MARBLE_* settings (never a secret)."""
-    return {k: v for k, v in sorted(os.environ.items())
+    """The run's MARBLE_* settings (never a secret: a key that names one is left out, and the
+    credentials of an address in a value that is kept are masked, `scheme://***@host`)."""
+    return {k: re.sub(r"(://)[^/@\s]*@", r"\1***@", v) for k, v in sorted(os.environ.items())
             if k.startswith("MARBLE_") and not any(w in k for w in SECRET_WORDS)}
 
 
@@ -705,6 +765,8 @@ def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=pri
                 shape = photo.shape[:2]
                 truth = load_truth(d)
                 per[d.name] = score_room(truth, kind_masks(result, shape), codes)
+                per[d.name]["wall_bare"] = leftover.bare_wall_share(result.labels, result.surfaces)
+                per[d.name]["leftovers"] = [{k: p[k] for k in ("reason", "px", "group")} for p in result.leftovers]
                 per[d.name]["seconds"] = round(seconds, 2)
                 per[d.name]["size"] = [shape[1], shape[0]]
                 drawn, fixes = person_drawn(d.name, shape, until=meta.get("frozen_at"), training=training)
@@ -715,6 +777,7 @@ def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=pri
                     alphas = drawn_alphas(result, photo, geo, skirting)
                     times["drawn"] = time.perf_counter() - t
                     measures["drawn"] = measure(truth, alphas, codes, result.labels, drawn)
+                    per[d.name]["wall_pieces"] = wall_pieces(result, alphas)
                 except Exception as e:  # the scan's numbers still count
                     measures["drawn"] = {"error": str(e)}
                     log(f"  {d.name}: the drawn outlines FAILED: {e}")
@@ -759,6 +822,16 @@ def table(summary: dict) -> str:
                  f"({summary['rooms']} rooms)")
     lines.append("label share = the wrong pixels the label model already had wrong; "
                  "the rest were lost after it")
+    if summary.get("wall_bare") is not None:
+        why = summary.get("leftovers") or {}
+        order = [r for r in leftover.REASONS if r in why] + sorted(r for r in why if r not in leftover.REASONS)
+        lines.append(f"wall left bare: median {100 * summary['wall_bare']:.1f} % of the wall-labelled pixels"
+                     + ("; " + ", ".join(f"{r} {why[r]}" for r in order) if order else ""))
+    if summary.get("wall_pieces") is not None:
+        w = summary["wall_pieces"]
+        lines.append(f"walls in pieces, as drawn: {w['apart']} pieces apart from their wall ({w['px']} px) "
+                     f"in {w['rooms']} of {w['of']} rooms; {w['walls']} walls, "
+                     f"{w['pieces'] - w['apart']} more pieces behind what stands before them")
     for v, s in (summary.get("measures") or {}).items():
         lines.append(f"\n{v}: medians over the rooms (all edges | edges a person drew, rooms judged)")
         for k, o in s["outline"].items():
@@ -796,6 +869,12 @@ def compare(a: dict, b: dict) -> str:
                      f"missed {100 * (y['missed'] - x['missed']):+.2f}%, extra {100 * (y['extra'] - x['extra']):+.2f}%, "
                      f"bndF {y['boundary_f'] - x['boundary_f']:+.3f}")
     lines.append(f"tile on object {100 * sa['tile_on_object']:.2f}% -> {100 * sb['tile_on_object']:.2f}%")
+    if sa.get("wall_bare") is not None and sb.get("wall_bare") is not None:
+        lines.append(f"wall left bare (median) {100 * sa['wall_bare']:.1f}% -> {100 * sb['wall_bare']:.1f}%")
+    if sa.get("wall_pieces") is not None and sb.get("wall_pieces") is not None:
+        x, y = sa["wall_pieces"], sb["wall_pieces"]
+        lines.append(f"pieces apart from their wall {x['apart']} ({x['px']} px, {x['rooms']} rooms) -> "
+                     f"{y['apart']} ({y['px']} px, {y['rooms']} rooms)")
     rows = moved(a, b)
     if rows:
         lines.append(f"\n{'measure':40s} {'median A':>9s} {'median B':>9s} {'rooms':>5s} {'better':>6s} {'worse':>5s}")
