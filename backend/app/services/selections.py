@@ -50,7 +50,7 @@ def selection(room: Room, img: np.ndarray, mask: np.ndarray, surface: str, segme
             r.focal_px, r.focal_source = plane.focal_px, "vanishing"
             s.add(r)
             s.commit()
-    log.info("plane %s via %s (f=%.0f)", room.id, plane.source, plane.focal_px or room.focal_px)
+    log.debug("plane %s via %s (f=%.0f)", room.id, plane.source, plane.focal_px or room.focal_px)
     return selection_block(mask_id, mask, segmenter, plane, room.focal_px, scaling.room_scale(room))
 
 

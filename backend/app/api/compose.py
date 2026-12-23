@@ -6,13 +6,12 @@ walls' one frame, each surface's parts, the clad objects' light, and the band la
 from __future__ import annotations
 
 import logging
-import time
 
 import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from .. import auth, schemas, storage
+from .. import auth, logs, schemas, storage
 from ..pipeline import band, config, countertop, intrinsic, roomscale, skirting
 from ..pipeline.render import render_surface
 from ..products import (DEFAULT_EDGE_PROFILE, DEFAULT_OVERHANG_MM, DEFAULT_THICKNESS_MM, PRODUCT_SURFACE,
@@ -27,9 +26,12 @@ router = APIRouter()
 def compose(room_id: str, body: schemas.ComposeIn, user: auth.Caller = Depends(auth.require_caller)):
     """Render several scanned surfaces (each layer: one product and look) into one image.
     It is the room's finished picture from now on, and the tiles on it are on record."""
-    out, mode, laid = draw(room_id, body, user)
+    steps = logs.Steps()
+    out, mode, laid = draw(room_id, body, user, steps)
     name = f"{room_id}/{storage.new_id()}.jpg"  # in the room's own folder: the file is the room's owner's
     storage.save_image("renders", name, out)
+    steps.done("save")
+    log.info("image %s: %dx%d drawn in %s", room_id[:4], out.shape[1], out.shape[0], steps, extra=logs.GOOD)
     room_record.laid(room_id, user.id, laid)
     room_record.finished(room_id, name)
     return {"image_url": storage.url("renders", name), "skirting": mode}
@@ -50,10 +52,16 @@ def surface_map(room_id: str, user: auth.Caller = Depends(auth.require_caller)) 
     return Response(cv2.imencode(".png", seen)[1].tobytes(), media_type="image/png")
 
 
-def draw(room_id: str, body: schemas.ComposeIn, user: auth.Caller) -> tuple[np.ndarray, str, dict[tuple[str, str], str]]:
+# What a kind of surface is called in the log's times.
+_STEP = {"floor": "floor", "wall": "walls", "countertop": "countertops", "counter_edge": "countertops"}
+
+
+def draw(room_id: str, body: schemas.ComposeIn, user: auth.Caller,
+         steps: logs.Steps | None = None) -> tuple[np.ndarray, str, dict[tuple[str, str], str]]:
     """The room with its layers drawn: the image, what the skirting did (`on` / `off` /
     `none`) and the tiles laid, as (surface, product id) -> product name. Nothing is
-    written: the scripts that only look call this."""
+    written: the scripts that only look call this. `steps` is told how long each part took."""
+    steps = steps or logs.Steps()
     room = scanning.own_room(room_id, user)
     # The room is drawn in its one scale (`pipeline/roomscale.py`): from here on every
     # surface's plane, grid origin and seam geometry is in real mm, like the products.
@@ -103,8 +111,7 @@ def draw(room_id: str, body: schemas.ComposeIn, user: auth.Caller) -> tuple[np.n
     shading, shading_key = intrinsic.load_shading(room_id), intrinsic.shading_key(room_id)
     covered = drawing.covered(room_scan.labels, out.shape[:2])
     geo = geometry_cache.room_geometry(room_id)
-    t0 = time.perf_counter()
-    spent = [0.0] * len(body.layers)
+    steps.done("load")
     tiled = np.zeros(out.shape[:2], bool)  # where a surface is already laid
     # A worktop is drawn with all its front faces, as one slab, with its top's
     # layer (an edge listed on its own follows its top when the top is laid too).
@@ -126,6 +133,7 @@ def draw(room_id: str, body: schemas.ComposeIn, user: auth.Caller) -> tuple[np.n
     drawn = drawing.drawn_room(room_scan, [surf for _, surf in jobs], photo, lines, wall_planes, geo, mode,
                                frames=frames, floor=floor_plane)
     outlines = drawn.outlines
+    steps.done("outlines")
     floor_layer = next((i for i, surf in jobs if surf.kind == "floor"), None)
     bands = dict(drawn.bands) if floor_layer is not None else {}  # the bands not drawn yet
     befores = {}  # wall id: the image before that wall was drawn, while its band waits
@@ -195,7 +203,7 @@ def draw(room_id: str, body: schemas.ComposeIn, user: auth.Caller) -> tuple[np.n
             continue
         if bands and (surf.group or surf.kind in ("countertop", "counter_edge")):
             out, bands = draw_bands(out), {}  # after every plain wall, before a clad object or a worktop
-        t = time.perf_counter()
+            steps.done("skirting")
         if surf.kind in ("countertop", "counter_edge"):
             top_id = surf.id if surf.kind == "countertop" else countertop.top_id_of(surf.id)
             top = by_id.get(top_id) if top_id else None
@@ -228,12 +236,12 @@ def draw(room_id: str, body: schemas.ComposeIn, user: auth.Caller) -> tuple[np.n
                 out = draw_band(out, sid, bands.pop(sid), drawn.covers[sid], befores.pop(sid))
             tiled |= alpha >= 0.5
             done.add(surf.id)
-        spent[i] += time.perf_counter() - t
+        steps.done("boxes" if surf.group else _STEP.get(surf.kind, surf.kind))
     if bands:
         out, bands = draw_bands(out), {}
-    log.info("compose %s in %.2fs (%s)", room_id, time.perf_counter() - t0,
-             ", ".join(f"layer {i + 1}: {s:.2f}s" for i, s in enumerate(spent)))
+        steps.done("skirting")
     if config.band_enabled():
         codes = {band.KIND_CODE[surf.kind] for _, surf in jobs if surf.kind in band.KIND_CODE and not surf.group}
         out = band.retone(out, photo, room_scan.labels, tiled, codes)
+        steps.done("rim")
     return out, mode or "none", laid

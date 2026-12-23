@@ -135,8 +135,8 @@ def apply_loop(image_bgr: np.ndarray, polygon, mode: str, base: np.ndarray | Non
     if not snap:
         base = np.zeros(shape, bool) if mode == "redraw" else base.astype(bool)
         out = loop if mode == "redraw" else (base | loop if mode == "add" else base & ~loop)
-        log.info("loop %s %s exact: %d px shape, %d -> %d px", room_id or "-", mode, int(loop.sum()),
-                 int(base.sum()), int(out.sum()))
+        log.debug("loop %s %s exact: %d px shape, %d -> %d px", room_id or "-", mode, int(loop.sum()),
+                  int(base.sum()), int(out.sum()))
         return out.copy()
 
     base = np.zeros(shape, bool) if mode == "redraw" else base.astype(bool)
@@ -222,10 +222,10 @@ def apply_loop(image_bgr: np.ndarray, polygon, mode: str, base: np.ndarray | Non
         kept = gate_by_depth(image_bgr, out, changed, geo)
         gated = int((out & ~kept).sum())
         out = kept
-    log.info("loop %s %s: %d px loop, %d -> %d px in %.2fs (%s)", room_id or "-", mode, int(loop.sum()),
-             int(base.sum()), int(out.sum()), time.perf_counter() - t, "sam" if thing is not None else "grabcut")
+    log.debug("loop %s %s: %d px loop, %d -> %d px in %.2fs (%s)", room_id or "-", mode, int(loop.sum()),
+              int(base.sum()), int(out.sum()), time.perf_counter() - t, "sam" if thing is not None else "grabcut")
     if gated:
-        log.info("loop %s %s: depth gate took %d px off the plane", room_id or "-", mode, gated)
+        log.debug("loop %s %s: depth gate took %d px off the plane", room_id or "-", mode, gated)
     return out
 
 
@@ -287,8 +287,8 @@ def apply_edge(base: np.ndarray, line) -> np.ndarray:
     reach = nearest[np.clip(bucket, 0, nb - 1)]  # inf: the selection does not come back here
     crop[keep_side & (s < reach) & np.isfinite(reach)] = True
     out[by0:by1, bx0:bx1] = crop
-    log.info("edge: %.0f px line, %d px trimmed, %d px filled", length, int((base & ~out).sum()),
-             int((out & ~base).sum()))
+    log.debug("edge: %.0f px line, %d px trimmed, %d px filled", length, int((base & ~out).sum()),
+              int((out & ~base).sum()))
     return out
 
 

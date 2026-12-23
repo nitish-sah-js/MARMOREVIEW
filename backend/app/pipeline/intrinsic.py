@@ -23,7 +23,7 @@ import time
 import cv2
 import numpy as np
 
-from .. import storage
+from .. import logs, storage
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +57,10 @@ class MarigoldDecomposer:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         if pipe is None:
             from diffusers import MarigoldIntrinsicsPipeline
+            from diffusers.utils import logging as diffusers_log
 
+            if not logs.debug_on():
+                diffusers_log.disable_progress_bar()
             dtype = torch.float16 if self.device == "cuda" else torch.float32
             kwargs = {"variant": "fp16"} if dtype == torch.float16 else {}
             pipe = MarigoldIntrinsicsPipeline.from_pretrained(self.CHECKPOINT, torch_dtype=dtype, **kwargs)
@@ -116,7 +119,7 @@ class MarigoldDecomposer:
         lum = shd @ np.array([0.299, 0.587, 0.114], np.float32)
         lum = cv2.resize(lum, (w, h), interpolation=cv2.INTER_LINEAR)
         lum = np.maximum(lum, 1e-4)
-        log.info("marigold shading in %.2fs", time.perf_counter() - t)
+        log.debug("marigold shading in %.2fs", time.perf_counter() - t)
         return (lum / np.median(lum)).astype(np.float32)
 
 

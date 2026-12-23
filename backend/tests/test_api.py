@@ -493,6 +493,20 @@ def test_compose_takes_a_tile_per_wall(client, monkeypatch):
     assert client.post(url, json={"layers": [_layer(one, [f"w-{k}"]) for k in range(21)]}).status_code == 422
 
 
+def test_the_log_says_how_long_the_finished_image_took(client, monkeypatch, caplog):
+    import re
+
+    _, room = _scene_room(client, monkeypatch)
+    tile = _post_marble(client, surfaces="floor,wall").json()["id"]
+    walls = [x["id"] for x in room["scan"]["surfaces"] if x["kind"] == "wall"]
+    caplog.set_level("INFO", logger="marble")
+    r = client.post(f"/api/rooms/{room['id']}/compose", json={"layers": [_layer(tile, ["floor", *walls])]})
+    assert r.status_code == 200, r.text
+    line, = [r.getMessage() for r in caplog.records if r.getMessage().startswith("image ")]
+    assert re.fullmatch(rf"image {room['id'][:4]}: \d+x\d+ drawn in [\d.]+s, [\d.]+s of CPU time "
+                        r"\(load [\d.]+s, outlines [\d.]+s, floor [\d.]+s, walls [\d.]+s, save [\d.]+s\)", line), line
+
+
 def test_compose_unknown_surface_400(client, monkeypatch):
     _, room = _scene_room(client, monkeypatch)
     marble = _post_marble(client).json()

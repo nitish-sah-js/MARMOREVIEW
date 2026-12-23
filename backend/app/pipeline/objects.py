@@ -449,7 +449,7 @@ def refine_objects(image_bgr: np.ndarray, labels: np.ndarray, refiner=None,
     if protect is not None and protect.any():
         out[protect] = COUNTERTOP  # a promoted countertop's top is not furniture
     n = {name: via.count(name) for name in (refiner.name, classic.name)}
-    log.info("objects: %d regions (%s, kept as labelled %d; %d in tiles), band %d px, %+d object px, %.2fs",
-             len(regions), ", ".join(f"{k} {v}" for k, v in n.items()), via.count(None), tiled, band,
-             int((out == OBJECT).sum() - obj.sum()), time.perf_counter() - t0)
+    log.debug("objects: %d regions (%s, kept as labelled %d; %d in tiles), band %d px, %+d object px, %.2fs",
+              len(regions), ", ".join(f"{k} {v}" for k, v in n.items()), via.count(None), tiled, band,
+              int((out == OBJECT).sum() - obj.sum()), time.perf_counter() - t0)
     return out

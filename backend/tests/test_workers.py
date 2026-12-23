@@ -44,9 +44,11 @@ def start_worker(on_workers):
     stop, lanes = threading.Event(), []
 
     def start(name="pc1"):
+        link = worker.Link(name, "RTX 4060")
         for lane in ("scan", "clicks"):
-            lanes.append(worker.Lane(TestClient(app, headers=AUTH), lane, name, stop))
+            lanes.append(worker.Lane(TestClient(app, headers=AUTH), lane, link, stop))
             lanes[-1].start()
+        return link
 
     yield start
     stop.set()
@@ -154,6 +156,69 @@ def test_a_room_left_by_a_worker_is_done_by_another(client, scene, on_workers, s
     upload.join(30)
     assert answer["r"].status_code == 200, answer["r"].text
     assert answer["r"].json()["scan"]["status"] == "ok"
+
+
+# ------------------------------------------------------------------ the log
+
+
+def _lines(caplog, logger):
+    return [r.getMessage() for r in caplog.records if r.name == logger]
+
+
+def test_the_app_and_the_worker_tell_the_same_story(client, scene, on_workers, start_worker, caplog):
+    from fastapi.testclient import TestClient
+
+    from app import worker
+    from app.main import app
+
+    caplog.set_level("INFO")
+    link = start_worker("office-pc")
+    rid = _upload(client, scene).json()["id"][:4]
+    worker.say_goodbye(TestClient(app, headers=AUTH), link)
+    ours, its = _lines(caplog, "marble.workers"), _lines(caplog, "marble.worker")
+    assert ours[0] == "+ office-pc (RTX 4060) joined (1 online)"
+    assert ours[1].startswith(f"scan {rid}: office-pc (RTX 4060) took it, waited")
+    assert any(line.startswith(f"scan {rid}: done by office-pc (RTX 4060) in") for line in ours)
+    assert ours[-1].startswith("- office-pc (RTX 4060) left after") and "1 scan" in ours[-1]
+    assert its.count("connected to the app as office-pc (RTX 4060)") == 1
+    assert f"scan {rid}: started" in its and its[-1] == "stopped; the app was told"
+    assert not on_workers._workers  # its open asks did not bring it back
+
+
+def test_a_lost_connection_is_told_once_for_both_lanes(caplog):
+    from app import worker
+
+    caplog.set_level("INFO")
+    link = worker.Link("pc", "CPU", "https://x")
+    for lane in ("scan", "clicks"):
+        link.up(lane)
+    for lane in ("scan", "clicks"):
+        link.lost(lane, "the app does not answer")
+    link.up("clicks")
+    link.up("scan")
+    assert _lines(caplog, "marble.worker") == ["connected to https://x as pc (CPU)",
+                                               "the app does not answer; asking again", "connected again"]
+
+
+def test_a_refused_worker_is_told_now_and_then(client, on_workers, monkeypatch, caplog):
+    from app.api import workers
+    from app.main import app
+
+    monkeypatch.setattr(workers, "_told", {})
+    for _ in range(3):
+        anonymous(app).post("/api/workers/next", headers={"Authorization": "Bearer wrong"})
+        anonymous(app).post("/api/workers/next?version=0", headers=AUTH)
+    lines = _lines(caplog, "marble.workers")
+    assert len(lines) == 2 and "MARBLE_WORKER_KEY" in lines[0] and "version 0" in lines[1]
+
+
+def test_a_scan_on_this_pc_is_told_too(client, scene, monkeypatch, caplog):
+    monkeypatch.setenv("MARBLE_GPU", "here")
+    caplog.set_level("INFO")
+    rid = _upload(client, scene).json()["id"][:4]
+    lines = _lines(caplog, "marble")
+    assert any(line.startswith(f"scan {rid}: started on this PC") for line in lines)
+    assert any(line.startswith(f"scan {rid}: done by this PC (") for line in lines)
 
 
 # ------------------------------------------------------------------ no worker
@@ -299,3 +364,16 @@ def test_a_worker_without_its_models_does_not_start(monkeypatch, capsys):
     assert "the depth model" in capsys.readouterr().err
     monkeypatch.delenv("MARBLE_WORKER_KEY")
     assert worker.main(["--server", "http://127.0.0.1:1"]) == 2
+
+
+def test_an_answer_that_is_late_names_who_was_at_it(on_workers, monkeypatch, caplog):
+    from fastapi import HTTPException
+
+    from app.services import gpu
+
+    on_workers.take("scan", "pc")
+    monkeypatch.setattr(gpu, "SCAN_WAIT_S", 0.2)
+    threading.Timer(0.05, lambda: on_workers.take("scan", "pc")).start()
+    with pytest.raises(HTTPException):
+        gpu.work_on_room("4f2a99", b"photo", None, ["scan"])
+    assert "scan 4f2a: given up after 0s, pc was still at it" in caplog.text

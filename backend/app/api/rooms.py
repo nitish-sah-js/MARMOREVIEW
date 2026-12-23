@@ -70,10 +70,10 @@ async def create_room(image: UploadFile = File(...),
         raise
     if geo is not None and not exif_focal:
         focal, source = geo.focal_px, "moge"
-    log.info("room %s: focal %.0f px (%s), exif %s, moge %s, head %s", rid, focal, source,
-             f"{exif_focal:.0f}" if exif_focal else "none",
-             f"{geo.focal_px:.0f}" if geo is not None else "none",
-             "yes" if head_received else "no")
+    log.debug("room %s: focal %.0f px (%s), exif %s, moge %s, head %s", rid, focal, source,
+              f"{exif_focal:.0f}" if exif_focal else "none",
+              f"{geo.focal_px:.0f}" if geo is not None else "none",
+              "yes" if head_received else "no")
     room = Room(id=rid, owner_id=user.id, image=fname, width=w, height=h, focal_px=focal, focal_source=source,
                 focal_exif_px=exif_focal, exif_head_received=head_received,
                 guest_id=user.visit if auth.is_guest(user) else None)

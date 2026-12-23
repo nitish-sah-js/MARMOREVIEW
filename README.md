@@ -472,14 +472,25 @@ Step by step, with the checks and what to do when something is wrong:
    MARBLE_SERVER=https://<the app's address>
    MARBLE_WORKER_KEY=<the same key>
    ```
-   Try it: `cd backend`, `.venv/Scripts/python -m app.worker`. "asking ... for work" means
-   it is connected; it stops with the reason when a model is missing. To start it with
+   Try it: `cd backend`, `.venv/Scripts/python -m app.worker`. "connected to ..." means
+   the app has answered; it stops with the reason when a model is missing. To start it with
    the PC, as administrator:
    `powershell -ExecutionPolicy Bypass -File backend\scripts\install_tasks.ps1 -Worker`
    (log: `backend/worker.log`).
 
-A worker switched off in the middle of a scan: after 20 seconds another one takes the
-room. The scan switches (`MARBLE_LABEL_MODEL`, `MARBLE_WALL_TOPS`, ...) belong in the
+The app's terminal (or `serve.log`) says who is there and which card did what:
+```
+19:04:12  INFO   workers   + office-pc (RTX 4060) joined (1 online)
+19:05:40  INFO   workers   scan 4f2a: office-pc (RTX 4060) took it, waited 0.3s
+19:05:58  INFO   workers   scan 4f2a: done by office-pc (RTX 4060) in 18.1s
+19:06:03  INFO   app       image 4f2a: 1600x1200 drawn in 1.42s, 3.90s of CPU time (load 0.12s, outlines 0.35s, floor 0.41s, walls 0.46s, save 0.08s)
+19:31:07  INFO   workers   - office-pc (RTX 4060) left after 26m: 1 scan (0 online: scans will be refused)
+```
+The finished image is drawn by the app, on its processor: the first time is the clock's, the CPU
+time adds up all the cores (and whatever else the app did at that moment).
+A worker stopped with Ctrl+C says goodbye and its room goes to another one at once. One
+switched off, or without internet, "went silent" (told after 20 to 35 seconds): after 20
+seconds another one takes the room. The scan switches (`MARBLE_LABEL_MODEL`, `MARBLE_WALL_TOPS`, ...) belong in the
 workers' settings then, the drawing ones stay in the app's. After an update of the code,
 update the workers too. Whoever has the key receives the sellers' room photos: give each
 rented machine up with a new key.
@@ -679,6 +690,10 @@ Env vars:
   `shading.npy` is ignored, so the tile is lit from the blurred photo instead. A
   room's cached shading records the model that made it (`shading.json`); one made by
   an earlier model is ignored until `scripts/relight_rooms.py` recomputes it.
+- `MARBLE_LOG=debug` - everything in the log of the app or of a worker: every request, the
+  steps inside a scan, the libraries' own lines. Without it only the workers, the scans, the finished images,
+  the changes made by hand, the refused / failed / slow (over 5 s) requests, the warnings
+  and the errors. `NO_COLOR=1` - no colour in the terminal (a log file never has any);
 - `MARBLE_PRELOAD` – load the models (MoGe, the label model, SAM 2, Marigold) when the
   server starts, in the background, so the first upload does not wait for them
   (about 30 s). **On by default**; `off` loads each on first use (the tests set it).
@@ -901,9 +916,10 @@ every route that takes its id, and only the admin has every seller's.
 | GET | `/api/guest/room` | the phone's visit: `{room}`, its newest room from a photo (the one it sent, once scanned; not a demo room) or null |
 | POST | `/api/phone-upload/photo` | the phone (header `X-Phone-Code`): the photo as the request's body (JPEG, PNG or WebP, 25 MB at most); once per code |
 | GET | `/api/scan-queue/{ticket}` | `{ahead}`: how many rooms are before the upload that carries this ticket (0: it is being scanned now; null: not in the line) |
-| POST | `/api/workers/next` | a GPU worker asks for work (`Authorization: Bearer <MARBLE_WORKER_KEY>`, not a session; `lane` `scan` / `clicks`, `worker`, `version`) -> a zip with the job, or 204 after about 15 s without one |
+| POST | `/api/workers/next` | a GPU worker asks for work (`Authorization: Bearer <MARBLE_WORKER_KEY>`, not a session; `lane` `scan` / `clicks`, `worker`, `version`, and for the log `run`, `card`; `hold=false`: answer at once) -> a zip with the job, or 204 after about 15 s without one |
 | POST | `/api/workers/jobs/{job_id}/alive` | the worker is still at it -> `{wanted}` |
 | POST | `/api/workers/jobs/{job_id}/done` | the job's answer, a zip -> `{wanted}` (false: another worker was first, or nobody waits any more) |
+| POST | `/api/workers/bye` | the worker was stopped (`run`: the id of its run): its job goes to another one now |
 | GET | `/api/presets` | the rooms the caller may start from: their own presets, then the demo rooms they have (`shared` true): [{`id`, `name`, `category`, `shared`, `image_url`, `width`, `height`}] |
 | POST | `/api/presets/{id}/open` | start from a preset: a room of the caller's own, copied from it (no scan runs) -> the same answer as an upload |
 | POST | `/api/rooms/{id}/preset` | `{name}` -> keep the caller's own room as a preset under that name (again: rename it) |

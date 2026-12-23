@@ -17,7 +17,7 @@ from PIL import Image
 from fastapi import HTTPException
 
 from . import gpu, room_files, scan_queue
-from .. import auth, storage, training
+from .. import auth, logs, storage, training
 from ..models import Room, session
 from ..pipeline import depth, geometry, intrinsic, labels, objects, scan
 
@@ -47,7 +47,7 @@ def estimate_geometry(room_id: str, img: np.ndarray, focal: float | None) -> dep
         log.exception("geometry estimation failed for %s", room_id)
         return None
     geo.save(storage.path("geometry", f"{room_id}.npz"))
-    log.info("geometry %s via %s in %.2fs (f=%.0f)", room_id, est.name, time.perf_counter() - t, geo.focal_px)
+    log.debug("geometry %s via %s in %.2fs (f=%.0f)", room_id, est.name, time.perf_counter() - t, geo.focal_px)
     return geo
 
 
@@ -69,7 +69,7 @@ def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None,
             label_map, hints = label_full(img)
         else:
             label_map, hints = labeler.label(img), None
-        log.info("labels %s via %s in %.2fs", room_id, labeler.name, time.perf_counter() - t)
+        log.debug("labels %s via %s in %.2fs", room_id, labeler.name, time.perf_counter() - t)
         # MoGe points are only consistent with MoGe's own focal length.
         # SAM embeds this in-memory photo; later clicks on the room (read back from the
         # saved JPEG) reuse that embedding, as clicks always did for their first image.
@@ -81,7 +81,7 @@ def scan_room(room_id: str, img: np.ndarray, geo: depth.RoomGeometry | None,
     except Exception:
         log.exception("room scan failed for %s", room_id)
         return scan.RoomScan("unavailable")
-    log.info("scan %s in %.2fs (label + planes + alphas + quads)", room_id, time.perf_counter() - t)
+    log.debug("scan %s in %.2fs (label + planes + alphas + quads)", room_id, time.perf_counter() - t)
     return result
 
 
@@ -97,7 +97,7 @@ def decompose_room(room_id: str, img: np.ndarray) -> None:
     except Exception:
         log.exception("intrinsic decomposition failed for %s", room_id)
         return
-    log.info("shading %s via %s in %.2fs", room_id, dec.name, time.perf_counter() - t)
+    log.debug("shading %s via %s in %.2fs", room_id, dec.name, time.perf_counter() - t)
 
 
 def scan_upload(room_id: str, img: np.ndarray, focal: float | None,
@@ -105,10 +105,14 @@ def scan_upload(room_id: str, img: np.ndarray, focal: float | None,
     """The models' part of an upload: the depth points, the scan, the lighting. On this
     machine's GPU one room at a time (`scan_queue`), or on whichever worker is free."""
     if not gpu.on_workers():
+        came = time.perf_counter()
         with scan_queue.turn(ticket):
+            t = time.perf_counter()
+            log.info("scan %s: started on this PC, waited %.1fs", room_id[:4], t - came, extra=logs.STARTED)
             geo = estimate_geometry(room_id, img, focal)
             room_scan = scan_room(room_id, img, geo)
             decompose_room(room_id, img)
+            _done_here("scan", room_id, t)
         return geo, room_scan
     gpu.work_on_room(room_id, storage.get_bytes("rooms", f"{room_id}.jpg"), focal,
                      [gpu.POINTS, gpu.SURFACES, gpu.LIGHT], ticket)
@@ -116,6 +120,11 @@ def scan_upload(room_id: str, img: np.ndarray, focal: float | None,
     points = storage.path("geometry", f"{room_id}.npz")
     geo = depth.RoomGeometry.load(points) if points.exists() else None
     return geo, scan.load_scan(room_id) or scan.RoomScan("unavailable")
+
+
+def _done_here(what: str, room_id: str, since: float) -> None:
+    log.info("%s %s: done by %s in %.1fs", what, room_id[:4], logs.Who("this PC", gpu.card()),
+             time.perf_counter() - since, extra=logs.GOOD)
 
 
 def ahead(ticket: str) -> int | None:
@@ -141,10 +150,12 @@ def remake(room: Room) -> None:
         return
     img = storage.load_image("rooms", room.image)
     with scan_queue.turn():  # the models: in the line, like an upload's scan
+        t = time.perf_counter()
         if no_points:
             estimate_geometry(room.id, img, room.focal_exif_px)
         if no_light:
             decompose_room(room.id, img)
+        _done_here("lighting" if no_light else "depth", room.id, t)
 
 
 def find_room(room_id: str) -> Room:

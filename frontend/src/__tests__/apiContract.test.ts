@@ -103,6 +103,7 @@ const NOT_CALLED_BY_THE_BROWSER = [
   "GET /api/health",
   "GET /api/rooms/{X}/scan",
   "GET /api/rooms/{X}/surface-map",
+  "POST /api/workers/bye",
   "POST /api/workers/jobs/{X}/alive",
   "POST /api/workers/jobs/{X}/done",
   "POST /api/workers/next",

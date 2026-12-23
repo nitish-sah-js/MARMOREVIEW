@@ -36,9 +36,8 @@ From the repository root, in Git Bash on Windows.
 | `cd backend && .venv/Scripts/python scripts/create_admin.py` | Makes the admin account (email and password from `.env.local`) | Once per database |
 | `powershell -ExecutionPolicy Bypass -File backend\scripts\install_tasks.ps1` (administrator) | The server starts with the PC, the backup runs every night | Once, on the PC that serves the sellers (README, "Keeping it online from this PC") |
 
-The rows are in a Postgres database, named by `MARBLE_DATABASE_URL` in `.env.local`; the
-server does not start without it. The tests use `MARBLE_TEST_DATABASE_URL`. The README
-says how to make both.
+The rows are in a Postgres database, named by `MARBLE_DATABASE_URL` in `.env.local` (without it
+the server does not start); the tests use `MARBLE_TEST_DATABASE_URL`. The README says how to make both.
 
 ## Folder map
 
@@ -47,6 +46,7 @@ backend/app/__init__.py                 reads the settings file (.env.local) bef
 backend/app/main.py                     the app only: middleware, error handler, model warm-up, routers, frontend/dist
 backend/app/worker.py                   a GPU worker, a program of its own: takes jobs from the app, brings the scans
 backend/app/errors.py                   the one answer to an error nobody planned for
+backend/app/logs.py                     what the app and the workers write in the terminal
 backend/app/schemas.py                  the request bodies of the room endpoints
 backend/app/products.py                 what a product may be: limits, defaults, the texture cache
 backend/app/auth.py                     passwords, sessions, and who may see what

@@ -219,8 +219,8 @@ def _snap_gate(image_bgr: np.ndarray, gate: np.ndarray, res: np.ndarray, owned: 
         region[y0:y1, x0:x1] |= _dilate(m, grow + SAFETY_PX + 2)
         snapped_comps.add(c)
     if clear:
-        log.info("gate snap: %d of %d clear regions in %.2fs (%d above %.0f %% of the image kept soft)",
-                 len(todo), len(clear), time.perf_counter() - t0, too_big, 100 * SNAP_MAX_FRAC)
+        log.debug("gate snap: %d of %d clear regions in %.2fs (%d above %.0f %% of the image kept soft)",
+                  len(todo), len(clear), time.perf_counter() - t0, too_big, 100 * SNAP_MAX_FRAC)
     if not region.any():
         return gate
     core = cv2.dilate(obj.astype(np.float32), np.ones((2 * SAFETY_PX + 1,) * 2, np.uint8))
@@ -498,7 +498,7 @@ def surface_alphas(image_bgr: np.ndarray, labels: np.ndarray, planes: list[ScanP
         if refine:
             for p in shell:
                 out[p.id] = remove_slivers(out[p.id], labels)
-            log.info("edge refine %.2fs", time.perf_counter() - t0)
+            log.debug("edge refine %.2fs", time.perf_counter() - t0)
 
     groups = _counter_groups(planes)
     if groups:

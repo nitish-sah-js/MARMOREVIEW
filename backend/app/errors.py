@@ -14,6 +14,8 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from . import logs
+
 log = logging.getLogger("marble")
 
 UNEXPECTED = "Something went wrong on the server."
@@ -26,4 +28,5 @@ def install(app: FastAPI) -> None:
     async def unexpected(request: Request, exc: Exception) -> JSONResponse:
         # the reason goes to the log, not to the caller: it may name a path or a row
         log.error("%s %s failed", request.method, request.url.path, exc_info=exc)
+        logs.told(exc)  # Starlette raises it again, and uvicorn would write it a second time
         return JSONResponse(status_code=500, content={"detail": UNEXPECTED})

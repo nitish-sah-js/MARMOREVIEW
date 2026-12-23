@@ -129,6 +129,11 @@ one that is also a common local name (`covered`, `parts`) is called through its 
 (`drawing.covered(...)`).
 
 The modules, from the endpoints down to `pipeline/`:
+- `logs.py` the log of the app and of the worker (`setup`, after uvicorn's own): one format, colour in a
+  terminal only, the date in a file. A line for every day is `log.info` on a `marble...` logger, an inner step is
+  `log.debug` (`MARBLE_LOG=debug` shows it). `extra=logs.GOOD / STARTED / LEFT / BAD` colours an event, a
+  `logs.Who(name, card)` argument a worker. `logs.Requests` tells only the refused, failed and slow requests, in
+  place of uvicorn's access log. `logs.Steps` times the finished image (`compose.draw(..., steps)`: one line per image). Text from outside goes through `logs.clean`. `test_logs.py`.
 - `auth.py` who is asking: the passwords (PBKDF2 from the standard library), the
   sessions (an opaque token in an httpOnly cookie; only its hash is in the
   database) and the ownership checks (`can_see_marble`, `owned_marble`). There is
@@ -798,7 +803,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   never `get_segmenter()` / `get_estimator()` itself: an endpoint that does would load the model into the
   web process. `gpu.work_on_room` / `WorkerSegmenter` put a job on `services/job_board.py` (two lanes,
   `scan` and `clicks`; a worker silent for `LEASE_S` loses its job to the next; this process's own, so one
-  web process) and wait; `app/worker.py` (its own program: no database, its files removed after each job)
+  web process) and wait; the board also keeps who is online (`Worker`, one per run of the program: `run` is its id) and
+  logs who joined, left (`POST /api/workers/bye`, Ctrl+C) or went silent (`Board.check`, every 2 s from `main._watch_workers`)
+  and which card did which job; `app/worker.py` (its own program: no database, its files removed after each job)
   takes it through `api/workers.py` (the key `MARBLE_WORKER_KEY`, not a session) and answers with one zip
   (`services/wire.py`; raise `wire.VERSION` when a job or an answer changes shape). **A worker's answer is
   untrusted** (a rented machine): `gpu._checked` lets through only a scan's own file names, the photo's
@@ -1292,7 +1299,7 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   needs a shared limiter (Redis) to make the limit mean what it says.
 - **Env vars have three lifetimes.** Read per call (`monkeypatch.setenv` works):
   everything in `pipeline/config.py` (`BAND`, `FLOOR_RECLAIM`, `WALL_MERGE_GUARD`, `BENT_WALL_MERGE`, `WALL_TOPS`, `SEAM_ENDS`, `LATE_WALL_CAP`, `WALL_CROSSINGS`, `PILASTERS`, `WALL_MIN_BAND`, `WALL_LEFTOVERS`, `WALL_PIECES`, `CLEAN_SEAMS` and `SKIRTING` among it), plus `INTRINSIC`, `STRAIGHTEN`, `EDGE_REFINE`,
-  `LABEL_FOLDING`, the training logs, the rate limits, `ALLOWED_ORIGINS`,
+  `LABEL_FOLDING`, `LOG` and `NO_COLOR` (at start-up only), the training logs, the rate limits, `ALLOWED_ORIGINS`,
   `SECURE_COOKIES`. Captured at import (restart): `STORAGE`, `MOGE_MODEL`,
   `LABEL_MODEL`, `SAM_MODEL`, `WORKTOPS`, `PROMOTE_COUNTERS`.
   Latched on first model load in a singleton (a failed load is never retried;

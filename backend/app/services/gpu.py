@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import re
+import sys
 
 import cv2
 import numpy as np
@@ -20,7 +21,7 @@ from .. import storage
 from ..pipeline import config, depth, scan
 from ..pipeline.segment import get_segmenter
 from . import wire
-from .job_board import JobFailed, NoWorker, TookTooLong, board
+from .job_board import JobFailed, NoWorker, TookTooLong, board, title
 
 log = logging.getLogger("marble.gpu")
 
@@ -35,17 +36,28 @@ FAILED = "The scanner could not work on this photo. Please try again."
 on_workers = config.gpu_on_workers
 
 
+def card() -> str:
+    """This machine's graphics card, for the log. Asked once the models are loaded: it
+    never loads torch itself, and without a model on a card it is the processor."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return "CPU"
+    return re.sub(r"NVIDIA |GeForce | GPU$", "", torch.cuda.get_device_name())
+
+
 def _ask(lane: str, meta: dict, files: dict[str, bytes], timeout: float, ticket: str = ""):
     """The workers' answer; 503 with a sentence for the browser when there is none."""
     job = board.submit(lane, meta, files, ticket)
     try:
         return board.wait(job, timeout)
     except NoWorker:
+        log.warning("%s: refused, no GPU worker is online", title(meta))
         raise HTTPException(503, OFFLINE) from None
     except TookTooLong:
+        log.warning("%s: given up after %.0fs, %s", title(meta), timeout,
+                    f"{job.worker.name} was still at it" if job.state == "running" else "every GPU worker was busy")
         raise HTTPException(503, BUSY) from None
-    except JobFailed as e:
-        log.error("a worker could not do a %s job: %s", lane, e)
+    except JobFailed:  # (the board has told which worker, and why)
         raise HTTPException(503, FAILED) from None
 
 

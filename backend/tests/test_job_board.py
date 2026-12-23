@@ -113,6 +113,108 @@ def test_the_one_who_waits_is_woken():
     assert board.wait(job, 5) == ({"n": 1}, {})
 
 
+# ------------------------------------------------------------------ who is there
+
+
+@pytest.fixture()
+def told(caplog):
+    """What the board wrote since the last time it was asked."""
+    caplog.set_level("INFO", logger="marble.workers")
+
+    def lines():
+        out = [r.getMessage() for r in caplog.records if r.name == "marble.workers"]
+        caplog.clear()
+        return out
+
+    return lines
+
+
+SCAN = {"do": "room", "room": "4f2a99", "steps": ["points", "scan", "light"]}
+
+
+def test_a_worker_joins_once_and_says_goodbye(board, clock, told):
+    for lane in ("scan", "clicks", "scan"):
+        board.take(lane, "office-pc", "run1", "RTX 4060")
+    board.take("scan", "office-pc", "run2", "RTX 3050")  # a second card in the same PC
+    assert told() == ["+ office-pc (RTX 4060) joined (1 online)", "+ office-pc (RTX 3050) joined (2 online)"]
+    clock.now += 7800
+    board.take("scan", "office-pc", "run1", "RTX 4060")
+    told()
+    board.leave("run1")
+    assert told() == ["- office-pc (RTX 4060) left after 2h 10m: no work (0 online: scans will be refused)"]
+    # an ask it left open at the server does not bring it back
+    assert board.take("scan", "office-pc", "run1") is None
+    board.leave("run1")
+    board.leave("never seen")
+    assert told() == []
+
+
+def test_the_log_says_which_card_did_what(board, clock, told):
+    job = board.submit("scan", SCAN)
+    clock.now += 0.3
+    board.take("scan", "office-pc", "run1", "RTX 4060")
+    clock.now += 18.1
+    board.finish(job.id, {}, {}, "run1")
+    assert told()[1:] == ["scan 4f2a: office-pc (RTX 4060) took it, waited 0.3s",
+                          "scan 4f2a: done by office-pc (RTX 4060) in 18.1s"]
+    click = board.submit("clicks", {"do": "segment", "key": "4f2a99"})
+    board.take("clicks", "office-pc", "run1", "RTX 4060")
+    board.finish(click.id, {}, {}, "run1")
+    light = board.submit("scan", {**SCAN, "steps": ["points", "light"]})
+    board.take("scan", "office-pc", "run1", "RTX 4060")
+    board.fail(light.id, "out of\nmemory", "run1")
+    assert told() == ["click 4f2a: done by office-pc (RTX 4060) in 0.0s",
+                      "lighting 4f2a: office-pc (RTX 4060) took it, waited 0.0s",
+                      "lighting 4f2a: failed on office-pc (RTX 4060) after 0.0s: out of?memory"]
+    board.leave("run1")
+    assert "1 scan, 1 click, 1 failed" in told()[0]
+
+
+def test_a_silent_worker_is_noticed_when_nobody_asks_for_anything(board, clock, told):
+    board.take("scan", "office-pc", "run1", "RTX 4060")
+    clock.now += job_board.ONLINE_S - 1
+    board.check()
+    assert len(told()) == 1
+    clock.now += 2
+    board.check()
+    board.check()
+    assert told() == ["- office-pc (RTX 4060) went silent 21s ago, after 21s: no work (0 online: scans will be refused)"]
+    board.take("scan", "office-pc", "run1", "RTX 4060")  # only its internet was away
+    assert told() == ["+ office-pc (RTX 4060) joined (1 online)"]
+
+
+def test_a_worker_at_a_long_job_is_not_silent(board, clock, told):
+    job = board.submit("scan", SCAN)
+    board.take("scan", "office-pc", "run1", "RTX 4060")
+    told()
+    for _ in range(10):
+        clock.now += 5
+        board.alive(job.id, "run1")
+        board.check()
+    assert told() == []
+
+
+def test_a_worker_that_leaves_gives_its_room_back_at_once(board, told):
+    job = board.submit("scan", SCAN)
+    for n in range(job_board.ATTEMPTS + 1):  # leaving is not the photo's fault, however often
+        assert board.take("scan", "pc", f"run{n}") is job
+        board.leave(f"run{n}")
+    assert "scan 4f2a: back in the line, pc (unknown GPU) left it" in told()
+    assert board.take("scan", "pc2", "x") is job
+
+
+def test_a_room_given_back_or_given_up_is_told(board, clock, told):
+    board.submit("scan", SCAN)
+    for _ in range(job_board.ATTEMPTS):
+        board.take("scan", "pc", "run")
+        clock.now += job_board.LEASE_S + 1
+        board.check()
+    lines = [line for line in told() if "line, " in line or "given up" in line]
+    assert lines == ["scan 4f2a: back in the line, pc (unknown GPU) went silent on it (try 1 of 3)",
+                     "scan 4f2a: back in the line, pc (unknown GPU) went silent on it (try 2 of 3)",
+                     "scan 4f2a: given up, 3 workers went silent on it, the last was pc"]
+
+
 # ------------------------------------------------------------------ the wire
 
 

@@ -221,7 +221,7 @@ def _surfaces(image_bgr, planes: list[ScanPlane], alphas: dict[str, np.ndarray],
         q = plane.quad
         on_screen = (q >= 0).all() and (q[:, 0] <= w).all() and (q[:, 1] <= h).all()
         if not (on_screen and quad_is_valid(q, min_edge_px)):
-            log.info("scan: %s dropped, its quad is not usable", p.id)
+            log.debug("scan: %s dropped, its quad is not usable", p.id)
             return None
         return plane
 
@@ -342,12 +342,12 @@ def scan_room(image_bgr: np.ndarray, labels: np.ndarray | None, geo: RoomGeometr
     t4 = time.perf_counter()
     leftovers, bare = _leftovers(image_bgr, labels, planes, surfaces, geo)
     reasons = Counter(d["reason"] for d in leftovers)
-    log.info("scan: planes %.2fs (%d), objects %.2fs, alphas %.2fs, quads %.2fs (%d surfaces: %s), "
-             "bare wall %.1f%% (%s), taken from the walls: %s",
-             t1 - t0, len(planes), t2 - t1, t3 - t2, t4 - t3, len(surfaces), ", ".join(s.id for s in surfaces),
-             100 * bare, ", ".join(f"{k} {n}" for k, n in sorted(reasons.items())) or "none",
-             ", ".join(f"{p.wall} {p.reason} {p.px} px" for p in parted if p.reason != "speck") or
-             (f"{len(parted)} specks" if parted else "nothing"))
+    log.debug("scan: planes %.2fs (%d), objects %.2fs, alphas %.2fs, quads %.2fs (%d surfaces: %s), "
+              "bare wall %.1f%% (%s), taken from the walls: %s",
+              t1 - t0, len(planes), t2 - t1, t3 - t2, t4 - t3, len(surfaces), ", ".join(s.id for s in surfaces),
+              100 * bare, ", ".join(f"{k} {n}" for k, n in sorted(reasons.items())) or "none",
+              ", ".join(f"{p.wall} {p.reason} {p.px} px" for p in parted if p.reason != "speck") or
+              (f"{len(parted)} specks" if parted else "nothing"))
     return RoomScan("ok", surfaces, labels, version=SCAN_VERSION,
                     classes=hints.classes if hints is not None else None, leftovers=leftovers)
 

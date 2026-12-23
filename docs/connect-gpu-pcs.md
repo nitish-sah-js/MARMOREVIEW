@@ -191,9 +191,9 @@ Ubuntu:
 ```
 
 The first start downloads about 5 GB of models, so it takes a while. It is ready when it
-says `models loaded in ...; asking https://... for work`.
+says `connected to https://... as <the PC's name>`.
 
-Until Part 3 is done it then says `the app does not know this key`. That is expected:
+Until Part 3 is done it says `the app does not know this key` instead. That is expected:
 leave it running, it asks again every 30 seconds.
 
 ## Part 3: switch the app over (the main PC)

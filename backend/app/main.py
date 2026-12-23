@@ -16,13 +16,14 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from . import errors, models
+from . import errors, logs, models
 from .api import (accounts, admin_rooms, catalogue, compose, editor, files, phone_upload, presets, rooms,
                   tilescan, workers)
 from .pipeline import config, depth, intrinsic, labels
 from .pipeline.segment import get_segmenter
+from .services import job_board
 
-logging.basicConfig(level=logging.INFO)
+logs.setup(where=lambda: "scans run on the GPU workers" if config.gpu_on_workers() else "scans run on this PC")
 log = logging.getLogger("marble")
 
 
@@ -78,6 +79,25 @@ def _preload_models() -> threading.Thread | None:
     return thread
 
 
+@app.on_event("startup")
+def _watch_workers() -> threading.Thread | None:
+    """Notice a GPU worker that went silent also while nobody uses the app."""
+    if not config.gpu_on_workers():
+        return None
+
+    def watch() -> None:
+        while True:
+            time.sleep(2)
+            try:
+                job_board.board.check()
+            except Exception:
+                log.exception("the check of the GPU workers failed")
+
+    thread = threading.Thread(target=watch, name="watch-workers", daemon=True)
+    thread.start()
+    return thread
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins(),
@@ -100,6 +120,9 @@ async def _no_cache_on_the_way(request: Request, call_next):
         response.headers["Cache-Control"] = "no-store"
     return response
 
+
+# The outermost of them, so its time is the whole request's.
+app.add_middleware(logs.Requests)
 
 # The accounts (signup, login, the profile) and the catalogues (the sellers'
 # products, their libraries, the admin's views of them).

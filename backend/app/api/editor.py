@@ -35,7 +35,7 @@ def segment_room(room_id: str, body: schemas.SegmentIn, user: User = Depends(aut
     seg = gpu.segmenter()
     t = time.perf_counter()
     mask = seg.segment(room_id, img, body.points, body.labels)
-    log.info("segment %s via %s in %.2fs", room_id, seg.name, time.perf_counter() - t)
+    log.debug("segment %s via %s in %.2fs", room_id, seg.name, time.perf_counter() - t)
     if not mask.any():
         raise HTTPException(422, "could not find a surface at that point, try another spot")
     return selections.selection(room, img, mask, body.surface, seg.name,
@@ -171,7 +171,7 @@ def render(body: schemas.RenderIn, user: User = Depends(auth.require_user)):
                                         straighten_top=False)
     else:
         out = draw(img, top, alpha, 1.0, covered)
-    log.info("render %s in %.2fs", body.room_id, time.perf_counter() - t)
+    log.debug("render %s in %.2fs", body.room_id, time.perf_counter() - t)
     name = f"{room.id}/{storage.new_id()}.jpg"  # in the room's own folder: the file is the room's owner's
     storage.save_image("renders", name, out)
     return {"image_url": storage.url("renders", name), "quad_height_mm": round(plane.height_mm, 1)}
