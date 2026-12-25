@@ -822,11 +822,16 @@ Env vars:
   in with *Add* count as the surface even where the scan said object), the loops and
   their masks for a later SAM fine-tune, `manifest.jsonl`;
   `--kind`, `--since`, `--out`, `--exclude-rooms scripts/benchmark_holdout.json` to leave
-  out the benchmark's holdout rooms). `backend/scripts/finetune_labeler.py <dataset>`
+  out the benchmark's holdout rooms; it may be given more than once). `--finished` is the
+  one to train on: one sample per room saved with **This room is correct**, with all its
+  corrections in one label map and a `preview.jpg` to check.
+  `backend/scripts/split_countertop.py` draws, once, the finished kitchens kept for the
+  test. `backend/scripts/finetune_labeler.py <dataset>`
   fine-tunes the label model on it (backbone frozen by default, fits a 6 GB GPU; loss on
   the app's 6 codes, edges weighted up; held-out rooms scored before and after, in
   `report.json`) and saves to `storage/models/<family>-finetuned-<time>/`; point
-  `MARBLE_LABEL_MODEL` at that folder to use it. Needs ≥ 100 fixes by default.
+  `MARBLE_LABEL_MODEL` at that folder to use it. Needs ≥ 100 samples by default. The whole
+  way, on another PC's GPU too: [docs/train-on-another-gpu.md](docs/train-on-another-gpu.md).
 - **The real-room benchmark** (`backend/scripts/benchmark.py`) is the judge of any such
   change. A room whose every surface a person corrected in the editor is frozen as
   ground truth, in `storage/benchmark/`: signed in as the admin, open the room (the
@@ -847,7 +852,9 @@ Env vars:
   `storage/training/`; "too few to judge" under 100 px); summaries are medians and, in
   `--compare`, counts of rooms that moved. `--split holdout` / `--split tuning` runs one
   half of `backend/scripts/benchmark_holdout.json` (12 rooms nothing is tuned on; the
-  fine-tune refuses to train on them); `--timing` times every step of an upload in
+  fine-tune refuses to train on them), `--split countertop` the test kitchens;
+  `--gate OLD.json NEW.json`, given for `countertop` and for `holdout`, says PASS or FAIL for a
+  new label model; `--timing` times every step of an upload in
   memory. The baseline is `docs/benchmark-2026-12-06.md`.
 - **The straight-edge probe** (`backend/scripts/edge_probe.py --split tuning --out storage/diag/edge-probe`, read-only) measures how far each drawn outline wobbles, what lies across it and which step made the wobble; the result is `docs/edge-probe-2026-12-06.md`.
 

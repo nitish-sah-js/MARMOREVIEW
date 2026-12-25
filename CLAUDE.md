@@ -73,6 +73,13 @@ the layers, the error / state / naming rules, the gates).
   own outline). `--split holdout|tuning` reads `scripts/benchmark_holdout.json` (never tune on
   its 12 rooms; `export_training.py --exclude-rooms` and `finetune_labeler.py` read it too);
   `--timing` times an upload's steps (GPU alone). Baseline: `docs/benchmark-2026-12-06.md`.
+- Train the label model on finished rooms ("This room is correct"), step by step and on another PC:
+  `docs/train-on-another-gpu.md`. `scripts/export_training.py --finished` (one sample per room, never
+  per fix: a kitchen's wall fixes taught its missed countertop as object), `scripts/split_countertop.py`
+  (draws the test kitchens **once** -> `scripts/countertop_holdout.json`; never train or tune on them),
+  `scripts/finetune_labeler.py <dataset>`, then `scripts/benchmark.py --run --split countertop` / `holdout`
+  with the old and the new model and `--gate OLD NEW` (once per split): only a PASS may become
+  `MARBLE_LABEL_MODEL`.
 - The straight-edge probe (read-only; per drawn outline: its wobble, what is across it, which step made it): `cd backend && .venv/Scripts/python scripts/edge_probe.py --split tuning --out storage/diag/edge-probe` (or `--rooms <ids>`); result in `docs/edge-probe-2026-12-06.md`.
 - The render path's reference images: `cd backend && .venv/Scripts/python scripts/freeze_reference.py`
   (writes them), `--check` (compares), `--update` (re-freezes after a deliberate change).
@@ -604,8 +611,9 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   scan's own alphas, so this is the only copy of the models' original output);
   `add_scan_surface` calls `log_fix` (user mask + `meta.json`). Never fails a request.
   `scripts/export_training.py` → dataset (`labels_fixed.png`: 255 = ignore);
-  `scripts/finetune_labeler.py` trains the label model through the app's own `_load` /
-  `_scores` / `code_scores` (ADE20K head kept, loss on the 6 codes), so its output folder
+  `scripts/finetune_labeler.py` trains the label model through the app's own `_load` and
+  its folding (ADE20K head kept, loss on the 6 codes: the mean of the "sum" folding's and a smooth
+  "top1"'s, `soft_top1_scores`; the hard top1 gives a missed countertop no gradient), so its output folder
   works as `MARBLE_LABEL_MODEL` as long as its name keeps the family (`labeler_class`).
 - `lasso.py` `apply_loop` "Fix a surface" loop edits (`redraw` / `add` / `cut`; `apply_edge`  for the Edge tool, below): GrabCut in the
   loop's box, outside the loop fixed (the selection / not), inside the user's intent as prior

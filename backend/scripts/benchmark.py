@@ -64,7 +64,10 @@ None ("too few to judge"). Summaries are medians over the rooms and, in `--compa
 counts of rooms that moved: never one total a single room dominates.
 
 `--split holdout` / `--split tuning` scores only the rooms `benchmark_holdout.json` puts
-in that half (12 rooms nothing is tuned on, and the rest). `--timing` also times every
+in that half (12 rooms nothing is tuned on, and the rest); `--split countertop` the test
+kitchens `scripts/split_countertop.py` drew. `--gate OLD NEW` (two --run results; given twice,
+for `--split countertop` and `--split holdout`) says whether a new label model may be used
+(`gate`): PASS, or FAIL and exit code 1 with the reasons. `--timing` also times every
 step of an upload in memory (the depth model, the label model, the scan's steps, the
 lighting model, the drawn outlines): run it with nothing else on the GPU.
 
@@ -74,6 +77,7 @@ lighting model, the drawn outlines): run it with nothing else on the GPU.
     .venv/Scripts/python scripts/benchmark.py --run [--split holdout] [--timing]
     MARBLE_LABEL_MODEL=storage/models/oneformer-finetuned-... .venv/Scripts/python scripts/benchmark.py --run
     .venv/Scripts/python scripts/benchmark.py --compare results/A.json results/B.json
+    .venv/Scripts/python scripts/benchmark.py --gate OLD-countertop.json NEW-countertop.json --gate OLD-holdout.json NEW-holdout.json
 
 Run it with nothing else on the GPU (no tests, no server): see CLAUDE.md's 6 GB note.
 """
@@ -95,7 +99,7 @@ import numpy as np
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-from app.benchmark import KINDS, SURFACE_KIND, freeze, kind_masks, person_drawn  # noqa: E402
+from app.benchmark import KINDS, SURFACE_KIND, freeze, kind_masks, person_drawn, scan_fingerprint  # noqa: E402
 from app.pipeline import leftover, pieces, scan  # noqa: E402
 from app.pipeline.labels import COUNTERTOP, FLOOR, OBJECT, WALL  # noqa: E402
 
@@ -103,7 +107,8 @@ KIND_CODES = {"floor": FLOOR, "wall": WALL, "countertop": COUNTERTOP}
 BOUNDARY_PX = 3
 SECRET_WORDS = ("PASSWORD", "SECRET", "KEY", "TOKEN", "DATABASE", "DSN")  # a database address carries its password
 HOLDOUT_FILE = Path(__file__).resolve().with_name("benchmark_holdout.json")
-SPLITS = ("all", "holdout", "tuning")
+COUNTERTOP_HOLDOUT_FILE = HOLDOUT_FILE.with_name("countertop_holdout.json")
+SPLITS = ("all", "holdout", "tuning", "countertop")
 
 
 def _read_mask(p: Path) -> np.ndarray:
@@ -696,6 +701,10 @@ def split_rooms(split: str, path: Path = HOLDOUT_FILE) -> set[str] | None:
     """The rooms of a split (`all`: None, every room)."""
     if split == "all":
         return None
+    if split == "countertop":
+        if not COUNTERTOP_HOLDOUT_FILE.exists():
+            raise SystemExit("the test kitchens are not drawn yet: run scripts/split_countertop.py")
+        return set(load_holdout(COUNTERTOP_HOLDOUT_FILE)["holdout"])
     h = load_holdout(path)
     held = set(h["holdout"])
     return held if split == "holdout" else set(h["rooms"]) - held
@@ -742,7 +751,7 @@ def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=pri
         dirs = [d for d in dirs if d.name in rooms]
     if not dirs:
         raise SystemExit(f"no benchmark rooms in {rooms_dir}: add some with --add")
-    per, failed = {}, {}
+    per, failed, changed = {}, {}, []
     steps = _ScanSteps()
     if timing:
         logging.getLogger("marble").addHandler(steps)
@@ -754,6 +763,10 @@ def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=pri
                 photo = cv2.imdecode(np.fromfile(d / "image.jpg", np.uint8), cv2.IMREAD_COLOR)
                 geo = est.estimate(photo, None) if est is not None else RoomGeometry.load(d / "geometry.npz")
                 meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+                saved, now = meta.get("scan_fingerprint"), scan_fingerprint(d.name)
+                if saved and now and saved != now:
+                    changed.append(d.name)
+                    log(f"  {d.name}: fixed again after it was saved: check it and press \"Save again\"")
                 times: dict[str, float] = {}
                 if timing:
                     upload_models(photo, times)
@@ -794,7 +807,7 @@ def run(root: Path, scan_fn: ScanFn = app_scan, only: str | None = None, log=pri
     report = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "scan_version": scan.SCAN_VERSION,
               "switches": switches(), "skirting": skirting or "none", "split": split,
               "depth": est.name if est is not None else "stored",
-              "summary": summarise(per), "rooms": per, "failed": failed,
+              "summary": summarise(per), "rooms": per, "failed": failed, "changed": changed,
               "seconds": round(time.perf_counter() - started, 1)}
     if timing:
         report["timing"] = {s: _median(r["timing"].get(s) for r in per.values() if "timing" in r)
@@ -885,6 +898,117 @@ def compare(a: dict, b: dict) -> str:
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------ the gate
+
+FOUND_IOU = 0.6  # a countertop is found from here
+GATE_FALL = 0.01  # the most the mean floor or wall IoU may fall, in each split
+GATE_TOP_FALL = 0.05  # the most the mean IoU of the countertops the old model found may fall
+GATE_SPLITS = ["countertop", "holdout"]
+# Settings that may differ between the two runs: what is being judged, and addresses.
+GATE_FREE = {"MARBLE_LABEL_MODEL", "MARBLE_PUBLIC_URL", "MARBLE_SERVER", "MARBLE_ADMIN_EMAIL"}
+
+
+def _same_run(a: dict, b: dict) -> None:
+    """Two results are compared only when nothing but the label model differs."""
+    for k in ("split", "scan_version", "skirting", "depth"):
+        if a.get(k) != b.get(k):
+            raise SystemExit(f"--gate: the two runs differ in {k}: {a.get(k)} and {b.get(k)}")
+    for k in sorted((set(a["switches"]) | set(b["switches"])) - GATE_FREE):
+        if a["switches"].get(k) != b["switches"].get(k):
+            raise SystemExit(f"--gate: the two runs differ in {k}: {a['switches'].get(k)} and {b['switches'].get(k)}")
+
+
+def _one_model(reports: list[dict], which: str) -> str | None:
+    """The label model all of `reports` ran with (None: the app's built-in one)."""
+    names = {r["switches"].get("MARBLE_LABEL_MODEL") for r in reports}
+    if len(names) > 1:
+        raise SystemExit(f"--gate: the {which} results are of more than one model: {', '.join(sorted(map(str, names)))}")
+    return names.pop()
+
+
+def _judged(old: list[dict], new: list[dict]) -> tuple[str, str]:
+    """The names of the old and the new model, once the results are the right ones: both test
+    splits, one model on each side, and not the wrong way round."""
+    for a, b in zip(old, new, strict=True):
+        _same_run(a, b)
+    if sorted(r["split"] for r in old) != GATE_SPLITS:
+        raise SystemExit("--gate: give the results of --split countertop and of --split holdout, one pair each "
+                         f"(got {', '.join(r['split'] for r in old)}): only on those rooms was nothing trained")
+    a, b = _one_model(old, "old"), _one_model(new, "new")
+    if a == b:
+        raise SystemExit(f"--gate: the old and the new results are of the same model: {a or 'the built-in one'}")
+    if b is None:
+        raise SystemExit(f"--gate: the new results are the built-in model's and the old ones {a}'s: the files are "
+                         "the wrong way round")
+    return a or "the built-in one", b
+
+
+def gate(old: list[dict], new: list[dict]) -> tuple[bool, list[str]]:
+    """Whether a new label model may replace the old one: `--run` results of the test kitchens
+    and of the holdout, the old and the new model's in the same order. Every rule must hold:
+    at least one countertop more is found (IoU from FOUND_IOU), none that was found is lost
+    and their mean IoU falls by at most GATE_TOP_FALL, none is drawn in a room without one,
+    the mean floor and wall IoU fall by at most GATE_FALL in each split, and every room was
+    scanned in both runs, against an outline that is still the person's last."""
+    names = _judged(old, new)
+    before, after, reasons = {}, {}, []
+    for a, b in zip(old, new):
+        reasons += [f"{r} was fixed again after it was saved: check it, press \"Save again\" and run again"
+                    for r in sorted({*a.get("changed", []), *b.get("changed", [])})]
+        for r in sorted(set(a["rooms"]) | set(b["rooms"]) | set(a["failed"]) | set(b["failed"])):
+            if r in a["rooms"] and r in b["rooms"]:
+                before[r], after[r] = a["rooms"][r]["kinds"], b["rooms"][r]["kinds"]
+            else:
+                why = b["failed"].get(r) or a["failed"].get(r) or "not in both runs"
+                reasons.append(f"{r} was not scored by both models: {why}")
+
+    def has(kinds, kind):
+        return kinds.get(kind, {}).get("truth_px", 0) > 0
+
+    def found(kinds):
+        return kinds["countertop"]["iou"] >= FOUND_IOU
+
+    def false_top(kinds):
+        return "countertop" in kinds and not has(kinds, "countertop")
+
+    kitchens = [r for r in before if has(before[r], "countertop")]
+    was_missed = [r for r in kitchens if not found(before[r])]
+    gained = [r for r in was_missed if found(after[r])]
+    lost = [r for r in kitchens if found(before[r]) and not found(after[r])]
+    false = [r for r in before if false_top(after[r]) and not false_top(before[r])]
+    lines = [f"old model: {names[0]}", f"new model: {names[1]}",
+             f"rooms scored by both: {len(before)}, {len(kitchens)} with a countertop",
+             f"missed countertops now found: {len(gained)} of {len(was_missed)}",
+             f"found countertops now lost: {len(lost)} of {len(kitchens) - len(was_missed)}",
+             f"new countertops in a room without one: {len(false)} of {len(before) - len(kitchens)}"]
+    if not gained:
+        reasons.append("no missed countertop is found now")
+    reasons += [f"{r}: its countertop was found and is lost (IoU {before[r]['countertop']['iou']:.2f} -> "
+                f"{after[r]['countertop']['iou']:.2f})" for r in lost]
+    reasons += [f"{r}: a countertop where there is none" for r in false]
+
+    def mean_iou(what, kind, rooms, most):
+        if not rooms:
+            return
+        x, y = (float(np.mean([kinds[r][kind]["iou"] for r in rooms])) for kinds in (before, after))
+        lines.append(f"mean IoU, {what}: {x:.3f} -> {y:.3f} ({len(rooms)} rooms)")
+        if x - y > most + 1e-9:
+            reasons.append(f"the mean IoU of {what} fell by {x - y:.3f}, more than {most}")
+
+    mean_iou("the countertops the old model found", "countertop", [r for r in kitchens if found(before[r])],
+             GATE_TOP_FALL)
+    spill = [100 * float(np.mean([kinds[r].get("countertop", {}).get("extra", 0) for r in before] or [0]))
+             for kinds in (before, after)]
+    lines.append(f"countertop tile where there is none, % of the photo: {spill[0]:.2f} -> {spill[1]:.2f} "
+                 "(shown, not judged)")
+    for a in old:
+        for k in ("floor", "wall"):
+            mean_iou(f"{k} in {a['split']}", k, [r for r in a["rooms"] if r in before and has(before[r], k)],
+                     GATE_FALL)
+    lines.append("FAIL" if reasons else "PASS")
+    return not reasons, lines + [f"  - {r}" for r in reasons]
+
+
 # ------------------------------------------------------------------ main
 
 def _candidates() -> list[tuple[str, int]]:
@@ -923,6 +1047,11 @@ def _add(room_id: str, force: bool, note: str) -> None:
     print("  check that EVERY surface is right: the benchmark trusts these masks completely")
 
 
+def _result(p: Path) -> dict:
+    p = p if p.is_absolute() or p.exists() else bench_root() / p
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     g = ap.add_mutually_exclusive_group(required=True)
@@ -930,9 +1059,13 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--add", metavar="ROOM", help="freeze this room's corrected scan as ground truth")
     g.add_argument("--run", action="store_true", help="scan every benchmark room and score it")
     g.add_argument("--compare", nargs=2, type=Path, metavar=("A", "B"), help="two --run results")
+    g.add_argument("--gate", nargs=2, type=Path, metavar=("OLD", "NEW"), action="append",
+                   help="may the new label model be used? two --run results; "
+                                                          "given twice, for --split countertop and holdout")
     ap.add_argument("--room", help="with --run: only this room")
     ap.add_argument("--split", choices=SPLITS, default="all",
-                    help="with --run: only the rooms of this half of benchmark_holdout.json")
+                    help="with --run: only the rooms of this half of benchmark_holdout.json, "
+                         "or the test kitchens (countertop)")
     ap.add_argument("--timing", action="store_true",
                     help="with --run: also time every step of an upload (depth, labels, scan, lighting)")
     ap.add_argument("--fresh-depth", action="store_true",
@@ -958,10 +1091,13 @@ def main(argv: list[str] | None = None) -> None:
         if report["failed"]:
             print(f"{len(report['failed'])} room(s) failed: {', '.join(report['failed'])}")
         print(f"-> {report['path']}")
+    elif a.gate:
+        ok, lines = gate(*([_result(pair[i]) for pair in a.gate] for i in (0, 1)))
+        print("\n".join(lines))
+        if not ok:
+            raise SystemExit(1)
     else:
-        paths = [p if p.is_absolute() or p.exists() else bench_root() / p for p in a.compare]
-        a_rep, b_rep = (json.loads(p.read_text(encoding="utf-8")) for p in paths)
-        print(compare(a_rep, b_rep))
+        print(compare(*map(_result, a.compare)))
 
 
 if __name__ == "__main__":

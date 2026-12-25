@@ -64,7 +64,7 @@ def test_finetune_tiny_model_end_to_end(tmp_path):
                       "--min-samples", "1", "--accum", "1", "--lr", "1e-3", "--device", "cpu"])
     assert report["train"] == 2 and report["validation"] == 1
     assert len(report["losses"]) == 2 and all(np.isfinite(report["losses"]))
-    assert set(report["base_scores"]) == {"pixel_acc", "surface_iou", "edge_acc"}
+    assert set(report["base_scores"]) == {"pixel_acc", "surface_iou", "edge_acc", "countertop_iou"}
     assert (out / "report.json").exists() and (out / "train.log").exists()
     # The saved model loads and labels as the app would load it.
     lab = labels.labeler_class(str(out))(str(out))

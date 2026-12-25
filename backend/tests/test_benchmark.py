@@ -714,6 +714,18 @@ def test_a_run_reports_the_bare_wall_and_its_reasons_without_their_boxes(tmp_pat
     assert json.loads(Path(report["path"]).read_text(encoding="utf-8"))["rooms"]["room1"]["leftovers"] == room["leftovers"]
 
 
+def test_a_run_names_a_room_fixed_again_after_it_was_saved(tmp_path, kitchen, monkeypatch):
+    s, _, result = kitchen
+    root = _frozen(tmp_path, kitchen)
+    meta_p = root / "rooms" / "room1" / "meta.json"
+    meta_p.write_text(json.dumps({**json.loads(meta_p.read_text(encoding="utf-8")), "scan_fingerprint": "a"}),
+                      encoding="utf-8")
+    for now, changed in (("b", ["room1"]), ("a", []), (None, [])):  # None: the room is gone, its copy counts
+        monkeypatch.setattr(bench, "scan_fingerprint", lambda rid, now=now: now)
+        report = bench.run(root, scan_fn=lambda rid, photo, geo: (result, s.labels), log=lambda m: None)
+        assert report["changed"] == changed and "room1" in report["rooms"]
+
+
 # the walls in pieces (`pieces.scattered`, per room as `wall_pieces`)
 
 def test_a_run_counts_the_walls_pieces_as_drawn(tmp_path, kitchen):

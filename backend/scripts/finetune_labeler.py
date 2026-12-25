@@ -5,26 +5,30 @@ What it does:
    and holds some rooms back for validation (never trained on).
 2. Scores the current model on those rooms (the app's own `labels.label` path).
 3. Trains the model, starting from its current weights. The model keeps its ADE20K
-   classes: the loss is taken on the 6 codes the app folds them into (labels.code_scores),
-   so the result plugs into the app unchanged. Pixels marked 255 are ignored; pixels near
+   classes: the loss is taken on the 6 codes the app folds them into, following the app's
+   own rule (`code_loss`), so the result plugs into the app unchanged. Pixels marked 255 are ignored; pixels near
    a surface's edge weigh `--edge-weight` times more. By default the image backbone is
    frozen (fits a 6 GB GPU, overfits less on a few hundred photos); --no-freeze trains it.
 4. Saves the model (and OneFormer's tokenizer) to <out>, loads it back exactly as the
    server would, scores it on the same rooms and writes report.json.
 
     cd backend
-    .venv/Scripts/python scripts/export_training.py --out storage/datasets/latest --exclude-rooms scripts/benchmark_holdout.json
+    .venv/Scripts/python scripts/export_training.py --finished --out storage/datasets/latest
     .venv/Scripts/python scripts/finetune_labeler.py storage/datasets/latest
 
-The benchmark's holdout (`scripts/benchmark_holdout.json`, `--holdout`) is read here too:
-a sample of one of its rooms is never trained on, even in a dataset exported without
-`--exclude-rooms`, because those rooms judge the result (`scripts/benchmark.py --split holdout`).
+On another machine: docs/train-on-another-gpu.md.
+
+Both holdout files (`HOLDOUT_FILES`: the benchmark's and the test kitchens', `--holdout`) are
+read here too: a sample of one of their rooms is never trained on, even in a dataset exported
+without `--exclude-rooms`, because those rooms judge the result (`scripts/benchmark.py --split
+holdout` / `--split countertop`). New kitchens are not trained on at all before the test
+kitchens are drawn (`scripts/split_countertop.py`).
 
 Then try it: set MARBLE_LABEL_MODEL=<out> and restart the server (the folder name keeps
 the model family, which picks the labeller class). Unset it to go back. Use the new model
 only if report.json shows it better than the base on the held-out rooms, and
-`scripts/benchmark.py --run` with it (then `--compare`) shows the whole scan better on
-the benchmark's rooms: a fix can correct what the steps after the label model did, so a
+`scripts/benchmark.py --gate` passes it (the old and the new model, each run with `--split
+countertop` and `--split holdout`) for the whole scan: a fix can correct what the steps after the label model did, so a
 better label map does not have to make a better scan.
 """
 from __future__ import annotations
@@ -47,6 +51,8 @@ from app.pipeline import labels as L  # noqa: E402
 
 IGNORE = 255
 HOLDOUT_FILE = BACKEND / "scripts" / "benchmark_holdout.json"
+# The second is written by scripts/split_countertop.py when the test kitchens are drawn.
+HOLDOUT_FILES = (HOLDOUT_FILE, BACKEND / "scripts" / "countertop_holdout.json")
 KIND_CODES = {"floor": L.FLOOR, "wall": L.WALL, "countertop": L.COUNTERTOP}
 # The image backbone of OneFormer / Mask2Former (Swin).
 BACKBONE_PREFIXES = ("model.pixel_level_module.encoder.",)
@@ -74,18 +80,52 @@ def load_samples(dataset: Path) -> list[dict]:
     return out
 
 
-def without_holdout(samples: list[dict], path: Path = HOLDOUT_FILE) -> list[dict]:
-    """The samples whose room is not in the benchmark's holdout (`benchmark_holdout.json`)."""
-    held = set(json.loads(Path(path).read_text(encoding="utf-8"))["holdout"])
+def _rooms_of(paths, key: str) -> set[str]:
+    """The room ids under `key` of the holdout files that exist (one path, or several)."""
+    paths = [paths] if isinstance(paths, (str, Path)) else paths
+    return {r for p in map(Path, paths) if p.exists() for r in json.loads(p.read_text(encoding="utf-8")).get(key, [])}
+
+
+def without_holdout(samples: list[dict], paths=HOLDOUT_FILES) -> list[dict]:
+    """The samples whose room is in none of the holdout files."""
+    held = _rooms_of(paths, "holdout")
     return [s for s in samples if s["room_id"] not in held]
 
 
-def split(samples: list[dict], val_pct: float) -> tuple[list[dict], list[dict]]:
-    """By room (a room's fixes never sit on both sides), deterministic; at least one
-    validation room when there are two or more."""
-    rooms = sorted({s["room_id"] for s in samples}, key=lambda r: zlib.crc32(r.encode()))
-    n_val = min(len(rooms) - 1, max(1, math.ceil(len(rooms) * val_pct / 100))) if len(rooms) > 1 else 0
-    val_rooms = set(rooms[:n_val])
+def refuse_undrawn_kitchens(samples: list[dict], paths) -> None:
+    """New kitchens are trained on only once the test kitchens are drawn from them: drawn
+    afterwards, the test would hold rooms the model has learned."""
+    if all(Path(p).exists() for p in paths):
+        return
+    known = _rooms_of(paths, "rooms")
+    new = sorted({s["room_id"] for s in samples if s["kind"] == "room" and s["room_id"] not in known
+                  and s.get("truth_px", {}).get("countertop", 0) > 0})
+    if new:
+        sys.exit(f"{len(new)} new kitchen(s) in the dataset ({', '.join(new[:3])}...) and no test kitchens drawn: "
+                 "run scripts/split_countertop.py first (once, when all the photos are in)")
+
+
+def kitchen_groups(paths) -> list[list[str]]:
+    """The photos of one kitchen, as named when the test kitchens were drawn (`groups` of the
+    holdout files that exist)."""
+    return [g for p in map(Path, paths) if p.exists()
+            for g in json.loads(p.read_text(encoding="utf-8")).get("groups", [])]
+
+
+def split(samples: list[dict], val_pct: float, groups=()) -> tuple[list[dict], list[dict]]:
+    """By room (a room's fixes never sit on both sides), and by kitchen where `groups` names
+    the rooms that show one; deterministic; at least one validation room when there are two
+    or more kitchens."""
+    kitchen = {r: min(g) for g in groups for r in g}
+    rooms: dict[str, set[str]] = {}
+    for s in samples:
+        rooms.setdefault(kitchen.get(s["room_id"], s["room_id"]), set()).add(s["room_id"])
+    want = max(1, math.ceil(sum(map(len, rooms.values())) * val_pct / 100))
+    val_rooms: set[str] = set()
+    for k in sorted(rooms, key=lambda r: zlib.crc32(r.encode()))[:-1]:  # one kitchen at least is trained on
+        if len(val_rooms) >= want:
+            break
+        val_rooms |= rooms[k]
     return [s for s in samples if s["room_id"] not in val_rooms], [s for s in samples if s["room_id"] in val_rooms]
 
 
@@ -132,16 +172,25 @@ def training_crop(img: np.ndarray, target: np.ndarray, crop: int, rng: np.random
 
 # ------------------------------------------------------------------ metrics
 
-def sample_metrics(pred: np.ndarray, target: np.ndarray, code: int, edge_px: int = 6) -> dict:
-    """Accuracy on the known pixels, IoU of the fixed surface's code, accuracy near edges."""
+def _iou(pred: np.ndarray, target: np.ndarray, code: int) -> float:
+    valid = target != IGNORE
+    p, t = (pred == code) & valid, (target == code) & valid
+    return float((p & t).sum() / max((p | t).sum(), 1))
+
+
+def sample_metrics(pred: np.ndarray, target: np.ndarray, code: int | None, edge_px: int = 6) -> dict:
+    """Accuracy on the known pixels, IoU of the fixed surface's code (`code` None, a finished
+    room: the mean over the surfaces it has), accuracy near edges, and the countertop's IoU
+    where there is one."""
     valid = target != IGNORE
     right = pred == target
-    p, t = (pred == code) & valid, (target == code) & valid
     band = edge_band(target, edge_px) & valid
+    codes = [code] if code is not None else [c for c in KIND_CODES.values() if (target == c).any()]
     return {
         "pixel_acc": float(right[valid].mean()) if valid.any() else float("nan"),
-        "surface_iou": float((p & t).sum() / max((p | t).sum(), 1)),
+        "surface_iou": float(np.mean([_iou(pred, target, c) for c in codes])) if codes else float("nan"),
         "edge_acc": float(right[band].mean()) if band.any() else float("nan"),
+        "countertop_iou": _iou(pred, target, L.COUNTERTOP) if (target == L.COUNTERTOP).any() else float("nan"),
     }
 
 
@@ -150,24 +199,66 @@ def evaluate(labeler, samples: list[dict]) -> dict:
     for s in samples:
         img = _read(s["dir"] / "image.jpg")
         target = _read(s["dir"] / "labels_fixed.png", cv2.IMREAD_GRAYSCALE)
-        per.append(sample_metrics(labeler.label(img), target, KIND_CODES[s["kind"]]))
-    return {k: float(np.nanmean([m[k] for m in per])) if per else float("nan")
-            for k in ("pixel_acc", "surface_iou", "edge_acc")}
+        per.append(sample_metrics(labeler.label(img), target, KIND_CODES.get(s["kind"])))  # "room": None
+    out = {}
+    for k in ("pixel_acc", "surface_iou", "edge_acc", "countertop_iou"):
+        known = [m[k] for m in per if not math.isnan(m[k])]
+        out[k] = float(np.mean(known)) if known else float("nan")
+    return out
+
+
+def better(base: dict, tuned: dict) -> bool:
+    """Whether the tuned model did better on the validation rooms: the countertop's IoU rose
+    (without a countertop there: the accuracy near edges), and the pixels did not get worse."""
+    k = "edge_acc" if math.isnan(base["countertop_iou"]) else "countertop_iou"
+    return tuned[k] > base[k] and tuned["pixel_acc"] >= base["pixel_acc"] - 0.005
 
 
 # ------------------------------------------------------------------ training
 
-def code_loss(probs, lut: np.ndarray, target, weight):
-    """Weighted NLL of the target codes under the model's class scores folded into codes
-    (as the app folds them), upsampled to the target's size."""
+def query_logits(lab, x):
+    """The class and mask logits of the labeller's queries for a batch of images."""
+    kw = {}
+    if getattr(lab, "task_inputs", None) is not None:  # OneFormer: the task's text, once per image
+        kw["task_inputs"] = lab.task_inputs.to(x.device).expand(x.shape[0], -1)
+    out = lab.model(pixel_values=x, **kw)
+    return out.class_queries_logits, out.masks_queries_logits
+
+
+def soft_top1_scores(class_logits, mask_logits, lut: np.ndarray, beta: float = 4.0):
+    """The app's "top1" code scores (`labels.query_code_scores`) with its hard choice made
+    smooth: a query votes for each class's code in proportion to p^beta, not only for its best
+    class. The larger `beta`, the closer to the app's rule; at any finite one there is a slope
+    from "cabinet" to "counter" to learn along."""
     import torch
+
+    p = class_logits.float().softmax(-1)[..., :-1].clamp_min(1e-8)  # (B, Q, C)
+    codes = torch.as_tensor(np.asarray(lut)[: p.shape[-1]].astype(np.int64), device=p.device)
+    is_obj = codes == L.OBJECT
+    obj_mass = (p * is_obj).sum(-1, keepdim=True)  # an object class votes with the whole object mass
+    votes = (beta * p.log()).softmax(-1) * torch.where(is_obj, obj_mass, p)
+    per_code = torch.zeros((*p.shape[:2], L.OBJECT + 1), device=p.device).index_add_(2, codes, votes)
+    return torch.einsum("bqk,bqhw->bkhw", per_code, mask_logits.float().sigmoid())
+
+
+def code_loss(class_logits, mask_logits, lut: np.ndarray, target, weight, rule: str):
+    """Weighted NLL of the target codes, upsampled to the target's size, under the app's
+    folding `rule`. "sum": the classes of a code added up. "top1": the mean of the sum's and
+    the smooth top1's (`soft_top1_scores`). The app's hard rule alone gives a missed
+    countertop nothing to learn from (its score there is 0 while every query prefers
+    "cabinet"); the sum alone does not ask for the best class to be the countertop's."""
     import torch.nn.functional as F
 
-    codes = F.interpolate(L.code_scores(probs.float(), lut), size=target.shape[-2:],
-                          mode="bilinear", align_corners=False)
-    logp = (codes / codes.sum(1, keepdim=True).clamp_min(1e-6)).clamp_min(1e-6).log()
-    nll = -logp.gather(1, target.long().clamp(max=L.OBJECT)[:, None])[:, 0]
-    return (nll * weight).sum() / weight.sum().clamp_min(1.0)
+    def nll(scores):
+        codes = F.interpolate(scores, size=target.shape[-2:], mode="bilinear", align_corners=False)
+        logp = (codes / codes.sum(1, keepdim=True).clamp_min(1e-6)).clamp_min(1e-6).log()
+        per_px = -logp.gather(1, target.long().clamp(max=L.OBJECT)[:, None])[:, 0]
+        return (per_px * weight).sum() / weight.sum().clamp_min(1.0)
+
+    summed = nll(L.code_scores(L.semantic_scores(class_logits, mask_logits), lut))
+    if rule != "top1":
+        return summed
+    return (summed + nll(soft_top1_scores(class_logits, mask_logits, lut))) / 2
 
 
 def _trainable(model_id: str, device):
@@ -186,6 +277,7 @@ def train(lab, samples: list[dict], a, device, log) -> list[float]:
 
     model = lab.model
     lut = L.class_lut({int(k): v for k, v in model.config.id2label.items()})
+    rule = L.folding_rule()
     frozen = 0
     if a.freeze:
         for n, p in model.named_parameters():
@@ -230,7 +322,9 @@ def train(lab, samples: list[dict], a, device, log) -> list[float]:
             t = torch.from_numpy(np.stack(ts)).to(device)
             w = torch.from_numpy(np.stack(ws)).to(device)
             with torch.autocast(device.type, dtype=amp_dtype, enabled=cuda):
-                loss = code_loss(lab._scores(x), lut, t, w)
+                cls, masks = query_logits(lab, x)
+            with torch.autocast(device.type, enabled=False):  # the loss in float32
+                loss = code_loss(cls, masks, lut, t, w, rule)
             scaler.scale(loss / a.accum).backward()
             if (b + 1) % a.accum == 0 or start + a.batch >= len(order):
                 scaler.unscale_(opt)
@@ -271,12 +365,16 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--min-samples", type=int, default=100, help="refuse to train on fewer (overfits)")
     ap.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--holdout", type=Path, default=HOLDOUT_FILE,
-                    help="the benchmark's holdout file: its rooms are never trained on")
+    ap.add_argument("--holdout", type=Path, action="append",
+                    help="a holdout file, its rooms are never trained on; may be given more than once "
+                         "(default: the benchmark's and the test kitchens')")
     a = ap.parse_args(argv)
+    a.holdout = a.holdout or list(HOLDOUT_FILES)
 
-    if not a.holdout.exists():
-        sys.exit(f"no holdout file at {a.holdout}: the benchmark's rooms must stay out of training")
+    if not a.holdout[0].exists():
+        sys.exit(f"no holdout file at {a.holdout[0]}: the benchmark's rooms must stay out of training")
+    loaded = load_samples(a.dataset)
+    refuse_undrawn_kitchens(loaded, a.holdout)
     import torch
 
     random.seed(a.seed)
@@ -297,11 +395,11 @@ def main(argv: list[str] | None = None) -> dict:
         print(msg, flush=True)
         log_f.write(msg + "\n")
 
-    loaded = load_samples(a.dataset)
     samples = without_holdout(loaded, a.holdout)
     if len(samples) < len(loaded):
-        log(f"left out {len(loaded) - len(samples)} sample(s) of the benchmark's holdout rooms ({a.holdout.name})")
-    train_s, val_s = split(samples, a.val_pct)
+        log(f"left out {len(loaded) - len(samples)} sample(s) of the holdout rooms "
+            f"({', '.join(p.name for p in a.holdout if p.exists())})")
+    train_s, val_s = split(samples, a.val_pct, kitchen_groups(a.holdout))
     log(f"{len(samples)} samples: {len(train_s)} train, {len(val_s)} validation "
         f"({len({s['room_id'] for s in val_s})} held-out rooms); base {a.base}; device {device}")
     if len(samples) < a.min_samples:
@@ -340,11 +438,12 @@ def main(argv: list[str] | None = None) -> dict:
     report = {"base": a.base, "out": str(out), "samples": len(samples), "train": len(train_s),
               "validation": len(val_s), "losses": losses, "base_scores": base_scores,
               "tuned_scores": tuned_scores,
-              "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items()}}
+              "args": {k: v if v is None or isinstance(v, (bool, int, float, str)) else str(v)
+                       for k, v in vars(a).items()}}
     (out / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     if base_scores and tuned_scores:
-        better = tuned_scores["edge_acc"] > base_scores["edge_acc"] and tuned_scores["pixel_acc"] >= base_scores["pixel_acc"] - 0.005
-        log("better than the base: try it" if better else "NOT better than the base on held-out rooms: don't use it")
+        log("better than the base: judge it (scripts/benchmark.py --gate)" if better(base_scores, tuned_scores)
+            else "NOT better than the base on held-out rooms: don't use it")
     log(f"model saved to {out}\nto try it: set MARBLE_LABEL_MODEL={out} and restart the server")
     log_f.close()
     return report

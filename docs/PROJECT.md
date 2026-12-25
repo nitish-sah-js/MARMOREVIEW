@@ -245,5 +245,5 @@ process loads its own copy of the four models, and one copy already fills the 6 
   and every `MARBLE_*` setting (both checked by `test_readme.py`), the known limits.
 - `CLAUDE.md`: the conventions that must not break, every `pipeline/` module in detail, the tests, the gotchas.
 - `docs/acceptance-countertop.md`, `docs/acceptance-edges.md`, `docs/e1-sharpness.md`:
-  what was measured on real rooms.
+  what was measured on real rooms. `docs/train-on-another-gpu.md`: training the label model on corrected rooms.
 - `docs/superpowers/plans/`: the plans, with what was decided and why; `specs/2026-12-15-database-design.md`: the database's design.
