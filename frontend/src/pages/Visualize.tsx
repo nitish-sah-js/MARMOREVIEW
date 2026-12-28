@@ -2,7 +2,7 @@ import { useState } from "react";
 import { type Layout, type Kind } from "../api";
 import { BeforeAfter } from "../components/BeforeAfter";
 import { CanvasEditor, type LoopShape } from "../components/CanvasEditor";
-import { useVisualize, DOT_MIN, DOT_MAX, TOOLS, SHAPE_HINTS, TOOL_HINTS, type Props } from "../hooks/useVisualize";
+import { useVisualize, DOT_MIN, DOT_MAX, TOOLS, SHAPE_HINTS, SNAP_HINTS, TOOL_HINTS, type Props } from "../hooks/useVisualize";
 import { ErrorNote } from "../components/ErrorNote";
 import { PhotoInput } from "../components/PhotoInput";
 
@@ -84,7 +84,7 @@ export function Visualize(props: Props) {
         : [
             TOOL_HINTS[tool],
             loopTool ? SHAPE_HINTS[shape] : "",
-            loopTool && !snap ? "Snap to edges is off: the shape is used exactly as you draw it." : "",
+            loopTool ? (snap ? SNAP_HINTS[tool] : "The shape is used exactly as you draw it (Snap to edges is off).") : "",
             layout === "continuous"
               ? "A continuous slab has no joints: the faint lines show where the pattern repeats. Move the yellow corners (Corners) until they run parallel to real lines."
               : "The white lines show where the tile joints will go: move the yellow corners (Corners) until they run parallel to real lines (old joints, wall base).",

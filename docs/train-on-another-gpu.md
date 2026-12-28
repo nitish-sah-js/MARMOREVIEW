@@ -30,8 +30,9 @@ For each photo, signed in as the admin:
 
 1. Upload it.
 2. *Fix a surface*: correct **every** surface, floor and walls too.
-3. *Menu* → **This room is correct**. Only rooms saved this way are used. If you fix a room
-   again later, press *Save again*: until then it is left out.
+3. *Menu* → **This room is correct**, or the tick on the room's photo (admin page, *Rooms*, the
+   seller's name): green is saved. Only rooms saved this way are used. If you fix a room again
+   later its tick turns amber: tick it again (or *Save again*), until then it is left out.
 
 **Mark every part of the countertop you can see**: every arm, the front edge, and the bare
 parts between things standing on it. Leave out the things, the sink and the hob. A part you

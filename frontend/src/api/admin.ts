@@ -7,6 +7,7 @@ import type {
   LabelCheck,
   Marble,
   Preset,
+  RoomSeller,
   Seller,
   TileUse,
   TrainingSummary,
@@ -22,11 +23,13 @@ export const admin = {
     call<Marble[]>(`/api/admin/marbles${sellerQuery(sellerId)}`),
   /** What the training corpus holds. */
   adminTraining: () => call<TrainingSummary>("/api/admin/training"),
-  /** The rooms, newest first, fifty at a time from `offset`: whose each is, what was laid
-   *  on it, what was fixed and whether it is in the benchmark. */
-  adminRooms: (offset = 0) =>
+  /** Who uploaded rooms, the latest upload first, and how many of each are saved as correct. */
+  roomSellers: () => call<RoomSeller[]>("/api/admin/room-sellers"),
+  /** One seller's rooms, newest first, fifty at a time from `offset`: what was laid on each,
+   *  what was fixed and whether it is in the benchmark. */
+  adminRooms: (sellerId: string, offset = 0) =>
     call<{ rooms: AdminRoom[]; total: number; benchmark_rooms: number }>(
-      `/api/admin/rooms${offset ? `?offset=${offset}` : ""}`),
+      `/api/admin/rooms${sellerQuery(sellerId)}${offset ? `&offset=${offset}` : ""}`),
   /** Make a preset every seller has from this room (a copy: the room stays its seller's). */
   sharePreset: (roomId: string, name: string) => call<Preset>(`/api/admin/rooms/${roomId}/preset`, json({ name })),
   /** The demo rooms, newest first, and which sellers have each. */

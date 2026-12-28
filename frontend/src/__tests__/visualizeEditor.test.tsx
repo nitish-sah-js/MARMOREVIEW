@@ -151,6 +151,8 @@ function drawLoop(canvas: Element, id: number) {
 describe("a stroke while an edit is being made", () => {
   it("is refused visibly: the canvas says what it is doing and sends nothing more", async () => {
     await open();
+    await userEvent.click(screen.getByRole("button", { name: "Circle" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Snap to edges" }));
     const canvas = document.querySelector("canvas.editor-canvas:not(.editor-live)")!;
     let released = false;
     holdLoop = () => {
@@ -174,6 +176,25 @@ describe("a stroke while an edit is being made", () => {
 });
 
 describe("the tools", () => {
+  it("start with Points, used exactly as drawn: Snap to edges is off", async () => {
+    await open();
+    expect(screen.getByRole("button", { name: "Points" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Circle" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("checkbox", { name: "Snap to edges" })).not.toBeChecked();
+    expect(screen.queryByText(/snapped to its edges/)).toBeNull();
+
+    const canvas = document.querySelector("canvas.editor-canvas:not(.editor-live)")!;
+    [[300, 300], [500, 300], [500, 500]].forEach(([clientX, clientY], i) => {
+      const at = { pointerId: i + 1, pointerType: "mouse", clientX, clientY, button: 0 };
+      fireEvent.pointerDown(canvas, at);
+      fireEvent.pointerUp(canvas, at);
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Finish shape" }));
+    const loops = () => calls.filter((c) => c.url.endsWith("/segment/loop"));
+    await waitFor(() => expect(loops()).toHaveLength(1));
+    expect(JSON.parse(loops()[0].body)).toMatchObject({ snap: false });
+  });
+
   it("are one row of six, Corners among them", async () => {
     await open();
     const group = screen.getByRole("group", { name: "Selection tool" });

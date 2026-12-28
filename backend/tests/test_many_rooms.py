@@ -92,6 +92,32 @@ def test_the_admins_rooms_come_a_page_at_a_time(client):
     assert [r["id"] for r in adm.get("/api/admin/rooms?limit=2&offset=4").json()["rooms"]] == ["room0"]
 
 
+def test_the_admin_asks_for_one_sellers_rooms(client):
+    from app import models
+    from app.main import app
+    from tests.people import admin, seller
+
+    adm = admin(app, "admin@example.com")
+    ana = client.get("/api/auth/me").json()["id"]
+    ben = seller(app, "ben@example.com", shop_name="Ben Tiles").get("/api/auth/me").json()["id"]
+    day = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    with models.session() as s:
+        for n, owner in enumerate([ana, ben, ana, ben, ben]):
+            s.add(models.Room(id=f"room{n}", owner_id=owner, image=f"room{n}.jpg", width=8, height=6, focal_px=7.0,
+                              created_at=day + timedelta(days=n)))
+        s.commit()
+
+    page = adm.get(f"/api/admin/rooms?seller_id={ben}&limit=2").json()
+    assert [r["id"] for r in page["rooms"]] == ["room4", "room3"] and page["total"] == 3
+    rest = adm.get(f"/api/admin/rooms?seller_id={ben}&limit=2&offset=2").json()
+    assert [r["id"] for r in rest["rooms"]] == ["room1"]
+    assert adm.get("/api/admin/rooms?seller_id=nobody").json()["rooms"] == []
+
+    rows = adm.get("/api/admin/room-sellers").json()  # the latest upload first
+    assert [(r["owner_id"], r["rooms"]) for r in rows] == [(ben, 3), (ana, 2)]
+    assert rows[0]["seller"] == "Ben Tiles" and rows[0]["email"] == "ben@example.com"
+
+
 # ------------------------------------------------------------------ a room says what it is
 
 

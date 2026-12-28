@@ -8,6 +8,7 @@
   "GET /api/admin/benchmark/{X}",
   "GET /api/admin/demo-rooms",
   "GET /api/admin/marbles",
+  "GET /api/admin/room-sellers",
   "GET /api/admin/rooms",
   "GET /api/admin/rooms/{X}/label-check",
   "GET /api/admin/sellers",

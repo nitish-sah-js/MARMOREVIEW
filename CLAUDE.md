@@ -1030,9 +1030,10 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   and a **collection** (free text, at most 60 characters, with the catalogue's own names offered); both are filters
   (only the colours and collections the catalogue has are offered) and are searched with the typed words.
 - The admin's page (`Admin`, at `#admin`): every seller (with what they uploaded,
-  and a button to deactivate them or make them an admin), every room (`/api/admin/rooms`:
-  surfaces fixed by hand, fixes logged, in the benchmark or not; *Open* links `#room=<id>`,
-  where the admin's `BenchmarkButton` is), every product with whose it is, and the
+  and a button to deactivate them or make them an admin), the rooms (`components/AdminRooms.tsx`, `hooks/useAdminRooms.ts`: first who uploaded some, `/api/admin/room-sellers`;
+  a name is the address `#admin=<user id>`, so Back from a room returns to that seller, and shows `/api/admin/rooms?seller_id=`;
+  *Open* links `#room=<id>`. `RoomTick` on each photo is `BenchmarkButton`'s add / remove: green = saved, amber =
+  `changed_since`, left out of the training until ticked again; `held_out` = in a `scripts/*_holdout.json`, never trained on), every product with whose it is, and the
   training corpus's summary. The rooms load on their own (a failure there does not empty the
   page). `BenchmarkButton` (RoomView, admin only) asks the status again whenever the
   room's scan changes.
@@ -1063,7 +1064,8 @@ Room scan (automatic surfaces), run once in `create_room` after MoGe (`services/
   with the product. New products default to a square edge; existing rows
   keep their profile. The editor's render request carries the `surface` it drew,
   because only a countertop has a slab's face.
-- Loop tools draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
+- Loop tools start as Points with *Snap to edges* off (the owner's default, 2026-12-26: the shape is used exactly as
+  drawn). They draw a freehand Circle or Points (`draft` in Visualize, closed by tapping the
   first point / Finish shape). The editor canvas fits the screen height (no scrolling on
   phones, where its `touch-action: none` would block it).
 - **The editors on a phone** (CanvasEditor, SplitEditor): one drawing pointer at a time; a

@@ -1,9 +1,9 @@
+import { AdminRooms } from "../components/AdminRooms";
 import { DeleteCross } from "../components/DeleteCross";
 import { useAdmin } from "../hooks/useAdmin";
 import { ErrorNote } from "../components/ErrorNote";
-import { tilesLine } from "../lib/tilesLaid";
 
-/** The admin's view: every seller, every room (whose it is, what was laid on it), the
+/** The admin's view: every seller, the rooms each of them uploaded, the
  *  tiles tried most, every product, and the training corpus the sellers' uploads and
  *  edits go into.
  *
@@ -15,19 +15,13 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
     error,
     filter,
     marbles,
-    moreRooms,
-    onlyFixed,
+    reload,
     removeProduct,
-    removeRoom,
     resetPassword,
-    rooms,
-    roomsError,
     sellers,
     setActive,
     setFilter,
-    setOnlyFixed,
     setRole,
-    sharePreset,
     tileUse,
     training,
   } = useAdmin(props);
@@ -83,80 +77,7 @@ export function Admin(props: { onRoomDeleted?: (id: string) => void; onChange?: 
         </div>
       </section>
 
-      <section className="panel">
-        <div className="section-head">
-          <h2>Rooms ({rooms?.total ?? 0})</h2>
-          <label className="hint">
-            <input type="checkbox" checked={onlyFixed} onChange={(e) => setOnlyFixed(e.target.checked)} /> Only
-            rooms fixed by hand
-          </label>
-        </div>
-        <p className="hint">
-          Every room, newest first: whose it is and what was laid on it. Open one, check that every surface is
-          right, and press <em>This room is correct</em> to save it to the benchmark (
-          {rooms?.benchmark_rooms ?? 0} saved so far). <em>Make this a demo room</em> gives every seller a
-          copy to start from; who has which is set in <a href="#demo-rooms">Demo rooms</a>.
-        </p>
-        {roomsError && (
-          <p className="error">
-            Could not load the rooms ({roomsError}). If the server was started before this update, restart it.
-          </p>
-        )}
-        <div className="catalog">
-          {(rooms?.rooms ?? [])
-            .filter((r) => !onlyFixed || r.hand_surfaces > 0 || r.fixes > 0)
-            .map((r) => (
-              <figure key={r.id} className="card">
-                <DeleteCross label={`Delete the room of ${new Date(r.created_at).toLocaleString()}`}
-                  disabled={busy} onClick={() => void removeRoom(r)} />
-                <img src={r.image_url} alt={`Room ${r.id}`} loading="lazy" decoding="async" />
-                <figcaption>
-                  <strong>{new Date(r.created_at).toLocaleString()}</strong>
-                  <span>{r.seller || "—"}</span>
-                  {r.tiles.length > 0 && <span>{tilesLine(r.tiles)}</span>}
-                  {r.preset !== "none" && (
-                    <span className="hint">
-                      {r.preset === "seller" ? "The seller's own preset" : "Demo room"}: {r.preset_name}
-                    </span>
-                  )}
-                  <span>
-                    {r.scan_status === "ok" ? `${r.surfaces} surface(s)` : "not scanned"} · {r.hand_surfaces} fixed by
-                    hand · {r.fixes} fix(es) logged
-                  </span>
-                  <span className={r.changed_since ? "error" : "hint"}>
-                    {r.in_benchmark
-                      ? r.changed_since
-                        ? "In the benchmark, fixed again since: save again"
-                        : "In the benchmark"
-                      : "Not in the benchmark"}
-                  </span>
-                </figcaption>
-                <div className="card-actions">
-                  <a className="button small" href={`#room=${r.id}`}>
-                    Open
-                  </a>
-                  {r.last_render_url && (
-                    <a className="button ghost small" href={r.last_render_url} target="_blank" rel="noreferrer">
-                      Last picture
-                    </a>
-                  )}
-                  <button className="ghost small" disabled={busy} onClick={() => void sharePreset(r)}>
-                    Make this a demo room
-                  </button>
-                </div>
-              </figure>
-            ))}
-        </div>
-        {rooms && (rooms.rooms ?? []).length === 0 && <p className="hint">No rooms yet.</p>}
-        {rooms && rooms.total > (rooms.rooms ?? []).length && (
-          <p className="hint">
-            {(rooms.rooms ?? []).length} of {rooms.total} rooms shown.{" "}
-            <button className="small" disabled={busy} onClick={() => void moreRooms()}>
-              Show more
-            </button>
-          </p>
-        )}
-      </section>
+      <AdminRooms onRoomDeleted={props.onRoomDeleted} onChange={reload} />
 
       <section className="panel">
         <div className="section-head">

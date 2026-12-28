@@ -17,7 +17,7 @@ const reply = (data: unknown) => ({ ok: true, status: 200, statusText: "OK", jso
 const ROOM = "aaaaaaaaaaaaaaaa";
 const aRoom = {
   id: ROOM, image_url: `/files/rooms/${ROOM}.jpg`, width: 800, height: 600, created_at: "2026-11-29T10:00:00+00:00",
-  scan_status: "ok", surfaces: 5, hand_surfaces: 2, fixes: 3, in_benchmark: true, changed_since: false,
+  scan_status: "ok", surfaces: 5, hand_surfaces: 2, fixes: 3, in_benchmark: true, changed_since: false, held_out: false,
   owner_id: "u2", seller: "ana@example.com", preset: "none", preset_name: "", tiles: [], last_render_url: null,
 };
 const product = {
@@ -26,6 +26,7 @@ const product = {
 };
 
 beforeEach(() => {
+  window.location.hash = "#admin=u2"; // the seller whose rooms are shown
   calls = [];
   gone = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
@@ -37,7 +38,7 @@ beforeEach(() => {
       return reply({ ok: true, in_benchmark: true });
     }
     const left = <T extends { id: string }>(rows: T[]) => rows.filter((r) => !gone.some((u) => u.endsWith(r.id)));
-    if (url === "/api/admin/rooms") return reply({ rooms: left([aRoom]), total: left([aRoom]).length, benchmark_rooms: 1 });
+    if (url === "/api/admin/rooms?seller_id=u2") return reply({ rooms: left([aRoom]), total: left([aRoom]).length, benchmark_rooms: 1 });
     if (url.startsWith("/api/admin/marbles")) return reply(left([product]));
     if (url === "/api/admin/training") return reply({ products: 0, photos: 0, edits: 0, sellers: [] });
     return reply([]);
@@ -45,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.location.hash = "";
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -89,7 +91,7 @@ describe("the admin's delete crosses", () => {
     expect(screen.queryByRole("heading", { name: /Edits/ })).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "Tiles" })).toBeNull();
     expect([...new Set(calls.map((c) => c.url))].sort()).toEqual(
-      ["/api/admin/marbles", "/api/admin/rooms", "/api/admin/sellers", "/api/admin/tile-use", "/api/admin/training"]);
+      ["/api/admin/marbles", "/api/admin/room-sellers", "/api/admin/rooms?seller_id=u2", "/api/admin/sellers", "/api/admin/tile-use", "/api/admin/training"]);
   });
 
   it("shows each list as it arrives", async () => {

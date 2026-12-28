@@ -34,6 +34,7 @@ from . import storage
 from .pipeline import scan
 
 KINDS = ("floor", "wall", "countertop")
+HOLDOUTS = Path(__file__).resolve().parents[1] / "scripts"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # A scan surface's kind -> the benchmark's kind (a front face is the countertop's).
 SURFACE_KIND = {"floor": "floor", "wall": "wall", "countertop": "countertop", "counter_edge": "countertop"}
@@ -135,6 +136,18 @@ def remove(room_id: str) -> bool:
 def count() -> int:
     d = root() / "rooms"
     return sum(1 for p in d.glob("*/meta.json")) if d.exists() else 0
+
+
+def held_out() -> set[str]:
+    """The rooms kept to judge a model and never trained on: every `scripts/*_holdout.json`
+    (`export_training.py --exclude-rooms` leaves the same ones out)."""
+    out: set[str] = set()
+    for p in HOLDOUTS.glob("*_holdout.json"):
+        try:
+            out |= set(json.loads(p.read_text(encoding="utf-8"))["holdout"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # not a holdout file: the export says so, the admin's list goes on
+    return out
 
 
 def _gray(p: Path, shape) -> np.ndarray | None:

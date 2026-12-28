@@ -1,0 +1,17 @@
+ 1. Check the database (it should start by itself when you sign in):
+
+  C:\PROGRA~1\PostgreSQL\18\bin\pg_isready -h 127.0.0.1 -p 5440
+
+  If it says accepting connections, go to step 3.
+
+  2. Start the database, only if it says no response:
+
+  cd C:\Users\NITISH\AppData\Local\marble-pg
+  C:\PROGRA~1\PostgreSQL\18\bin\pg_ctl start -D C:\Users\NITISH\AppData\Local\marble-pg\data -l pg.log -o "-p 5440"
+
+  Leave that window open, because closing it may stop the database.
+
+  3. Run the project in a new window:
+
+  cd C:\Users\NITISH\coding\projects\marbe_image\backend
+  .venv\Scripts\python -m uvicorn app.main:app --port 8000

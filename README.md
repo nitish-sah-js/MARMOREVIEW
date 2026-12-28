@@ -91,6 +91,13 @@ benchmark (below, under the training log). Fix every wrong surface first: the
 benchmark trusts it completely. It shows how many rooms are saved, says when the
 room was fixed again after it was saved (*Save again*), and *Remove* takes it out.
 
+The **admin page's Rooms** do the same without opening a room: they start with who
+uploaded rooms, a name opens that seller's photos, and each photo has a **tick**. Click
+it when every surface is right: green means saved, and the label model is trained on it;
+click again to take it out. Amber means the room was fixed again since: it is left out of
+the training until it is ticked again. The rooms kept to judge a model
+(`backend/scripts/*_holdout.json`) say so: they are never trained on, ticked or not.
+
 **Sign out** is at the right end of the top bar on every page while signed in (and
 in *Your account*).
 
@@ -148,7 +155,7 @@ shows the sign-in page)
      The tile over such an object is lit like the surface around it, so the object
      does not show through. When the scan wrongly made part of the surface one piece
      with a large object (the wall strip above a window, labelled as the window), a loop
-     there only "crosses" that object and Add takes nothing: switch **Snap to edges** off
+     there only "crosses" that object and Add takes nothing: leave **Snap to edges** off
      and draw the shape exactly.
    - **Edge** – press and drag a straight line exactly along an edge (wall meets ceiling,
      a skirting, a counter's end, a wall meeting a pillar). Beside the drawn line only,
@@ -164,8 +171,8 @@ shows the sign-in page)
 
    Loop shapes (Add / Cut / Redraw) are drawn as a **Circle** (freehand) or with **Points** (tap the corners; the
    points join into lines; tap the first point or *Finish shape* to close it; on a
-   keyboard Enter / Backspace / Escape). **Snap to edges** (on) lets the model fit the
-   shape to the photo; off, the shape is used exactly as drawn (manual correction: an
+   keyboard Enter / Backspace / Escape). They start as Points with **Snap to edges** off.
+   On, it lets the model fit the shape to the photo; off, the shape is used exactly as drawn (manual correction: an
    exact shape is also kept as drawn at save, objects or not). A loop drawn close to the
    photo's edge counts as reaching it, so no strip is left along it. With the room's 3D
    points (MoGe), what a Redraw takes must lie on the surface's plane: a window reveal, a
@@ -835,8 +842,8 @@ Env vars:
 - **The real-room benchmark** (`backend/scripts/benchmark.py`) is the judge of any such
   change. A room whose every surface a person corrected in the editor is frozen as
   ground truth, in `storage/benchmark/`: signed in as the admin, open the room (the
-  admin page's **Rooms** list shows every room, what was fixed by hand and whether it
-  is in the benchmark), press **This room is correct** under the room (it says when the room was fixed again after it was saved,
+  admin page's **Rooms** show each seller's rooms, what was fixed by hand and whether each
+  is in the benchmark; the tick there is the same button), press **This room is correct** under the room (it says when the room was fixed again after it was saved,
   and can save it again or remove it), or run `--add <room>`. `--run` scans each photo as
   an upload does, in memory, and scores it per kind: IoU, missed surface, extra tile,
   the outline's F-score, and tile on objects. It also charges each wrong pixel to the
@@ -903,7 +910,8 @@ every route that takes its id, and only the admin has every seller's.
 | POST | `/api/admin/sellers/{id}/reset-password` | `{password}` (admin only) |
 | GET | `/api/admin/marbles` | every seller's products, `?seller_id=` to pick one (admin only) |
 | GET | `/api/admin/training` | what the training corpus holds (admin only) |
-| GET | `/api/admin/rooms` | every room, newest first, a page at a time (`limit`, default 50, from `offset`): `rooms` [{`id`, `image_url`, `created_at`, `owner_id`, `seller`, `preset`, `preset_name`, `tiles` [{`surface`, `name`}: what was laid on it], `last_render_url` (its last finished picture), `scan_status`, `surfaces`, `hand_surfaces`, `fixes`, `in_benchmark`, `changed_since`}], `total`, `benchmark_rooms` (admin only) |
+| GET | `/api/admin/room-sellers` | who uploaded rooms, the latest upload first: [{`owner_id`, `seller`, `email`, `rooms`, `saved` (as correct), `changed` (fixed again since), `last_at`}] (admin only) |
+| GET | `/api/admin/rooms` | every room, or one seller's (`?seller_id=`), newest first, a page at a time (`limit`, default 50, from `offset`): `rooms` [{`id`, `image_url`, `created_at`, `owner_id`, `seller`, `preset`, `preset_name`, `tiles` [{`surface`, `name`}: what was laid on it], `last_render_url` (its last finished picture), `scan_status`, `surfaces`, `hand_surfaces`, `fixes`, `in_benchmark`, `changed_since`, `held_out` (kept to judge a model, never trained on)}], `total`, `benchmark_rooms` (admin only) |
 | GET | `/api/admin/tile-use` | which tiles were laid on the most rooms, first: [{`marble_id`, `name`, `seller`, `rooms`, `last_at`}] (admin only) |
 | POST | `/api/admin/rooms/{id}/preset` | `{name}` -> a demo room every seller has, made from any room as a copy of the admin's own: `{id, name, category, shared, image_url, width, height}` (admin only) |
 | GET | `/api/admin/demo-rooms` | the demo rooms, newest first: [{`id`, `name`, `category`, `everyone` (every seller has it), `sellers` (the ids of those it was given to), `image_url`, `width`, `height`, `scan_status`, `surfaces`, `hand_surfaces`}] (admin only) |

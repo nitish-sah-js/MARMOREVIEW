@@ -304,6 +304,36 @@ def test_the_admin_lists_the_rooms_with_their_fixes_and_benchmark(api_app, kitch
     assert room["in_benchmark"] and not room["changed_since"]
 
 
+def test_the_admin_sees_who_uploaded_rooms_and_how_many_are_saved(api_app, kitchen):
+    _, _, result = kitchen
+    url = "/api/admin/room-sellers"
+    for client, code in ((anonymous(api_app), 401), (seller(api_app), 403)):
+        assert client.get(url).status_code == code
+    a = admin(api_app)
+
+    def row():
+        rows = a.get(url).json()
+        assert len(rows) == 1  # the people without a room are not in it
+        return {k: rows[0][k] for k in ("owner_id", "seller", "email", "rooms", "saved", "changed")}
+
+    who = {"owner_id": "owner1", "seller": "owner@example.com", "email": "owner@example.com", "rooms": 1}
+    assert row() == {**who, "saved": 0, "changed": 0}
+    a.post(URL)
+    assert row() == {**who, "saved": 1, "changed": 0}
+    scan.save_scan("room1", dataclasses.replace(result, surfaces=result.surfaces[:-1]))
+    assert row() == {**who, "saved": 0, "changed": 1}  # fixed again since: not trained on until saved again
+
+
+def test_a_room_kept_to_judge_the_model_says_so(api_app, tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmark, "HOLDOUTS", tmp_path / "holdouts")
+    a = admin(api_app)
+    assert a.get("/api/admin/rooms").json()["rooms"][0]["held_out"] is False
+    (tmp_path / "holdouts").mkdir()
+    (tmp_path / "holdouts" / "broken_holdout.json").write_text("[", encoding="utf-8")
+    (tmp_path / "holdouts" / "kitchen_holdout.json").write_text('{"holdout": ["room1"]}', encoding="utf-8")
+    assert a.get("/api/admin/rooms").json()["rooms"][0]["held_out"] is True
+
+
 def test_a_room_id_is_never_a_path():
     for bad in ("..", "../x", "a/b", "a\\b", ""):
         with pytest.raises(ValueError):

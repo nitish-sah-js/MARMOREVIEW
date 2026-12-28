@@ -29,18 +29,45 @@ def _benchmark_block(room_id: str) -> dict:
             "changed_since": benchmark.changed_since(room_id, meta)}
 
 
-@router.get("/api/admin/rooms")
-def admin_rooms(limit: int = 50, offset: int = 0, admin: User = Depends(auth.require_admin)):
-    """Every room, newest first, a page at a time (`limit` rooms from `offset`; `total`
-    says how many there are): whose it is, what was laid on it, what was fixed by hand,
-    and whether it is in the benchmark."""
-    limit, offset = max(1, min(limit, 500)), max(0, offset)
+@router.get("/api/admin/room-sellers")
+def room_sellers(admin: User = Depends(auth.require_admin)):
+    """Who uploaded rooms, the latest upload first: how many each has, how many of them are
+    saved as correct ("This room is correct"), and how many were fixed again since."""
     with session() as s:
-        total = s.exec(select(func.count()).select_from(Room)).one()
-        rooms = s.exec(select(Room).order_by(Room.created_at.desc(), Room.id.desc())
+        rooms = s.exec(select(Room.id, Room.owner_id, Room.created_at)).all()
+        people = {u.id: u for u in s.exec(select(User)).all()}
+    out: dict[str, dict] = {}
+    for room_id, owner_id, created_at in rooms:
+        who = people[owner_id]
+        row = out.setdefault(owner_id, {
+            "owner_id": owner_id, "seller": who.shop_name or who.display_name or who.email, "email": who.email,
+            "rooms": 0, "saved": 0, "changed": 0, "last_at": created_at})
+        meta = benchmark.status(room_id)
+        changed = benchmark.changed_since(room_id, meta)
+        row["rooms"] += 1
+        row["saved"] += meta is not None and not changed
+        row["changed"] += changed
+        row["last_at"] = max(row["last_at"], created_at)
+    rows = sorted(out.values(), key=lambda r: r["last_at"], reverse=True)
+    return [{**r, "last_at": r["last_at"].isoformat()} for r in rows]
+
+
+@router.get("/api/admin/rooms")
+def admin_rooms(limit: int = 50, offset: int = 0, seller_id: str | None = None,
+                admin: User = Depends(auth.require_admin)):
+    """Every room (or one seller's: `seller_id`), newest first, a page at a time (`limit`
+    rooms from `offset`; `total` says how many there are): whose it is, what was laid on it,
+    what was fixed by hand, and whether it is in the benchmark (`held_out`: kept to judge a
+    model, never trained on)."""
+    limit, offset = max(1, min(limit, 500)), max(0, offset)
+    whose = [Room.owner_id == seller_id] if seller_id else []
+    with session() as s:
+        total = s.exec(select(func.count()).select_from(Room).where(*whose)).one()
+        rooms = s.exec(select(Room).where(*whose).order_by(Room.created_at.desc(), Room.id.desc())
                        .offset(offset).limit(limit)).all()
         people = {u.id: (u.shop_name or u.display_name or u.email) for u in s.exec(select(User)).all()}
     tiles = room_record.tiles_of([room.id for room in rooms])
+    held_out = benchmark.held_out()
     out = []
     for room in rooms:
         meta = benchmark.status(room.id)
@@ -56,6 +83,7 @@ def admin_rooms(limit: int = 50, offset: int = 0, admin: User = Depends(auth.req
             "fixes": sum(1 for f in fixes.glob("*/meta.json")) if fixes.exists() else 0,
             "in_benchmark": meta is not None,
             "changed_since": benchmark.changed_since(room.id, meta),
+            "held_out": room.id in held_out,
         })
     return {"rooms": out, "total": total, "benchmark_rooms": benchmark.count()}
 

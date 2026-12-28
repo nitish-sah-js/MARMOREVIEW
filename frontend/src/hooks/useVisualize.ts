@@ -52,12 +52,19 @@ export const SHAPE_HINTS: Record<LoopShape, string> = {
 };
 
 export const TOOL_HINTS: Record<EditTool, string> = {
-  add: "Draw a loop around a part that is missing (a corner, a strip along the wall, the floor between chair legs). The part that looks like the surface is added, snapped to its edges.",
-  cut: "Draw a loop around furniture, a rug or anything else that should not be tiled. It is cut out along its edges.",
+  add: "Draw a loop around a part that is missing (a corner, a strip along the wall, the floor between chair legs).",
+  cut: "Draw a loop around furniture, a rug or anything else that should not be tiled.",
   edge: "Press and drag a straight line exactly along an edge (where the wall meets the ceiling, a skirting, a counter's end). Next to the line the tile stops exactly on it: what spills over is trimmed and small gaps up to it are filled.",
-  redraw: "Draw a rough loop around the whole surface, just outside its edges. The selection snaps to the real edges inside the loop.",
+  redraw: "Draw a loop around the whole surface.",
   click: "Tap the surface to select it (this starts a new selection). To leave out furniture or a rug, switch to Exclude and tap it (with a mouse: right-click or Shift+click).",
   corners: "Drag a yellow corner until the white lines run parallel to real lines (old joints, the wall's base). On a touch screen only this tool moves the corners.",
+};
+
+/** What becomes of a loop with "Snap to edges" on; off, the shape is used exactly as drawn. */
+export const SNAP_HINTS: Partial<Record<EditTool, string>> = {
+  add: "The part that looks like the surface is added, snapped to its edges.",
+  cut: "It is cut out along its edges.",
+  redraw: "Draw it roughly, just outside the edges: the selection snaps to the real edges inside the loop.",
 };
 
 /** Said when an edit is asked for while the last one is still being made. */
@@ -96,8 +103,8 @@ export function useVisualize(props: Props) {
     setLocked(on);
   }
   const [exclude, setExclude] = useState(false); // the Click tool marks what to leave out
-  const [shape, setShape] = useState<LoopShape>("freehand");
-  const [snap, setSnap] = useState(true); // false: shapes are used exactly as drawn
+  const [shape, setShape] = useState<LoopShape>("points");
+  const [snap, setSnap] = useState(false); // false: shapes are used exactly as drawn
   const [clad, setClad] = useState(cladInitially); // the selection is an object: one surface per face
   const [draft, setDraft] = useState<Pt[]>([]); // the points shape being drawn
   const [dotScale, setDotScale] = useState(savedDotScale); // size of the editor's dots
@@ -354,7 +361,7 @@ export function useVisualize(props: Props) {
       return;
     }
     lock(true);
-    setBusy(mode === "cut" ? "Cutting along the edges…" : "Fitting to the edges…");
+    setBusy(!snap ? "Using your shape…" : mode === "cut" ? "Cutting along the edges…" : "Fitting to the edges…");
     setError(null);
     try {
       const s = await api.segmentLoop(room.id, {

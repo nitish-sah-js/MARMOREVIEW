@@ -287,6 +287,19 @@ export interface LabelCheck {
   code_names: Record<string, string>;
 }
 
+/** Somebody who uploaded rooms, as the admin's list of rooms starts. */
+export interface RoomSeller {
+  owner_id: string;
+  /** The shop's name, the person's, or their email. */
+  seller: string;
+  email: string;
+  rooms: number;
+  /** Rooms saved as correct, and those fixed again since they were saved. */
+  saved: number;
+  changed: number;
+  last_at: string;
+}
+
 /** A room, as the admin's list shows it. */
 export interface AdminRoom {
   id: string;
@@ -300,8 +313,12 @@ export interface AdminRoom {
   hand_surfaces: number;
   /** Fixes in the training log. */
   fixes: number;
+  /** Saved as correct ("This room is correct"): the label model is trained on it. */
   in_benchmark: boolean;
+  /** Fixed again after it was saved: left out of the training until it is saved again. */
   changed_since: boolean;
+  /** Kept to judge a model: never trained on, saved or not. */
+  held_out: boolean;
   owner_id: string;
   /** Whose it is: the shop's name, the person's, or their email. */
   seller: string;
